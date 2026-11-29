@@ -1,0 +1,73 @@
+name: Sync to deployed main repo
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: sync-paijo-clipper-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    # This workflow is copied into the destination repo too, but only the source repo runs it.
+    if: github.repository == 'danendrapradana42-star/paijo-clip-v2-'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source repo
+        uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: Check out deployed main repo
+        uses: actions/checkout@v4
+        with:
+          repository: danendrapradana42-star/paijo-clipper
+          ref: main
+          token: ${{ secrets.MAIN_REPO_SYNC_TOKEN }}
+          path: target
+          fetch-depth: 0
+
+      - name: Mirror source files to deployed main repo
+        shell: bash
+        run: |
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.github/workflows/sync-to-main.yml' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='.agents/' \
+            --exclude='.aistudio/' \
+            --exclude='AGENTS.md' \
+            --exclude='DESIGN.md' \
+            --exclude='DESKTOP_BUILD.md' \
+            --exclude='VERCEL_DEPLOY.md' \
+            --exclude='security_spec.md' \
+            --exclude='firebase-blueprint.json' \
+            --exclude='firestore.rules.test.ts' \
+            --exclude='Jalankan-PaijoClip.bat' \
+            --exclude='bun.lock' \
+            --exclude='node_modules/' \
+            --exclude='dist/' \
+            --exclude='dev-dist/' \
+            --exclude='dist-electron/' \
+            --exclude='release/' \
+            --exclude='.vercel/' \
+            --exclude='desktop-addons/' \
+            --exclude='*.log' \
+            --exclude='*cookies*.txt' \
+            source/ target/
+          git -C target config user.name "github-actions[bot]"
+          git -C target config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C target add --all
+          if git -C target diff --cached --quiet; then
+            echo "Main repo is already up to date."
+            exit 0
+          fi
+          git -C target commit -m "chore(sync): mirror paijo-clip-v2 main ${GITHUB_SHA::7}"
+          git -C target push origin HEAD:main
