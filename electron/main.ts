@@ -5,6 +5,7 @@ import {
   dialog,
   ipcMain,
   powerSaveBlocker,
+  safeStorage,
   session,
   shell,
 } from 'electron';
@@ -15,6 +16,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createApiApp } from '../server/apiApp';
+import { registerDesktopCryptoBridge } from '../server/desktopVault';
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: http.Server | null = null;
@@ -37,6 +39,20 @@ function loadDesktopEnv(appRoot: string): void {
   process.env.PAIJO_APP_ROOT = appRoot;
   process.env.PAIJO_USER_DATA = userDataDir;
   process.env.PAIJO_EXE_DIR = exeDir;
+  process.env.PAIJO_RESOURCES_DIR = process.resourcesPath;
+
+  registerDesktopCryptoBridge({
+    isAvailable: () => {
+      try {
+        return safeStorage.isEncryptionAvailable();
+      } catch {
+        return false;
+      }
+    },
+    encrypt: (plainText: string) => safeStorage.encryptString(plainText).toString('base64'),
+    decrypt: (cipherBase64: string) =>
+      safeStorage.decryptString(Buffer.from(cipherBase64, 'base64')),
+  });
 
   const envCandidates = [
     path.join(userDataDir, '.env'),

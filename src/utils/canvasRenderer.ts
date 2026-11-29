@@ -2,10 +2,16 @@ import type {
   AudioEnvelopeData,
   CaptionSettings,
   FramingMode,
+  GamingSplitConfig,
+  HookOverlaySettings,
   MotionState,
+  NormalizedCropRect,
   SubtitleCue,
+  WatermarkSettings,
   YoutubePreviewInfo,
 } from '../types/clipper';
+import { DEFAULT_GAMING_SPLIT_CONFIG } from './clipTimeline';
+import { detectFaceBiasXSync, detectSpeakerSplitSync } from './faceAnalyzer';
 import { resolveCanvasFontString } from './fontCatalog';
 import { chunkWords, cueProgress } from './subtitles';
 
@@ -14,6 +20,22 @@ let blurCanvas: HTMLCanvasElement | null = null;
 let blurCtx: CanvasRenderingContext2D | null = null;
 let motionSampleCanvas: HTMLCanvasElement | null = null;
 let motionSampleCtx: CanvasRenderingContext2D | null = null;
+const watermarkImgCache = new Map<string, HTMLImageElement>();
+
+function getWatermarkImage(dataUrl: string): HTMLImageElement | null {
+  if (!dataUrl || typeof Image === 'undefined') return null;
+  let img = watermarkImgCache.get(dataUrl);
+  if (!img) {
+    img = new Image();
+    img.src = dataUrl;
+    watermarkImgCache.set(dataUrl, img);
+    if (watermarkImgCache.size > 8) {
+      const oldest = watermarkImgCache.keys().next().value;
+      if (oldest) watermarkImgCache.delete(oldest);
+    }
+  }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
 
 function getBlurSurface() {
   if (!blurCanvas) {
@@ -132,8 +154,10 @@ export function updateMotionFocus(source: HTMLVideoElement, state: MotionState) 
           }
         }
       }
+      const faceBiasX = detectFaceBiasXSync(frame, w, h);
       if (totalWeight > 7500) {
-        const nextX = Math.max(0.15, Math.min(0.85, weightedX / totalWeight));
+        const motionX = Math.max(0.15, Math.min(0.85, weightedX / totalWeight));
+        const nextX = faceBiasX !== null ? motionX * 0.55 + faceBiasX * 0.45 : motionX;
         if (isSceneCut) {
           state.targetX = nextX;
           state.focusX = nextX;
@@ -142,6 +166,10 @@ export function updateMotionFocus(source: HTMLVideoElement, state: MotionState) 
         } else {
           state.targetX = applyOneEuroStep(nextX, now, state);
         }
+      } else if (faceBiasX !== null) {
+        state.targetX = isSceneCut
+          ? ((state.focusX = faceBiasX), (state.filteredX = faceBiasX), (state.prevFilterTime = now), faceBiasX)
+          : applyOneEuroStep(faceBiasX, now, state);
       }
     }
     if (!state.previous || state.previous.length !== frame.length) {
@@ -154,6 +182,29 @@ export function updateMotionFocus(source: HTMLVideoElement, state: MotionState) 
   }
 }
 
+const dualSpeakerCache = new WeakMap<
+  HTMLVideoElement,
+  { lastTime: number; leftX: number; rightX: number }
+>();
+
+function getSmoothedDualSpeakers(source: HTMLVideoElement): { leftX: number; rightX: number } {
+  const now = source.currentTime;
+  const cached = dualSpeakerCache.get(source);
+  if (cached && Math.abs(now - cached.lastTime) < 0.22) {
+    return cached;
+  }
+  const res = detectSpeakerSplitSync(source);
+  const next = cached
+    ? {
+        lastTime: now,
+        leftX: cached.leftX + (res.leftX - cached.leftX) * 0.25,
+        rightX: cached.rightX + (res.rightX - cached.rightX) * 0.25,
+      }
+    : { lastTime: now, leftX: res.leftX, rightX: res.rightX };
+  dualSpeakerCache.set(source, next);
+  return next;
+}
+
 function hexToInk(hex: string): string {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
   if (!m) return '#111408';
@@ -164,18 +215,58 @@ function hexToInk(hex: string): string {
   return 0.299 * r + 0.587 * g + 0.114 * b > 155 ? '#111408' : '#ffffff';
 }
 
+function maskMutedWords(text: string, mutedWords?: string[]): string {
+  if (!mutedWords || mutedWords.length === 0) return text;
+  let out = text;
+  for (const rawWord of mutedWords) {
+    const clean = String(rawWord || '').trim();
+    if (!clean) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = new RegExp(`\\b${escaped}\\b`, 'gi');
+    out = out.replace(rx, (m) => m[0] + '*'.repeat(Math.max(2, m.length - 1)));
+  }
+  return out;
+}
+
+function inferSpeakerParity(cues: SubtitleCue[], cueIdx: number): 0 | 1 {
+  let speaker: 0 | 1 = 0;
+  for (let i = 0; i <= cueIdx && i < cues.length; i++) {
+    const cur = cues[i];
+    const txt = cur.text.trim();
+    if (/^(\[P2\]|P2:|Speaker\s*2:)/i.test(txt)) {
+      speaker = 1;
+      continue;
+    }
+    if (/^(\[P1\]|P1:|Speaker\s*1:)/i.test(txt)) {
+      speaker = 0;
+      continue;
+    }
+    if (i > 0) {
+      const gap = cur.start - cues[i - 1].end;
+      if (gap >= 0.72 || /^[-–]\s+/.test(txt)) {
+        speaker = speaker === 0 ? 1 : 0;
+      }
+    }
+  }
+  return speaker;
+}
+
 export function drawCaption(
   t: number,
   targetCtx: CanvasRenderingContext2D,
   target: HTMLCanvasElement,
   cues: SubtitleCue[],
   settings: CaptionSettings,
-  audioEnv: AudioEnvelopeData | null
+  audioEnv: AudioEnvelopeData | null,
+  mutedWords?: string[]
 ) {
   if (!settings.showCaptions) return;
-  const cue = cues.find((c) => t >= c.start && t < c.end);
-  if (!cue) return;
-  const rawWords = cue.text.trim().split(/\s+/).filter(Boolean);
+  const cueIdx = cues.findIndex((c) => t >= c.start && t < c.end);
+  if (cueIdx < 0) return;
+  const cue = cues[cueIdx];
+  const stripped = cue.text.replace(/^(\[P[12]\]|P[12]:|Speaker\s*[12]:)\s*/i, '');
+  const displayText = maskMutedWords(stripped, mutedWords);
+  const rawWords = displayText.trim().split(/\s+/).filter(Boolean);
   if (!rawWords.length) return;
 
   const useCaps = settings.caps;
@@ -200,7 +291,8 @@ export function drawCaption(
     remaining -= weights[i];
   }
 
-  const cacheKey = (useCaps ? 'U:' : 'N:') + cue.text;
+  const mutedKey = mutedWords && mutedWords.length ? mutedWords.join(',') : '';
+  const cacheKey = (useCaps ? 'U:' : 'N:') + mutedKey + ':' + cue.text;
   const chunks =
     cue._chunks && cue._chunksFor === cacheKey
       ? cue._chunks
@@ -221,9 +313,14 @@ export function drawCaption(
   const fontFamily = settings.fontFamily || '"Montserrat", "Plus Jakarta Sans", sans-serif';
   const fontWeight = settings.fontWeight || '800';
   const isItalic = Boolean(settings.italic);
-  const baseSize = settings.fontSize || 43;
+  const scaleBase = Math.max(0.45, Math.min(W, H) / 720);
+  const baseSize = Math.round((settings.fontSize || 43) * scaleBase);
   const posMode = settings.position || 'bottom';
-  const hiColor = settings.highlightColor || '#c7ff55';
+  const speakerParity = settings.dualSpeakerColors ? inferSpeakerParity(cues, cueIdx) : 0;
+  const hiColor =
+    speakerParity === 1
+      ? settings.speaker2HighlightColor || '#ff8224'
+      : settings.highlightColor || '#c7ff55';
   const hiInk = hexToInk(hiColor);
 
   const isPill =
@@ -232,16 +329,20 @@ export function drawCaption(
     style === 'highlight' ||
     style === 'typewriter_box' ||
     style === 'comic_boom';
-  const gap = isPill ? 12 : 14;
-  const padX =
-    style === 'pop' ||
-    style === 'box3d' ||
-    style === 'typewriter_box' ||
-    style === 'comic_boom'
-      ? 15
-      : style === 'highlight'
-        ? 10
-        : 4;
+  const gap = Math.max(4, Math.round((isPill ? 12 : 14) * scaleBase));
+  const padX = Math.max(
+    2,
+    Math.round(
+      (style === 'pop' ||
+      style === 'box3d' ||
+      style === 'typewriter_box' ||
+      style === 'comic_boom'
+        ? 15
+        : style === 'highlight'
+          ? 10
+          : 4) * scaleBase
+    )
+  );
   const boxH = Math.round(baseSize * (isPill ? 1.45 : 1.25));
   const maxWidth = W * 0.9;
 
@@ -262,14 +363,14 @@ export function drawCaption(
   const boxX = (W - totalWidth) / 2;
   const y =
     posMode === 'top'
-      ? 190
+      ? Math.round(H * 0.148)
       : posMode === 'center'
         ? H / 2 - boxH / 2
         : posMode === 'lower'
-          ? H - 360
-          : H - 235;
+          ? Math.round(H * 0.72) - boxH / 2
+          : Math.round(H * 0.82) - boxH / 2;
   const cy = y + boxH / 2;
-  const radius = 14;
+  const radius = Math.max(6, Math.round(14 * scaleBase));
 
   // Remotion-style subtle entrance pop on cue start
   if (style === 'tiktok_stroke') {
@@ -606,6 +707,207 @@ export function drawCaption(
   targetCtx.restore();
 }
 
+function computeAspectFillSourceRect(
+  norm: NormalizedCropRect,
+  destAspect: number,
+  vw: number,
+  vh: number
+): { sx: number; sy: number; sw: number; sh: number } {
+  const rx = Math.max(0, Math.min(0.95, norm.x)) * vw;
+  const ry = Math.max(0, Math.min(0.95, norm.y)) * vh;
+  const rw = Math.max(0.05 * vw, Math.min(vw - rx, norm.w * vw));
+  const rh = Math.max(0.05 * vh, Math.min(vh - ry, norm.h * vh));
+  const cx = rx + rw / 2;
+  const cy = ry + rh / 2;
+
+  let sw = rw;
+  let sh = rh;
+  if (rw / Math.max(1, rh) > destAspect) {
+    sh = rh;
+    sw = sh * destAspect;
+  } else {
+    sw = rw;
+    sh = sw / Math.max(0.1, destAspect);
+  }
+  sw = Math.min(vw, Math.max(16, sw));
+  sh = Math.min(vh, Math.max(16, sh));
+  const sx = Math.max(0, Math.min(vw - sw, cx - sw / 2));
+  const sy = Math.max(0, Math.min(vh - sh, cy - sh / 2));
+  return { sx, sy, sw, sh };
+}
+
+function drawBlurredBackdrop(
+  source: HTMLVideoElement,
+  targetCtx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  vw: number,
+  vh: number,
+  blurCss = 'blur(7px) brightness(.44)'
+) {
+  const { blurCanvas: bCanvas, blurCtx: bCtx } = getBlurSurface();
+  if (bCtx) {
+    const bW = bCanvas.width;
+    const bH = bCanvas.height;
+    const bCover = Math.max(bW / vw, bH / vh);
+    const bbw = vw * bCover;
+    const bbh = vh * bCover;
+    bCtx.save();
+    bCtx.filter = blurCss;
+    bCtx.fillStyle = '#08090c';
+    bCtx.fillRect(0, 0, bW, bH);
+    bCtx.drawImage(source, (bW - bbw) / 2, (bH - bbh) / 2, bbw, bbh);
+    bCtx.restore();
+    targetCtx.save();
+    targetCtx.imageSmoothingEnabled = true;
+    targetCtx.imageSmoothingQuality = 'high';
+    targetCtx.drawImage(bCanvas, 0, 0, bW, bH, 0, 0, W, H);
+    targetCtx.restore();
+  } else {
+    targetCtx.fillStyle = '#08090c';
+    targetCtx.fillRect(0, 0, W, H);
+  }
+}
+
+export function drawHookOverlay(
+  targetCtx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  title: string,
+  virtualTimeSec: number,
+  settings?: HookOverlaySettings
+) {
+  if (!settings?.enabled) return;
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) return;
+  const dur = Math.max(1.5, Math.min(6, settings.durationSec || 3));
+  if (virtualTimeSec < 0 || virtualTimeSec > dur) return;
+
+  const fadeIn = Math.min(1, virtualTimeSec / 0.22);
+  const fadeOut = virtualTimeSec > dur - 0.35 ? Math.max(0, (dur - virtualTimeSec) / 0.35) : 1;
+  const alpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
+  if (alpha <= 0.02) return;
+
+  const scaleBase = Math.max(0.45, Math.min(W, H) / 720);
+  const fontSize = Math.round(32 * scaleBase);
+  targetCtx.save();
+  targetCtx.globalAlpha = alpha;
+  targetCtx.font = `800 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+  targetCtx.textAlign = 'center';
+  targetCtx.textBaseline = 'middle';
+
+  const maxLineW = W * 0.82;
+  const words = cleanTitle.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let cur = '';
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (targetCtx.measureText(test).width > maxLineW && cur) {
+      lines.push(cur);
+      cur = w;
+      if (lines.length >= 2) break;
+    } else {
+      cur = test;
+    }
+  }
+  if (cur && lines.length < 3) lines.push(cur);
+
+  const lineH = Math.round(fontSize * 1.28);
+  const padX = Math.round(24 * scaleBase);
+  const padY = Math.round(14 * scaleBase);
+  const widest = Math.max(...lines.map((ln) => targetCtx.measureText(ln).width), 80);
+  const boxW = Math.min(W * 0.9, widest + padX * 2);
+  const boxH = lines.length * lineH + padY * 2;
+  const boxX = (W - boxW) / 2;
+  const boxY = Math.round(H * 0.075);
+
+  targetCtx.fillStyle = settings.style === 'bold_card' ? 'rgba(7, 14, 32, 0.92)' : 'rgba(10, 14, 24, 0.78)';
+  targetCtx.beginPath();
+  if (typeof targetCtx.roundRect === 'function') {
+    targetCtx.roundRect(boxX, boxY, boxW, boxH, Math.round(14 * scaleBase));
+  } else {
+    targetCtx.rect(boxX, boxY, boxW, boxH);
+  }
+  targetCtx.fill();
+
+  if (settings.style === 'bold_card') {
+    targetCtx.lineWidth = Math.max(2, Math.round(3 * scaleBase));
+    targetCtx.strokeStyle = '#ff6b00';
+    targetCtx.stroke();
+  }
+
+  targetCtx.fillStyle = '#ffffff';
+  lines.forEach((ln, idx) => {
+    const ly = boxY + padY + lineH * (idx + 0.5);
+    targetCtx.fillText(ln, W / 2, ly, boxW - padX * 1.4);
+  });
+  targetCtx.restore();
+}
+
+export function drawWatermark(
+  targetCtx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  watermark?: WatermarkSettings
+) {
+  if (!watermark?.enabled) return;
+  const alpha = Math.max(0.15, Math.min(0.95, Number(watermark.opacity) || 0.75));
+  const scaleBase = Math.max(0.45, Math.min(W, H) / 720);
+  const margin = Math.round(26 * scaleBase);
+  const pos = watermark.position || 'top_right';
+  const isRight = pos === 'top_right' || pos === 'bottom_right';
+  const isBottom = pos === 'bottom_left' || pos === 'bottom_right';
+
+  targetCtx.save();
+  targetCtx.globalAlpha = alpha;
+
+  if (watermark.mode === 'image' && watermark.imageDataUrl) {
+    const img = getWatermarkImage(watermark.imageDataUrl);
+    if (img) {
+      const maxW = Math.round(W * 0.22);
+      const maxH = Math.round(H * 0.09);
+      const ratio = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
+      const dw = Math.max(24, img.naturalWidth * ratio);
+      const dh = Math.max(16, img.naturalHeight * ratio);
+      const dx = isRight ? W - margin - dw : margin;
+      const dy = isBottom ? H - margin - dh : margin;
+      targetCtx.drawImage(img, dx, dy, dw, dh);
+      targetCtx.restore();
+      return;
+    }
+  }
+
+  const text = String(watermark.text || '').trim();
+  if (!text) {
+    targetCtx.restore();
+    return;
+  }
+
+  const fontSize = Math.round(22 * scaleBase);
+  targetCtx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+  const textW = targetCtx.measureText(text).width;
+  const padX = Math.round(14 * scaleBase);
+  const pillH = Math.round(fontSize * 1.75);
+  const pillW = Math.min(W * 0.65, textW + padX * 2);
+  const px = isRight ? W - margin - pillW : margin;
+  const py = isBottom ? H - margin - pillH : margin;
+
+  targetCtx.fillStyle = 'rgba(7, 14, 32, 0.65)';
+  targetCtx.beginPath();
+  if (typeof targetCtx.roundRect === 'function') {
+    targetCtx.roundRect(px, py, pillW, pillH, Math.round(10 * scaleBase));
+  } else {
+    targetCtx.rect(px, py, pillW, pillH);
+  }
+  targetCtx.fill();
+
+  targetCtx.fillStyle = '#f1f5fc';
+  targetCtx.textAlign = 'center';
+  targetCtx.textBaseline = 'middle';
+  targetCtx.fillText(text, px + pillW / 2, py + pillH / 2, pillW - padX);
+  targetCtx.restore();
+}
+
 export function drawVideoFrame(
   source: HTMLVideoElement,
   target: HTMLCanvasElement,
@@ -617,6 +919,12 @@ export function drawVideoFrame(
     cues: SubtitleCue[];
     captionSettings: CaptionSettings;
     audioEnv: AudioEnvelopeData | null;
+    gamingCrop?: GamingSplitConfig;
+    hookOverlay?: HookOverlaySettings;
+    clipTitle?: string;
+    clipVirtualTime?: number;
+    watermark?: WatermarkSettings;
+    mutedWords?: string[];
   }
 ): boolean {
   const W = target.width;
@@ -625,35 +933,114 @@ export function drawVideoFrame(
   const vh = source.videoHeight;
   if (!vw || !vh || source.readyState < 2) return false;
 
-  const { framingMode, manualPanX, motionState, cues, captionSettings, audioEnv } = options;
+  const {
+    framingMode,
+    manualPanX,
+    motionState,
+    cues,
+    captionSettings,
+    audioEnv,
+    gamingCrop,
+    hookOverlay,
+    clipTitle,
+    clipVirtualTime,
+    watermark,
+    mutedWords,
+  } = options;
 
   if (framingMode === 'fit') {
-    const { blurCanvas: bCanvas, blurCtx: bCtx } = getBlurSurface();
-    if (bCtx) {
-      const bW = bCanvas.width;
-      const bH = bCanvas.height;
-      const bCover = Math.max(bW / vw, bH / vh);
-      const bbw = vw * bCover;
-      const bbh = vh * bCover;
-      bCtx.save();
-      bCtx.filter = 'blur(6px) brightness(.48)';
-      bCtx.fillStyle = '#08090c';
-      bCtx.fillRect(0, 0, bW, bH);
-      bCtx.drawImage(source, (bW - bbw) / 2, (bH - bbh) / 2, bbw, bbh);
-      bCtx.restore();
-      targetCtx.save();
-      targetCtx.imageSmoothingEnabled = true;
-      targetCtx.imageSmoothingQuality = 'high';
-      targetCtx.drawImage(bCanvas, 0, 0, bW, bH, 0, 0, W, H);
-      targetCtx.restore();
-    } else {
-      targetCtx.fillStyle = '#08090c';
-      targetCtx.fillRect(0, 0, W, H);
-    }
+    drawBlurredBackdrop(source, targetCtx, W, H, vw, vh, 'blur(6px) brightness(.48)');
     const scale = Math.min(W / vw, H / vh);
     const dw = vw * scale;
     const dh = vh * scale;
     targetCtx.drawImage(source, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else if (framingMode === 'center_black') {
+    targetCtx.fillStyle = '#000000';
+    targetCtx.fillRect(0, 0, W, H);
+    const scale = Math.min(W / vw, H / vh);
+    const dw = vw * scale;
+    const dh = vh * scale;
+    targetCtx.drawImage(source, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else if (framingMode === 'vertical_live') {
+    targetCtx.fillStyle = '#070e20';
+    targetCtx.fillRect(0, 0, W, H);
+    if (vw / vh <= W / H + 0.08) {
+      const scale = Math.max(W / vw, H / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      targetCtx.drawImage(source, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      const scale = Math.min(W / vw, H / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      targetCtx.drawImage(source, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    }
+  } else if (framingMode === 'blur_bg') {
+    drawBlurredBackdrop(source, targetCtx, W, H, vw, vh, 'blur(14px) brightness(.38)');
+    const fgScale = Math.min((W * 0.96) / vw, (H * 0.86) / vh);
+    const dw = vw * fgScale;
+    const dh = vh * fgScale;
+    const dx = (W - dw) / 2;
+    const dy = (H - dh) / 2;
+    targetCtx.save();
+    targetCtx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+    targetCtx.shadowBlur = 24;
+    targetCtx.drawImage(source, dx, dy, dw, dh);
+    targetCtx.restore();
+  } else if (framingMode === 'gaming_split') {
+    const cfg = gamingCrop || DEFAULT_GAMING_SPLIT_CONFIG;
+    const splitRatio = Math.max(0.25, Math.min(0.55, Number(cfg.splitRatio) || 0.4));
+    const topH = Math.round(H * splitRatio);
+    const botH = H - topH;
+
+    const topSrc = computeAspectFillSourceRect(cfg.facecam, W / Math.max(1, topH), vw, vh);
+    const botSrc = computeAspectFillSourceRect(cfg.gameplay, W / Math.max(1, botH), vw, vh);
+
+    targetCtx.fillStyle = '#070e20';
+    targetCtx.fillRect(0, 0, W, H);
+    targetCtx.drawImage(source, topSrc.sx, topSrc.sy, topSrc.sw, topSrc.sh, 0, 0, W, topH);
+    targetCtx.drawImage(source, botSrc.sx, botSrc.sy, botSrc.sw, botSrc.sh, 0, topH, W, botH);
+
+    targetCtx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    targetCtx.fillRect(0, topH - 2, W, 3);
+  } else if (framingMode === 'dual_speaker') {
+    if (vw / vh <= 0.95) {
+      const scale = Math.min(W / vw, H / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      targetCtx.fillStyle = '#070e20';
+      targetCtx.fillRect(0, 0, W, H);
+      targetCtx.drawImage(source, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      const speakers = getSmoothedDualSpeakers(source);
+      const topH = Math.round(H * 0.5);
+      const botH = H - topH;
+      const winW = 0.48;
+      const topRect: NormalizedCropRect = {
+        x: Math.max(0, Math.min(0.5 - winW * 0.5, speakers.leftX - winW * 0.5)),
+        y: 0.04,
+        w: winW,
+        h: 0.92,
+      };
+      const botRect: NormalizedCropRect = {
+        x: Math.max(0.5 - winW * 0.5, Math.min(1 - winW, speakers.rightX - winW * 0.5)),
+        y: 0.04,
+        w: winW,
+        h: 0.92,
+      };
+      const topSrc = computeAspectFillSourceRect(topRect, W / Math.max(1, topH), vw, vh);
+      const botSrc = computeAspectFillSourceRect(botRect, W / Math.max(1, botH), vw, vh);
+
+      targetCtx.fillStyle = '#070e20';
+      targetCtx.fillRect(0, 0, W, H);
+      targetCtx.drawImage(source, topSrc.sx, topSrc.sy, topSrc.sw, topSrc.sh, 0, 0, W, topH);
+      targetCtx.drawImage(source, botSrc.sx, botSrc.sy, botSrc.sw, botSrc.sh, 0, topH, W, botH);
+
+      targetCtx.fillStyle = '#070e20';
+      targetCtx.fillRect(0, topH - 2, W, 4);
+      targetCtx.fillStyle = 'rgba(255, 107, 0, 0.55)';
+      targetCtx.fillRect(0, topH - 1, W, 1);
+    }
   } else {
     if (vw / vh <= W / H) {
       const scale = Math.min(W / vw, H / vh);
@@ -674,30 +1061,42 @@ export function drawVideoFrame(
     }
   }
 
-  drawCaption(source.currentTime, targetCtx, target, cues, captionSettings, audioEnv);
+  drawHookOverlay(
+    targetCtx,
+    W,
+    H,
+    clipTitle || '',
+    clipVirtualTime !== undefined ? clipVirtualTime : 0,
+    hookOverlay
+  );
+  drawCaption(source.currentTime, targetCtx, target, cues, captionSettings, audioEnv, mutedWords);
+  drawWatermark(targetCtx, W, H, watermark);
   return true;
 }
 
 export function drawIdleCanvas(
   target: HTMLCanvasElement,
   targetCtx: CanvasRenderingContext2D,
-  ytPreview: YoutubePreviewInfo | null
+  ytPreview: YoutubePreviewInfo | null,
+  aspectLabel = '9:16'
 ) {
   const W = target.width;
   const H = target.height;
+  const minDim = Math.min(W, H);
   targetCtx.save();
   targetCtx.fillStyle = '#07090e';
   targetCtx.fillRect(0, 0, W, H);
 
   if (ytPreview && ytPreview.id) {
-    targetCtx.fillStyle = ytPreview.state === 'error' ? '#f87171' : '#ff5436';
-    targetCtx.font = '800 22px "Plus Jakarta Sans", sans-serif';
+    const platLabel = (ytPreview.platformLabel || 'VIDEO').toUpperCase();
+    targetCtx.fillStyle = ytPreview.state === 'error' ? '#f87171' : '#ff6b00';
+    targetCtx.font = `800 ${Math.max(16, Math.round(minDim * 0.03))}px "Plus Jakarta Sans", sans-serif`;
     targetCtx.textAlign = 'center';
-    targetCtx.fillText('LINK YOUTUBE TERDETEKSI', W / 2, H * 0.36);
+    targetCtx.fillText(`LINK ${platLabel} TERDETEKSI`, W / 2, H * 0.36);
 
     targetCtx.fillStyle = '#ffffff';
-    targetCtx.font = '700 26px "Plus Jakarta Sans", sans-serif';
-    const titleWords = String(ytPreview.title || 'Video YouTube').split(/\s+/);
+    targetCtx.font = `700 ${Math.max(18, Math.round(minDim * 0.036))}px "Plus Jakarta Sans", sans-serif`;
+    const titleWords = String(ytPreview.title || 'Video Link').split(/\s+/);
     let line = '';
     const lines: string[] = [];
     for (const w of titleWords) {
@@ -713,20 +1112,23 @@ export function drawIdleCanvas(
     if (line && lines.length < 4) lines.push(line);
     lines.forEach((ln, idx) => targetCtx.fillText(ln, W / 2, H * 0.45 + idx * 36, W * 0.85));
 
-    targetCtx.fillStyle = '#8f98a8';
-    targetCtx.font = '500 18px "Plus Jakarta Sans", sans-serif';
-    targetCtx.fillText('Unggah file lokal atau gunakan mode Desktop untuk YouTube', W / 2, H * 0.65, W * 0.85);
+    targetCtx.fillStyle = '#93a7cc';
+    targetCtx.font = `500 ${Math.max(14, Math.round(minDim * 0.025))}px "Plus Jakarta Sans", sans-serif`;
+    targetCtx.fillText('Import dari tab Link Video di Beranda atau unggah file lokal', W / 2, H * 0.65, W * 0.85);
   } else {
+    const pad = Math.round(minDim * 0.05);
+    const titlePx = Math.max(18, Math.round(minDim * 0.036));
+    const subPx = Math.max(14, Math.round(minDim * 0.026));
     targetCtx.strokeStyle = '#1e2432';
     targetCtx.lineWidth = 2;
-    targetCtx.strokeRect(36, 36, W - 72, H - 72);
+    targetCtx.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
     targetCtx.fillStyle = '#cbd2de';
-    targetCtx.font = '700 26px "Plus Jakarta Sans", sans-serif';
+    targetCtx.font = `700 ${titlePx}px "Plus Jakarta Sans", sans-serif`;
     targetCtx.textAlign = 'center';
-    targetCtx.fillText('Pratinjau Kanvas 9:16', W / 2, H * 0.47);
-    targetCtx.fillStyle = '#687285';
-    targetCtx.font = '500 19px "Plus Jakarta Sans", sans-serif';
-    targetCtx.fillText('Pilih file video di Beranda untuk memulai', W / 2, H * 0.52);
+    targetCtx.fillText(`Pratinjau Kanvas ${aspectLabel}`, W / 2, H * 0.47);
+    targetCtx.fillStyle = '#8ca3cf';
+    targetCtx.font = `500 ${subPx}px "Plus Jakarta Sans", sans-serif`;
+    targetCtx.fillText('Pilih file video di Beranda untuk memulai', W / 2, H * 0.53);
   }
   targetCtx.restore();
 }

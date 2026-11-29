@@ -88,7 +88,7 @@ export async function testFirestoreConnection(): Promise<{
       return {
         reachable: false,
         offline: true,
-        message: 'Klien offline — periksa konfigurasi Firebase.',
+        message: 'Klien offline. Periksa konfigurasi Firebase.',
       };
     }
     // Permission denied / not found from server still confirms server reachability

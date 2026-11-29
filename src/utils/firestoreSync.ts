@@ -61,11 +61,11 @@ export function compareVersions(a: string, b: string): number {
 
 /**
  * Menghitung versi berikutnya sesuai aturan:
- * - Minor: +0.0.1 (misal 1.5.0 -> 1.5.1 -> 1.5.2)
- * - Major: +0.1.0 (misal 1.5.0 -> 1.6.0, 1.5.2 -> 1.6.0)
+ * - Minor: +0.0.1 (misal 1.6.5 -> 1.6.6 -> 1.6.7)
+ * - Major: +0.1.0 (misal 1.6.5 -> 1.7.0, 1.6.7 -> 1.7.0)
  */
 export function computeNextVersion(baseVersion: string, updateType: UpdateType): string {
-  const clean = isValidSemver(baseVersion.trim()) ? baseVersion.trim() : '1.5.0';
+  const clean = isValidSemver(baseVersion.trim()) ? baseVersion.trim() : '1.6.5';
   const [majorPart, minorPart, patchPart] = clean.split('.').map((n) => parseInt(n, 10) || 0);
   if (updateType === 'major') {
     return `${majorPart}.${minorPart + 1}.0`;
@@ -79,7 +79,7 @@ export function versionToReleaseDocId(version: string): string {
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
-  return `v${safe || '1-5-1'}`;
+  return `v${safe || '1-6-6'}`;
 }
 
 function timestampToMs(ts: unknown): number {
@@ -94,8 +94,8 @@ function mapReleaseDoc(id: string, d: Record<string, unknown>): AppReleaseDoc {
   return {
     id,
     ownerId: String(d.ownerId || ''),
-    version: String(d.version || '1.5.0'),
-    baseVersion: String(d.baseVersion || '1.5.0'),
+    version: String(d.version || '1.6.5'),
+    baseVersion: String(d.baseVersion || '1.6.5'),
     updateType: d.updateType === 'major' ? 'major' : 'minor',
     status: d.status === 'published' ? 'published' : 'developing',
     title: String(d.title || 'Pembaruan Paijo Clip'),
@@ -170,9 +170,9 @@ export async function saveAppReleaseToFirestore(
 ): Promise<string> {
   const cleanVersion = params.version.trim();
   if (!isValidSemver(cleanVersion)) {
-    throw new Error('Format versi harus X.Y.Z (contoh: 1.5.1 atau 1.6.0).');
+    throw new Error('Format versi harus X.Y.Z (contoh: 1.6.6 atau 1.7.0).');
   }
-  const cleanBase = isValidSemver(params.baseVersion.trim()) ? params.baseVersion.trim() : '1.5.0';
+  const cleanBase = isValidSemver(params.baseVersion.trim()) ? params.baseVersion.trim() : '1.6.5';
   const safeId = (params.releaseId || versionToReleaseDocId(cleanVersion))
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')

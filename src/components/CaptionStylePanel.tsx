@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Film } from 'lucide-react';
+import { BookmarkPlus, Check, ChevronDown, ChevronUp, Film, X } from 'lucide-react';
 import { useTranslation } from '../i18n/LanguageContext';
-import type { CaptionSettings, SubtitlePosition, SubtitleStyleId } from '../types/clipper';
+import type {
+  CaptionSettings,
+  CustomCaptionPreset,
+  SubtitlePosition,
+  SubtitleStyleId,
+} from '../types/clipper';
 import {
   CAPTION_PRESETS,
   FONT_CATEGORIES,
@@ -25,6 +30,19 @@ interface CaptionStylePanelProps {
   onFontReady?: () => void;
 }
 
+const CUSTOM_CAPTION_PRESETS_KEY = 'paijoclip.caption.customPresets.v1';
+
+function loadCustomPresets(): CustomCaptionPreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_CAPTION_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export function CaptionStylePanel({
   settings,
   onChange,
@@ -34,8 +52,35 @@ export function CaptionStylePanel({
   const { t } = useTranslation();
   const [fontCategory, setFontCategory] = useState<FontCategory>('all');
   const [showAllStyleVideos, setShowAllStyleVideos] = useState(false);
+  const [customPresets, setCustomPresets] = useState<CustomCaptionPreset[]>(() => loadCustomPresets());
+  const [newPresetName, setNewPresetName] = useState('');
   const onFontReadyRef = useRef(onFontReady);
   onFontReadyRef.current = onFontReady;
+
+  const saveCustomPreset = () => {
+    const clean = newPresetName.trim().slice(0, 32);
+    if (!clean) return;
+    const entry: CustomCaptionPreset = {
+      id: `preset-${Date.now()}`,
+      name: clean,
+      settings: { ...settings },
+      createdAt: Date.now(),
+    };
+    const next = [entry, ...customPresets.filter((p) => p.name.toLowerCase() !== clean.toLowerCase())].slice(0, 12);
+    setCustomPresets(next);
+    setNewPresetName('');
+    try {
+      localStorage.setItem(CUSTOM_CAPTION_PRESETS_KEY, JSON.stringify(next));
+    } catch {}
+  };
+
+  const deleteCustomPreset = (id: string) => {
+    const next = customPresets.filter((p) => p.id !== id);
+    setCustomPresets(next);
+    try {
+      localStorage.setItem(CUSTOM_CAPTION_PRESETS_KEY, JSON.stringify(next));
+    } catch {}
+  };
 
   useEffect(() => {
     let active = true;
@@ -73,7 +118,7 @@ export function CaptionStylePanel({
           <span className="text-xs text-[#b8c7e3] font-medium">
             {t('style.presetsTitle')}
           </span>
-          <span className="text-[11px] text-[#6d83ad]">
+          <span className="text-[11px] text-[#8ca3cf]">
             {t('style.catalogCount', { fonts: FONT_CATALOG.length, styles: STYLE_OPTIONS.length })}
           </span>
         </div>
@@ -82,6 +127,62 @@ export function CaptionStylePanel({
           settings={settings}
           onSelect={(patch) => onChange(patch)}
         />
+
+        {/* Custom User Presets */}
+        <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-2.5 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              maxLength={32}
+              value={newPresetName}
+              onChange={(e) => setNewPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  saveCustomPreset();
+                }
+              }}
+              placeholder="Nama preset custom (mis. Podcast Kuning)..."
+              className="flex-1 min-w-[160px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-md px-2.5 py-1 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
+            />
+            <button
+              type="button"
+              disabled={!newPresetName.trim()}
+              onClick={saveCustomPreset}
+              className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] disabled:opacity-45 text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              Simpan Preset Saya
+            </button>
+          </div>
+          {customPresets.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {customPresets.map((preset) => (
+                <div
+                  key={preset.id}
+                  className="inline-flex items-center rounded-md border border-[#2a4173] bg-[#101d3d] overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChange(preset.settings)}
+                    className="px-2 py-1 text-[11px] font-semibold text-[#dce6f7] hover:bg-[#16264d] cursor-pointer"
+                    title={`Terapkan preset ${preset.name}`}
+                  >
+                    {preset.name}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Hapus preset ${preset.name}`}
+                    onClick={() => deleteCustomPreset(preset.id)}
+                    className="px-1.5 py-1 text-[#93a7cc] hover:text-red-300 hover:bg-[#16264d] border-l border-[#1e3159] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Category Tabs for Font Library */}
@@ -107,7 +208,7 @@ export function CaptionStylePanel({
                 }}
                 className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
                   fontCategory === cat.id
-                    ? 'bg-[#ff6b00] text-white'
+                    ? 'bg-[#ff6b00] text-[#070e20]'
                     : 'bg-[#0c1733] text-[#93a7cc] hover:text-white border border-[#1e3159]'
                 }`}
               >
@@ -275,8 +376,54 @@ export function CaptionStylePanel({
             />
             <span>{t('style.uppercase')}</span>
           </label>
+          <label
+            className="inline-flex items-center gap-2 text-xs font-semibold text-[#e4ecfa] cursor-pointer select-none"
+            title="Otomatis bedakan warna highlight saat pergantian pembicara atau jeda dialog >= 0.72 dtk"
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(settings.dualSpeakerColors)}
+              onChange={(e) =>
+                onChange({
+                  dualSpeakerColors: e.target.checked,
+                  speaker2HighlightColor: settings.speaker2HighlightColor || '#ff8224',
+                })
+              }
+            />
+            <span>2 Warna Pembicara</span>
+          </label>
         </div>
       </div>
+
+      {settings.dualSpeakerColors && (
+        <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <span className="text-xs font-semibold text-[#f1f5fc]">Warna Sorotan Pembicara ke-2</span>
+            <p className="text-[11px] text-[#93a7cc]">
+              Berganti otomatis saat jeda dialog atau awalan [P1]/[P2].
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {HIGHLIGHT_SWATCHES.map((sw) => {
+              const active2 = (settings.speaker2HighlightColor || '#ff8224') === sw.color;
+              return (
+                <button
+                  key={`sp2-${sw.color}`}
+                  type="button"
+                  title={`Pembicara 2: ${sw.title}`}
+                  onClick={() => onChange({ speaker2HighlightColor: sw.color })}
+                  className={`w-6 h-6 rounded-md border-2 transition-transform cursor-pointer flex items-center justify-center ${
+                    active2 ? 'border-white scale-110' : 'border-transparent'
+                  }`}
+                  style={{ backgroundColor: sw.color }}
+                >
+                  {active2 && <Check className="w-3 h-3 text-black" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

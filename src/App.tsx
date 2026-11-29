@@ -1,46 +1,77 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  Clapperboard,
   Download,
   Film,
+  KeyRound,
   LayoutGrid,
   Menu,
   MonitorDown,
   RefreshCw,
   Sliders,
-  Sparkles,
   Type as TypeIcon,
   UserCheck,
   X,
 } from 'lucide-react';
+import { AiApiKeyModal } from './components/AiApiKeyBox';
 import { AiVideoView } from './components/AiVideoView';
+import { ApiKeysView } from './components/ApiKeysView';
 import { DesktopDownloadView } from './components/DesktopDownloadView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExportsView } from './components/ExportsView';
 import { HomeView } from './components/HomeView';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { StudioView } from './components/StudioView';
 import { CLIENT_APP_VERSION, UpdatesView } from './components/UpdatesView';
 import { LanguageSelector, useTranslation } from './i18n/LanguageContext';
 import type {
+  AiAspectRatio,
   AppView,
   AudioEnvelopeData,
   BatchQueueItem,
   CaptionSettings,
   ClipCandidate,
+  ClipSegment,
   ExportFormat,
+  ExportResolution,
   ExportedClipRecord,
   FramingMode,
+  GamingSplitConfig,
+  HeatmapPoint,
+  HookOverlaySettings,
+  LinkImportProgressState,
   StudioTab,
   SubtitleCue,
   SubtitleMode,
+  WatermarkSettings,
+  YoutubeCookiesStatus,
   YoutubePreviewInfo,
 } from './types/clipper';
 import {
+  DEFAULT_GAMING_SPLIT_CONFIG,
+  DEFAULT_HOOK_OVERLAY_SETTINGS,
+  DEFAULT_WATERMARK_SETTINGS,
+  buildDeadAirTrimmedSegments,
+  resolveClipTimelineSegments,
+  totalTimelineDuration,
+} from './utils/clipTimeline';
+import { detectVideoPlatform, extractMultipleVideoUrls } from './utils/videoLinks';
+import {
+  buildAudioBurstSignals,
   decodeVideoAudioEnvelope,
   extractWavChunksForTranscription,
   findGap,
 } from './utils/audioAnalyzer';
+import { parseLocalStudioEditCommand } from './utils/aiEditCommands';
 import { analyzeCues, buildAudioEnvelopeClips } from './utils/clipSelector';
+import {
+  clearAllExportsFromDb,
+  deleteExportRecordFromDb,
+  deleteProjectFromDb,
+  loadAllExportRecordsFromDb,
+  saveExportRecordToDb,
+} from './utils/exportsDb';
 import {
   FIREBASE_PROJECT_ID,
   FIRESTORE_DATABASE_ID,
@@ -61,6 +92,12 @@ import {
 } from './utils/subtitles';
 import { exportSingleClip, supportedExportMime } from './utils/videoExporter';
 import { readApiJson } from './utils/safeApiJson';
+import { getByokFetchHeaders, getProviderPreset, useByokAiConfig } from './utils/byokStore';
+import {
+  DESKTOP_CLOUD_UPDATED_EVENT,
+  fetchDesktopCloudConfig,
+  type DesktopCloudConfigSummary,
+} from './utils/localAiEngine';
 
 const PREFS_KEY = 'autoclipper.studio.prefs.v2';
 
@@ -84,8 +121,13 @@ function loadSavedPrefs() {
       captionSettings: CaptionSettings;
       clipLengthRange: string;
       clipLimit: number;
+      studioAspectRatio: AiAspectRatio;
       framingMode: FramingMode;
       exportFormat: ExportFormat;
+      exportResolution: ExportResolution;
+      gamingSplitConfig: GamingSplitConfig;
+      hookOverlay: HookOverlaySettings;
+      watermark: WatermarkSettings;
     }>;
   } catch {
     return null;
@@ -98,30 +140,6 @@ function isSupportedVideoFile(file: File): boolean {
       (file.type.startsWith('video/') ||
         /\.(mp4|webm|mov|m4v|mkv|avi|mpeg|mpg|mts|m2ts|ts|3gp)$/i.test(file.name))
   );
-}
-
-function extractYoutubeId(raw: string): string {
-  try {
-    const u = new URL(String(raw || '').trim());
-    const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    if (host === 'youtu.be') return (u.pathname.split('/').filter(Boolean)[0] || '').slice(0, 20);
-    if (
-      host === 'youtube.com' ||
-      host === 'm.youtube.com' ||
-      host === 'music.youtube.com' ||
-      host === 'youtube-nocookie.com'
-    ) {
-      const v = u.searchParams.get('v');
-      if (v) return v.slice(0, 20);
-      const parts = u.pathname.split('/').filter(Boolean);
-      if (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') {
-        return (parts[1] || '').slice(0, 20);
-      }
-    }
-  } catch {
-    return '';
-  }
-  return '';
 }
 
 function parseClipLengthRange(val: string): { minDur: number; maxDur: number } {
@@ -140,15 +158,62 @@ export default function App() {
   const exportAbortRef = useRef<AbortController | null>(null);
   const transcribeAbortRef = useRef<AbortController | null>(null);
   const transcribeTimerRef = useRef<number>(0);
+  const hookVariationRef = useRef<Record<string, number>>({});
   const batchStopRef = useRef(false);
   const ytInspectTimerRef = useRef<number>(0);
+  const lastInspectKeyRef = useRef('');
+  const linkImportCancelRef = useRef(false);
+  const activeLinkJobIdRef = useRef<string | null>(null);
 
   const isRunningDesktop = typeof window !== 'undefined' && Boolean(window.paijoDesktop?.isDesktop);
 
   const [view, setView] = useState<AppView>('home');
   const [studioTab, setStudioTab] = useState<StudioTab>('clips');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [availableUpdateVer, setAvailableUpdateVer] = useState<string | null>(null);
+  const byokConfig = useByokAiConfig();
+  const [desktopCloudConfig, setDesktopCloudConfig] = useState<DesktopCloudConfigSummary | null>(null);
+
+  useEffect(() => {
+    if (!isRunningDesktop) return;
+    let active = true;
+    fetchDesktopCloudConfig()
+      .then((cfg) => {
+        if (active) setDesktopCloudConfig(cfg);
+      })
+      .catch(() => {});
+
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<DesktopCloudConfigSummary | undefined>).detail;
+      if (detail) {
+        setDesktopCloudConfig(detail);
+      } else {
+        fetchDesktopCloudConfig()
+          .then((cfg) => {
+            if (active) setDesktopCloudConfig(cfg);
+          })
+          .catch(() => {});
+      }
+    };
+    window.addEventListener(DESKTOP_CLOUD_UPDATED_EVENT, onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(DESKTOP_CLOUD_UPDATED_EVENT, onUpdated);
+    };
+  }, [isRunningDesktop]);
+
+  const hasActiveByokKey = Boolean(
+    byokConfig.hasUserKey && byokConfig.prefs.provider !== 'server_default'
+  );
+  const hasActiveUserApiKey = isRunningDesktop
+    ? Boolean(desktopCloudConfig?.vaultConfigured || hasActiveByokKey)
+    : hasActiveByokKey;
+  const activeApiProviderLabel = hasActiveByokKey
+    ? byokConfig.activePreset.shortLabel
+    : desktopCloudConfig?.vaultConfigured
+      ? getProviderPreset(desktopCloudConfig.provider).shortLabel
+      : '';
 
   // Media & Analysis State
   const [activeFile, setActiveFile] = useState<File | null>(null);
@@ -175,14 +240,34 @@ export default function App() {
   // Clip Selection State
   const [clipLengthRange, setClipLengthRange] = useState(saved?.clipLengthRange || '60-90');
   const [clipLimit, setClipLimit] = useState(saved?.clipLimit || 10);
+  const [focusPrompt, setFocusPrompt] = useState('');
+  const [highlightOutputLang, setHighlightOutputLang] = useState('auto');
+  const [compilationMode, setCompilationMode] = useState(false);
+  const [videoHeatmap, setVideoHeatmap] = useState<HeatmapPoint[]>([]);
   const [clips, setClips] = useState<ClipCandidate[]>([]);
   const [aiFindingHighlights, setAiFindingHighlights] = useState(false);
+  const [rewritingClipHookId, setRewritingClipHookId] = useState<string | null>(null);
+  const [translatingSubtitles, setTranslatingSubtitles] = useState(false);
+  const [runningAiEditCmd, setRunningAiEditCmd] = useState(false);
 
   // Styling & Framing State
   const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(
     saved?.captionSettings ? { ...DEFAULT_CAPTION_SETTINGS, ...saved.captionSettings } : DEFAULT_CAPTION_SETTINGS
   );
+  const [hookOverlay, setHookOverlay] = useState<HookOverlaySettings>(
+    saved?.hookOverlay ? { ...DEFAULT_HOOK_OVERLAY_SETTINGS, ...saved.hookOverlay } : DEFAULT_HOOK_OVERLAY_SETTINGS
+  );
+  const [watermark, setWatermark] = useState<WatermarkSettings>(
+    saved?.watermark ? { ...DEFAULT_WATERMARK_SETTINGS, ...saved.watermark } : DEFAULT_WATERMARK_SETTINGS
+  );
+  const [studioAspectRatio, setStudioAspectRatio] = useState<AiAspectRatio>(saved?.studioAspectRatio || '9:16');
+  const [exportResolution, setExportResolution] = useState<ExportResolution>(saved?.exportResolution || '1080p');
   const [framingMode, setFramingMode] = useState<FramingMode>(saved?.framingMode || 'fit');
+  const [gamingSplitConfig, setGamingSplitConfig] = useState<GamingSplitConfig>(
+    saved?.gamingSplitConfig
+      ? { ...DEFAULT_GAMING_SPLIT_CONFIG, ...saved.gamingSplitConfig }
+      : DEFAULT_GAMING_SPLIT_CONFIG
+  );
   const [manualPanX, setManualPanX] = useState(0.5);
   const [exportFormat, setExportFormat] = useState<ExportFormat>(saved?.exportFormat || 'webm');
 
@@ -198,11 +283,26 @@ export default function App() {
   const [latestExportRecords, setLatestExportRecords] = useState<ExportedClipRecord[]>([]);
   const [exportedRecords, setExportedRecords] = useState<ExportedClipRecord[]>([]);
 
-  // YouTube State
+  // Multi-platform Video Link State
   const [ytPreview, setYtPreview] = useState<YoutubePreviewInfo | null>(null);
   const [ytStatusMsg, setYtStatusMsg] = useState('');
   const [ytStatusTone, setYtStatusTone] = useState<'idle' | 'ok' | 'error'>('idle');
   const [ytImporting, setYtImporting] = useState(false);
+  const [linkImportProgress, setLinkImportProgress] = useState<LinkImportProgressState>({
+    active: false,
+    pct: 0,
+    stage: '',
+  });
+  const [linkEngineState, setLinkEngineState] = useState<{
+    checked: boolean;
+    ready: boolean;
+    serverless: boolean;
+    installing: boolean;
+  }>({ checked: false, ready: false, serverless: false, installing: false });
+  const [youtubeCookiesStatus, setYoutubeCookiesStatus] = useState<YoutubeCookiesStatus>({
+    configured: false,
+    lineCount: 0,
+  });
 
   // Batch Processing Queue State
   const [batchQueue, setBatchQueue] = useState<BatchQueueItem[]>([]);
@@ -290,18 +390,56 @@ export default function App() {
   // Persist Studio Preferences locally
   useEffect(() => {
     try {
+      const safeWatermark: WatermarkSettings =
+        watermark.imageDataUrl && watermark.imageDataUrl.length > 260_000
+          ? { ...watermark, imageDataUrl: '' }
+          : watermark;
       localStorage.setItem(
         PREFS_KEY,
         JSON.stringify({
           captionSettings,
           clipLengthRange,
           clipLimit,
+          studioAspectRatio,
           framingMode,
           exportFormat,
+          exportResolution,
+          gamingSplitConfig,
+          hookOverlay,
+          watermark: safeWatermark,
         })
       );
     } catch {}
-  }, [captionSettings, clipLengthRange, clipLimit, framingMode, exportFormat]);
+  }, [
+    captionSettings,
+    clipLengthRange,
+    clipLimit,
+    studioAspectRatio,
+    framingMode,
+    exportFormat,
+    exportResolution,
+    gamingSplitConfig,
+    hookOverlay,
+    watermark,
+  ]);
+
+  // Hydrate persisted exported videos from IndexedDB on startup
+  useEffect(() => {
+    let cancelled = false;
+    loadAllExportRecordsFromDb()
+      .then((loaded) => {
+        if (cancelled || !loaded.length) return;
+        setExportedRecords((prev) => {
+          if (!prev.length) return loaded;
+          const seen = new Set(prev.map((r) => r.id));
+          return [...prev, ...loaded.filter((r) => !seen.has(r.id))];
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Keep Windows desktop awake during active clip/batch exports
   useEffect(() => {
@@ -315,8 +453,17 @@ export default function App() {
     setCaptionSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const handleChangeHookOverlay = useCallback((patch: Partial<HookOverlaySettings>) => {
+    setHookOverlay((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeWatermark = useCallback((patch: Partial<WatermarkSettings>) => {
+    setWatermark((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   const handleRegisterExport = useCallback((rec: ExportedClipRecord) => {
     setExportedRecords((prev) => [rec, ...prev]);
+    void saveExportRecordToDb(rec);
   }, []);
 
   // Clean up object URL & timers on unmount
@@ -400,7 +547,12 @@ export default function App() {
   const loadVideoIntoStudio = useCallback(
     async (
       file: File,
-      opts?: { label?: string; stayInHome?: boolean; initialCues?: SubtitleCue[] }
+      opts?: {
+        label?: string;
+        stayInHome?: boolean;
+        initialCues?: SubtitleCue[];
+        heatmap?: HeatmapPoint[];
+      }
     ): Promise<{ ok: boolean; duration: number; env: AudioEnvelopeData | null; clips: ClipCandidate[]; error?: string }> => {
       const vid = videoRef.current;
       if (!vid) return { ok: false, duration: 0, env: null, clips: [], error: 'Elemen video belum siap.' };
@@ -415,6 +567,7 @@ export default function App() {
       setTranscribeStageLabel('');
       setTranscribeError('');
       setVideoReady(false);
+      setVideoHeatmap(Array.isArray(opts?.heatmap) ? opts!.heatmap : []);
       setActiveFile(file);
       const nextLabel = opts?.label || file.name;
       setActiveLabel(nextLabel);
@@ -515,7 +668,7 @@ export default function App() {
     [cues, subtitleMode, clipLengthRange, clipLimit, recomputeClips]
   );
 
-  const handleEnqueueFiles = (fileList: FileList | File[]) => {
+  const handleEnqueueFiles = (fileList: FileList | File[], opts?: { enqueueOnly?: boolean }) => {
     const valid = Array.from(fileList).filter(isSupportedVideoFile);
     if (!valid.length) {
       setStatusMessage('Pilih minimal satu file video yang didukung (MP4, WebM, MOV, MKV).');
@@ -545,7 +698,7 @@ export default function App() {
     if (!added.length) return;
     setBatchQueue((prev) => [...prev, ...added]);
 
-    if (added.length === 1 && !hadQueue && !batchRunning) {
+    if (!opts?.enqueueOnly && added.length === 1 && !hadQueue && !batchRunning) {
       loadVideoIntoStudio(added[0].file);
     }
   };
@@ -643,26 +796,33 @@ export default function App() {
         const chunk = chunks[i];
         const partProgress = 36 + Math.round((i / Math.max(1, chunks.length)) * 56);
         setTranscribeProgressPct((prev) => Math.max(prev, partProgress));
+        const sttModeLabel =
+          isRunningDesktop && !hasActiveUserApiKey
+            ? 'Whisper Lokal'
+            : activeApiProviderLabel
+              ? `AI (${activeApiProviderLabel})`
+              : 'AI';
         setTranscribeStageLabel(
           chunks.length > 1
-            ? `Mentranskrip bagian ${i + 1}/${chunks.length} (Gemini AI)…`
-            : 'Mentranskrip ucapan (Gemini AI)…'
+            ? `Mentranskrip bagian ${i + 1}/${chunks.length} (${sttModeLabel})…`
+            : `Mentranskrip ucapan (${sttModeLabel})…`
         );
         setStatusMessage(
           chunks.length > 1
-            ? `Mengirim bagian audio ${i + 1} dari ${chunks.length} ke Gemini Transcribe…`
-            : 'Mengirim audio ke server untuk transkripsi AI (Gemini Transcribe)…'
+            ? `Memproses bagian audio ${i + 1} dari ${chunks.length} via ${sttModeLabel}…`
+            : `Memproses transkrip audio via ${sttModeLabel}…`
         );
 
         const res = await fetch('/api/transcribe', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             audioBase64: chunk.base64,
             mimeType: chunk.mimeType,
             language: aiTranscribeLang,
             durationSec: chunk.durationSec,
             consentConfirmed: true,
+            clientMode: isRunningDesktop ? 'desktop' : 'web',
           }),
           signal: ctrl.signal,
         });
@@ -728,106 +888,447 @@ export default function App() {
     }
   };
 
+  const refreshLinkEngineStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/links/engine/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as { ready?: boolean; serverless?: boolean };
+      setLinkEngineState((prev) => ({
+        ...prev,
+        checked: true,
+        ready: Boolean(data.ready),
+        serverless: Boolean(data.serverless),
+      }));
+    } catch {
+      // ignore background status check errors
+    }
+  }, []);
+
+  const refreshYoutubeCookiesStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/links/cookies');
+      if (!res.ok) return;
+      const data = (await res.json()) as YoutubeCookiesStatus;
+      setYoutubeCookiesStatus({
+        configured: Boolean(data.configured),
+        lineCount: Number(data.lineCount) || 0,
+        updatedAt: data.updatedAt,
+      });
+    } catch {
+      // ignore background cookies check errors
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshLinkEngineStatus();
+    refreshYoutubeCookiesStatus();
+  }, [refreshLinkEngineStatus, refreshYoutubeCookiesStatus]);
+
+  const handleSaveYoutubeCookies = async (cookiesText: string) => {
+    const res = await fetch('/api/links/cookies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookiesText }),
+    });
+    const data = await readApiJson<{
+      configured?: boolean;
+      lineCount?: number;
+      updatedAt?: number;
+    }>(res, 'Gagal menyimpan cookies YouTube.');
+    setYoutubeCookiesStatus({
+      configured: Boolean(data.configured),
+      lineCount: Number(data.lineCount) || 0,
+      updatedAt: data.updatedAt,
+    });
+    setYtStatusMsg(
+      `Cookies YouTube aktif (${Number(data.lineCount) || 0} baris) untuk unduhan yt-dlp.`
+    );
+    setYtStatusTone('ok');
+  };
+
+  const handleClearYoutubeCookies = async () => {
+    const res = await fetch('/api/links/cookies', { method: 'DELETE' });
+    const data = await readApiJson<{
+      configured?: boolean;
+      lineCount?: number;
+      updatedAt?: number;
+    }>(res, 'Gagal menghapus cookies YouTube.');
+    setYoutubeCookiesStatus({
+      configured: Boolean(data.configured),
+      lineCount: Number(data.lineCount) || 0,
+      updatedAt: data.updatedAt,
+    });
+    setYtStatusMsg('Cookies YouTube dihapus.');
+    setYtStatusTone('idle');
+  };
+
+  const handleInstallLinkEngine = async () => {
+    setLinkEngineState((prev) => ({ ...prev, installing: true }));
+    setYtStatusMsg('Memasang Engine Link (yt-dlp) untuk TikTok, Instagram, YouTube & platform lain…');
+    setYtStatusTone('idle');
+    try {
+      const res = await fetch('/api/links/engine/install', { method: 'POST' });
+      const data = await readApiJson<{
+        ready?: boolean;
+        serverless?: boolean;
+        download?: { error?: string };
+      }>(res, 'Gagal memasang Engine Link.');
+      setLinkEngineState({
+        checked: true,
+        ready: Boolean(data.ready),
+        serverless: Boolean(data.serverless),
+        installing: false,
+      });
+      if (data.ready) {
+        setYtStatusMsg('Engine Link (yt-dlp) siap digunakan untuk YouTube, TikTok, Instagram, Facebook, X & lainnya.');
+        setYtStatusTone('ok');
+      } else {
+        setYtStatusMsg(
+          data.download?.error || 'Serverless web tidak mendukung pemasangan yt-dlp permanen.'
+        );
+        setYtStatusTone('error');
+      }
+    } catch (err) {
+      setLinkEngineState((prev) => ({ ...prev, installing: false }));
+      setYtStatusMsg(err instanceof Error ? err.message : String(err));
+      setYtStatusTone('error');
+    }
+  };
+
   const handleInspectYoutube = (rawUrl: string) => {
     window.clearTimeout(ytInspectTimerRef.current);
-    const id = extractYoutubeId(rawUrl);
-    if (!id) {
+    const urls = extractMultipleVideoUrls(rawUrl);
+    if (!urls.length) {
+      lastInspectKeyRef.current = '';
       setYtPreview(null);
-      setYtStatusMsg('');
-      setYtStatusTone('idle');
+      if (rawUrl.trim().length > 8) {
+        setYtStatusMsg(
+          'Pastikan link diawali https:// atau http:// (YouTube, TikTok, Instagram Reels, Facebook, X, Vimeo, atau URL .mp4).'
+        );
+        setYtStatusTone('error');
+      } else {
+        setYtStatusMsg('');
+        setYtStatusTone('idle');
+      }
       return;
     }
 
+    if (urls.length > 1) {
+      lastInspectKeyRef.current = `batch:${urls.length}`;
+      const platforms = Array.from(
+        new Set(urls.map((u) => detectVideoPlatform(u).platformLabel))
+      );
+      setYtPreview({
+        id: `batch-${urls.length}`,
+        url: urls[0],
+        platform: 'other',
+        platformLabel: `${urls.length} Link Batch`,
+        title: `${urls.length} link video siap diimpor ke Antrean Batch`,
+        channel: platforms.join(' · '),
+        thumbnail: '',
+        duration: 0,
+        canDownloadDirect: true,
+        state: 'ready',
+      });
+      setYtStatusMsg(
+        `${urls.length} link video terdeteksi (${platforms.join(', ')}). Klik + Antrean Batch untuk mengunduh berurutan.`
+      );
+      setYtStatusTone('ok');
+      return;
+    }
+
+    const singleUrl = urls[0];
+    const parsed = detectVideoPlatform(singleUrl);
+    const inspectKey = parsed.canonicalUrl || singleUrl;
+    lastInspectKeyRef.current = inspectKey;
+
     setYtPreview({
-      id,
-      url: rawUrl,
-      title: 'Memeriksa metadata YouTube…',
-      channel: 'YouTube',
-      thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      id: parsed.idHint || parsed.platform,
+      url: singleUrl,
+      canonicalUrl: parsed.canonicalUrl,
+      platform: parsed.platform,
+      platformLabel: parsed.platformLabel,
+      title: `Memeriksa link ${parsed.platformLabel}…`,
+      channel: parsed.platformLabel,
+      thumbnail:
+        parsed.platform === 'youtube' && parsed.idHint
+          ? `https://i.ytimg.com/vi/${parsed.idHint}/hqdefault.jpg`
+          : '',
       duration: 0,
+      aspectRatioHint: parsed.suggestedAspect,
+      directMedia: parsed.isDirectMedia,
       canDownloadDirect: false,
       state: 'loading',
     });
+    setYtStatusMsg(`Memeriksa metadata ${parsed.platformLabel}…`);
+    setYtStatusTone('idle');
 
     ytInspectTimerRef.current = window.setTimeout(async () => {
       try {
-        const res = await fetch('/api/youtube/info', {
+        const res = await fetch('/api/links/info', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: rawUrl }),
+          body: JSON.stringify({ url: inspectKey }),
         });
         const data = await readApiJson<{
           id: string;
+          url: string;
+          canonicalUrl?: string;
+          platform?: YoutubePreviewInfo['platform'];
+          platformLabel?: string;
           title: string;
           channel: string;
           thumbnail: string;
           duration: number;
+          width?: number;
+          height?: number;
+          aspectRatioHint?: AiAspectRatio;
+          subtitlesAvailable?: boolean;
+          directMedia?: boolean;
+          ytDlpReady?: boolean;
           canDownloadDirect: boolean;
-        }>(res, 'Gagal memeriksa video YouTube.');
+          heatmap?: HeatmapPoint[];
+        }>(res, `Gagal memeriksa link ${parsed.platformLabel}.`);
+
+        if (lastInspectKeyRef.current !== inspectKey) return;
+
+        if (typeof data.ytDlpReady === 'boolean') {
+          setLinkEngineState((prev) => ({
+            ...prev,
+            checked: true,
+            ready: Boolean(data.ytDlpReady),
+          }));
+        }
+
+        const pLabel = data.platformLabel || parsed.platformLabel;
+        const parsedHeatmap = Array.isArray(data.heatmap) ? data.heatmap : [];
+        setVideoHeatmap(parsedHeatmap);
         setYtPreview({
           id: data.id,
-          url: rawUrl,
+          url: singleUrl,
+          canonicalUrl: data.canonicalUrl || inspectKey,
+          platform: data.platform || parsed.platform,
+          platformLabel: pLabel,
           title: data.title,
           channel: data.channel,
           thumbnail: data.thumbnail,
           duration: Number(data.duration) || 0,
+          width: data.width,
+          height: data.height,
+          aspectRatioHint: data.aspectRatioHint || parsed.suggestedAspect,
+          subtitlesAvailable: Boolean(data.subtitlesAvailable),
+          directMedia: Boolean(data.directMedia),
+          ytDlpReady: Boolean(data.ytDlpReady),
           canDownloadDirect: Boolean(data.canDownloadDirect),
+          heatmap: parsedHeatmap,
           state: 'ready',
         });
+
         if (data.canDownloadDirect) {
-          setYtStatusMsg('Video YouTube ditemukan. Klik tombol ↑ untuk mengunduh ke sesi lokal.');
+          setYtStatusMsg(
+            `${pLabel} siap diunduh${data.subtitlesAvailable ? ' (subtitle otomatis tersedia)' : ''}. Klik Import ke Studio atau + Antrean Batch.`
+          );
           setYtStatusTone('ok');
+        } else if (linkEngineState.serverless) {
+          setYtStatusMsg(
+            `Metadata ${pLabel} terbaca. Unduhan link multi-platform membutuhkan aplikasi Desktop atau server Node lokal.`
+          );
+          setYtStatusTone('idle');
         } else {
           setYtStatusMsg(
-            'Metadata YouTube ditemukan. Server web ini belum memiliki yt-dlp untuk unduh stream langsung — gunakan tab Upload File Lokal (.mp4 / .webm) untuk klip instan.'
+            `Metadata ${pLabel} terbaca. Engine Link (yt-dlp) akan dipasang otomatis saat Anda klik Import.`
           );
           setYtStatusTone('idle');
         }
       } catch (err) {
+        if (lastInspectKeyRef.current !== inspectKey) return;
+        setYtPreview((prev) => (prev ? { ...prev, state: 'error' } : null));
         setYtStatusMsg(err instanceof Error ? err.message : String(err));
         setYtStatusTone('error');
       }
-    }, 350);
+    }, 320);
   };
 
-  const handleImportYoutube = async (rawUrl: string, quality: string) => {
-    const id = extractYoutubeId(rawUrl);
-    if (!id) {
-      setYtStatusMsg('Link YouTube tidak valid. Gunakan link youtube.com atau youtu.be.');
+  const handleCancelLinkImport = () => {
+    linkImportCancelRef.current = true;
+    const jobId = activeLinkJobIdRef.current;
+    if (jobId) {
+      fetch(`/api/links/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }).catch(() => {});
+    }
+    activeLinkJobIdRef.current = null;
+    setYtImporting(false);
+    setLinkImportProgress({ active: false, pct: 0, stage: '' });
+    setYtStatusMsg('Impor link video dibatalkan.');
+    setYtStatusTone('idle');
+  };
+
+  const handleImportYoutube = async (
+    rawUrl: string,
+    quality: string,
+    mode: 'studio' | 'batch' = 'studio'
+  ) => {
+    const urls = extractMultipleVideoUrls(rawUrl);
+    if (!urls.length) {
+      setYtStatusMsg(
+        'Link video tidak valid. Tempel link YouTube, TikTok, Instagram Reels, Facebook, X, Vimeo, atau URL .mp4.'
+      );
       setYtStatusTone('error');
       return;
     }
+
+    linkImportCancelRef.current = false;
     setYtImporting(true);
-    setYtStatusMsg('Mengunduh video YouTube ke sesi lokal…');
     setYtStatusTone('idle');
+
+    const effectiveMode: 'studio' | 'batch' = urls.length > 1 ? 'batch' : mode;
+    let addedCount = 0;
+
     try {
-      const res = await fetch('/api/youtube/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: rawUrl, quality }),
-      });
-      const data = await readApiJson<{
-        fileUrl?: string;
-        filename?: string;
-        title?: string;
-      }>(res, 'Gagal mengunduh video YouTube.');
-      if (!data.fileUrl) {
-        throw new Error('Gagal mengunduh video YouTube.');
+      for (let i = 0; i < urls.length; i++) {
+        if (linkImportCancelRef.current) break;
+
+        const targetUrl = urls[i];
+        const parsed = detectVideoPlatform(targetUrl);
+        const prefix = urls.length > 1 ? `[${i + 1}/${urls.length}] ` : '';
+
+        setYtStatusMsg(`${prefix}Menyiapkan unduhan ${parsed.platformLabel}…`);
+        setLinkImportProgress({
+          active: true,
+          pct: 4,
+          stage: `${prefix}Menyiapkan ${parsed.platformLabel}…`,
+        });
+
+        const startRes = await fetch('/api/links/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: parsed.canonicalUrl || targetUrl,
+            quality,
+            fetchSubtitles: subtitleMode !== 'none',
+          }),
+        });
+        let job = await readApiJson<{
+          jobId: string;
+          status: string;
+          progressPct: number;
+          stageLabel: string;
+          speedText?: string;
+          etaText?: string;
+          error?: string;
+          result?: {
+            fileUrl: string;
+            filename: string;
+            title: string;
+            platformLabel: string;
+            subtitleText?: string;
+            subtitleLabel?: string;
+            heatmap?: HeatmapPoint[];
+          };
+        }>(startRes, `Gagal memulai unduhan ${parsed.platformLabel}.`);
+
+        activeLinkJobIdRef.current = job.jobId;
+
+        while (
+          !linkImportCancelRef.current &&
+          (job.status === 'queued' ||
+            job.status === 'installing_engine' ||
+            job.status === 'fetching_info' ||
+            job.status === 'downloading' ||
+            job.status === 'processing')
+        ) {
+          setLinkImportProgress({
+            active: true,
+            pct: Number(job.progressPct) || 5,
+            stage: `${prefix}${job.stageLabel || 'Mengunduh video…'}`,
+            speedText: job.speedText,
+            etaText: job.etaText,
+            jobId: job.jobId,
+          });
+          setYtStatusMsg(`${prefix}${job.stageLabel || 'Mengunduh video…'}`);
+
+          await new Promise((r) => setTimeout(r, 450));
+          if (linkImportCancelRef.current) break;
+
+          const pollRes = await fetch(`/api/links/jobs/${encodeURIComponent(job.jobId)}`);
+          if (!pollRes.ok) {
+            throw new Error('Status unduhan tidak ditemukan.');
+          }
+          job = await pollRes.json();
+        }
+
+        activeLinkJobIdRef.current = null;
+        if (linkImportCancelRef.current || job.status === 'cancelled') {
+          break;
+        }
+        if (job.status === 'error' || !job.result?.fileUrl) {
+          throw new Error(job.error || `Gagal mengunduh video ${parsed.platformLabel}.`);
+        }
+
+        setLinkImportProgress({
+          active: true,
+          pct: 96,
+          stage: `${prefix}Memuat file ke sesi lokal…`,
+        });
+
+        const fileRes = await fetch(job.result.fileUrl);
+        if (!fileRes.ok) throw new Error('Gagal membaca file hasil unduhan.');
+        const blob = await fileRes.blob();
+        const videoFile = new File(
+          [blob],
+          job.result.filename || `${parsed.platform}-video.mp4`,
+          { type: blob.type || 'video/mp4' }
+        );
+
+        const parsedSubs =
+          job.result.subtitleText && subtitleMode !== 'none'
+            ? cleanCues(parseSubs(job.result.subtitleText))
+            : [];
+
+        addedCount += 1;
+
+        if (effectiveMode === 'batch') {
+          handleEnqueueFiles([videoFile], { enqueueOnly: true });
+          setYtStatusMsg(
+            `${job.result.platformLabel} ditambahkan ke Antrean Batch (${addedCount}/${urls.length}).`
+          );
+          setYtStatusTone('ok');
+        } else {
+          if (parsedSubs.length > 0) {
+            setImportedSubName(job.result.subtitleLabel || `${job.result.platformLabel} Sub`);
+            setCues(parsedSubs);
+            setTranscriptEditorText(cuesToPreviewText(parsedSubs));
+          }
+          setYtStatusMsg(
+            `${job.result.platformLabel} dimuat ke Studio${
+              parsedSubs.length > 0 ? ` (${parsedSubs.length} baris subtitle)` : ''
+            }!`
+          );
+          setYtStatusTone('ok');
+          refreshLinkEngineStatus();
+          await loadVideoIntoStudio(videoFile, {
+            label: job.result.title || videoFile.name,
+            initialCues: parsedSubs.length > 0 ? parsedSubs : undefined,
+            heatmap: Array.isArray(job.result.heatmap) ? job.result.heatmap : videoHeatmap,
+          });
+        }
       }
-      const fileRes = await fetch(data.fileUrl);
-      if (!fileRes.ok) throw new Error('Gagal membaca stream file hasil unduhan.');
-      const blob = await fileRes.blob();
-      const videoFile = new File([blob], data.filename || 'youtube-video.mp4', {
-        type: blob.type || 'video/mp4',
-      });
-      setYtStatusMsg('Video YouTube dimuat ke Studio!');
-      setYtStatusTone('ok');
-      await loadVideoIntoStudio(videoFile, { label: data.title || videoFile.name });
+
+      if (effectiveMode === 'batch' && addedCount > 0 && !linkImportCancelRef.current) {
+        refreshLinkEngineStatus();
+        setYtStatusMsg(
+          `${addedCount} video dari link berhasil masuk ke Antrean Batch. Klik Proses Berurutan di bawah.`
+        );
+        setYtStatusTone('ok');
+      }
     } catch (err) {
-      setYtStatusMsg(err instanceof Error ? err.message : String(err));
-      setYtStatusTone('error');
+      if (!linkImportCancelRef.current) {
+        setYtStatusMsg(err instanceof Error ? err.message : String(err));
+        setYtStatusTone('error');
+      }
     } finally {
+      activeLinkJobIdRef.current = null;
       setYtImporting(false);
+      setLinkImportProgress({ active: false, pct: 0, stage: '' });
     }
   };
 
@@ -835,17 +1336,28 @@ export default function App() {
     if (!videoReady || cues.length < 3 || aiFindingHighlights) return;
     const { minDur, maxDur } = parseClipLengthRange(clipLengthRange);
     setAiFindingHighlights(true);
-    setStatusMessage('Menganalisis momen viral, hook pembuka & payoff dengan AI…');
+    setStatusMessage(
+      compilationMode
+        ? 'Merangkai beberapa momen puncak menjadi 1 klip kompilasi AI…'
+        : 'Menganalisis momen viral, skor Hook/Flow/Value & heatmap dengan AI…'
+    );
     try {
+      const audioSignals = buildAudioBurstSignals(cues, audioEnv);
       const res = await fetch('/api/clips/highlights', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           cues,
           minDur,
           maxDur,
           limit: clipLimit,
           uiLocale: locale,
+          outputLanguage: highlightOutputLang,
+          clientMode: isRunningDesktop ? 'desktop' : 'web',
+          focusPrompt: focusPrompt.trim() || undefined,
+          compilationMode,
+          heatmap: videoHeatmap.length > 0 ? videoHeatmap : undefined,
+          audioSignals: audioSignals.length > 0 ? audioSignals : undefined,
         }),
       });
       const data = await readApiJson<{ clips?: unknown[] }>(
@@ -867,8 +1379,99 @@ export default function App() {
           title: string;
           hook: string;
           score: number;
+          hookScore?: number;
+          flowScore?: number;
+          valueScore?: number;
+          heatScore?: number;
+          peakSec?: number;
           reason: string;
+          isCompilation?: boolean;
+          segments?: Array<{
+            s?: number;
+            e?: number;
+            note?: string;
+            startCueIndex?: number;
+            endCueIndex?: number;
+          }>;
         };
+
+        if (item.isCompilation && Array.isArray(item.segments) && item.segments.length > 0) {
+          const resolvedSegs: ClipSegment[] = [];
+          const quotes: string[] = [];
+          for (const rawSeg of item.segments) {
+            if (typeof rawSeg.s === 'number' && typeof rawSeg.e === 'number') {
+              const s = Math.max(0, Math.min(maxVideoDur, rawSeg.s));
+              const e = Math.max(s, Math.min(maxVideoDur, rawSeg.e));
+              if (e - s >= 2.5) {
+                resolvedSegs.push({
+                  s: Math.round(s * 100) / 100,
+                  e: Math.round(e * 100) / 100,
+                  note: rawSeg.note,
+                });
+                const overlappingText = cues
+                  .filter((c) => c.end > s && c.start < e)
+                  .map((c) => c.text)
+                  .join(' ');
+                if (overlappingText) quotes.push(overlappingText);
+                else if (rawSeg.note) quotes.push(rawSeg.note);
+              }
+              continue;
+            }
+            if (typeof rawSeg.startCueIndex === 'number' && typeof rawSeg.endCueIndex === 'number') {
+              const sc = cues[rawSeg.startCueIndex];
+              const ec = cues[rawSeg.endCueIndex];
+              if (!sc || !ec) continue;
+              const leadGap = findGap(audioEnv, Math.max(0, sc.start - 0.5), sc.start);
+              const tailGap = findGap(audioEnv, ec.end, ec.end + 0.5);
+              const s = Math.max(
+                0,
+                leadGap ? Math.max(leadGap.a + 0.04, leadGap.b - 0.12) : sc.start - 0.12
+              );
+              const e = Math.min(
+                maxVideoDur,
+                tailGap ? Math.min(tailGap.b - 0.04, tailGap.a + 0.28) : ec.end + 0.28
+              );
+              if (e - s >= 2.5) {
+                resolvedSegs.push({
+                  s: Math.round(s * 100) / 100,
+                  e: Math.round(e * 100) / 100,
+                  note: rawSeg.note,
+                });
+                quotes.push(
+                  cues
+                    .slice(rawSeg.startCueIndex, rawSeg.endCueIndex + 1)
+                    .map((c) => c.text)
+                    .join(' ')
+                );
+              }
+            }
+          }
+          const totalCompDur = resolvedSegs.reduce((acc, sg) => acc + Math.max(0, sg.e - sg.s), 0);
+          if (!resolvedSegs.length || totalCompDur < 5) continue;
+          const compStart = resolvedSegs[0].s;
+          const compEnd = resolvedSegs[resolvedSegs.length - 1].e;
+          mapped.push({
+            id: `ai-comp-${i + 1}-${Math.round(compStart * 10)}`,
+            start: compStart,
+            end: compEnd,
+            title: item.title,
+            hook: item.hook,
+            reasons: [item.reason],
+            quote: quotes.join(' / ').slice(0, 220),
+            score: item.score,
+            hookScore: item.hookScore,
+            flowScore: item.flowScore,
+            valueScore: item.valueScore,
+            heatScore: item.heatScore,
+            peakSec: typeof item.peakSec === 'number' ? item.peakSec : compStart + 5,
+            isCompilation: true,
+            segments: resolvedSegs,
+            aiScored: true,
+            selected: true,
+          });
+          continue;
+        }
+
         const sc = cues[item.startCueIndex];
         const ec = cues[item.endCueIndex];
         if (!sc || !ec) continue;
@@ -900,6 +1503,11 @@ export default function App() {
           reasons: [item.reason],
           quote,
           score: item.score,
+          hookScore: item.hookScore,
+          flowScore: item.flowScore,
+          valueScore: item.valueScore,
+          heatScore: item.heatScore,
+          peakSec: typeof item.peakSec === 'number' ? item.peakSec : Math.round(((start + end) / 2) * 100) / 100,
           aiScored: true,
           selected: true,
         });
@@ -908,7 +1516,11 @@ export default function App() {
       if (mapped.length) {
         mapped.sort((a, b) => a.start - b.start);
         setClips(mapped);
-        setStatusMessage(`${mapped.length} momen viral terbaik ditemukan & diselaraskan dengan jeda napas.`);
+        setStatusMessage(
+          compilationMode
+            ? `1 klip kompilasi (${mapped[0].segments?.length || 1} segmen) siap diputar & diekspor.`
+            : `${mapped.length} momen viral terbaik ditemukan & diselaraskan dengan jeda napas.`
+        );
       } else {
         setStatusMessage('Hasil momen viral AI terlalu pendek; daftar klip sebelumnya tetap dipertahankan.');
       }
@@ -916,6 +1528,328 @@ export default function App() {
       setStatusMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setAiFindingHighlights(false);
+    }
+  };
+
+  const handleRewriteClipHook = async (clipId: string) => {
+    const target = clips.find((c) => c.id === clipId);
+    if (!target || rewritingClipHookId) return;
+    setRewritingClipHookId(clipId);
+    const nextVar = (hookVariationRef.current[clipId] ?? -1) + 1;
+    hookVariationRef.current[clipId] = nextVar;
+
+    const overlappingText = cues
+      .filter((c) => c.end > target.start && c.start < target.end)
+      .map((c) => c.text)
+      .join(' ')
+      .trim();
+    const transcriptText = overlappingText || target.quote || target.hook || target.title;
+
+    setStatusMessage('Menulis ulang judul & hook pembuka dengan AI…');
+    try {
+      const res = await fetch('/api/clips/rewrite-hook', {
+        method: 'POST',
+        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          transcriptText,
+          currentTitle: target.title,
+          focusPrompt: focusPrompt.trim() || undefined,
+          uiLocale: locale,
+          clientMode: isRunningDesktop ? 'desktop' : 'web',
+          variationIndex: nextVar,
+        }),
+      });
+      const data = await readApiJson<{ title?: string; hook?: string }>(
+        res,
+        'Gagal menulis ulang judul hook AI.'
+      );
+      if (data.title) {
+        setClips((prev) =>
+          prev.map((c) =>
+            c.id === clipId
+              ? {
+                  ...c,
+                  title: data.title!,
+                  hook: data.hook || c.hook,
+                }
+              : c
+          )
+        );
+        setStatusMessage(`Judul hook baru diterapkan: "${data.title}"`);
+      }
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRewritingClipHookId(null);
+    }
+  };
+
+  const handleUpdateClipControls = useCallback(
+    (id: string, patch: Partial<ClipCandidate>) => {
+      setClips((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+    },
+    []
+  );
+
+  const handleRemoveDeadAir = useCallback(
+    (id: string): boolean => {
+      const target = clips.find((c) => c.id === id);
+      if (!target) return false;
+      const trimmed = buildDeadAirTrimmedSegments(target.start, target.end, audioEnv);
+      if (!trimmed) {
+        setStatusMessage('Tidak ada jeda hening >= 1.2 detik yang cukup panjang di klip ini.');
+        return false;
+      }
+      setClips((prev) =>
+        prev.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                segments: trimmed.segments,
+              }
+            : c
+        )
+      );
+      setStatusMessage(
+        `Jeda hening dipotong (${trimmed.segments.length} segmen, ~${trimmed.savedSec} dtk dihemat).`
+      );
+      return true;
+    },
+    [clips, audioEnv]
+  );
+
+  const handleTranslateSubtitles = async (targetLanguage: string, glossaryText: string) => {
+    if (!cues.length) {
+      throw new Error('Belum ada subtitle untuk diterjemahkan.');
+    }
+    setTranslatingSubtitles(true);
+    setStatusMessage(`Menerjemahkan ${cues.length} baris subtitle ke ${targetLanguage}…`);
+    try {
+      const res = await fetch('/api/clips/translate-subtitles', {
+        method: 'POST',
+        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          cues,
+          targetLanguage,
+          glossary: glossaryText,
+          clientMode: isRunningDesktop ? 'desktop' : 'web',
+        }),
+      });
+      const data = await readApiJson<{ cues?: SubtitleCue[] }>(
+        res,
+        'Gagal menerjemahkan subtitle.'
+      );
+      const nextCues = Array.isArray(data.cues)
+        ? cleanCues(
+            data.cues.map((c) => ({
+              start: Number(c.start) || 0,
+              end: Number(c.end) || 0,
+              text: String(c.text || '').trim(),
+            }))
+          )
+        : [];
+      if (!nextCues.length) {
+        throw new Error('Hasil terjemahan subtitle kosong.');
+      }
+      setCues(nextCues);
+      setTranscriptEditorText(cuesToPreviewText(nextCues));
+      setStatusMessage(`Subtitle diterjemahkan ke ${targetLanguage} (${nextCues.length} baris).`);
+    } finally {
+      setTranslatingSubtitles(false);
+    }
+  };
+
+  const replaceSubtitleWord = (from: string, to: string): number => {
+    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = new RegExp(escaped, 'gi');
+    let count = 0;
+    const nextCues = cues.map((cue) => {
+      const nextText = cue.text.replace(rx, to);
+      if (nextText === cue.text) return cue;
+      count += 1;
+      return {
+        ...cue,
+        text: nextText,
+      };
+    });
+    if (count > 0) {
+      setCues(nextCues);
+      setTranscriptEditorText(cuesToPreviewText(nextCues));
+    }
+    return count;
+  };
+
+  const handleRunAiEditCommand = async (
+    commandText: string,
+    activeClipId?: string
+  ): Promise<string> => {
+    const cleanCmd = commandText.trim();
+    if (!cleanCmd) return '';
+    const target =
+      (activeClipId && clips.find((c) => c.id === activeClipId)) || clips[0] || null;
+    if (!target) {
+      return 'Pilih atau buat klip terlebih dahulu.';
+    }
+
+    const localPlan = parseLocalStudioEditCommand(cleanCmd);
+    if (localPlan.handled) {
+      if (localPlan.removeDeadAir) {
+        const ok = handleRemoveDeadAir(target.id);
+        return ok
+          ? localPlan.summary
+          : 'Tidak ada jeda hening >= 1.2 detik yang dapat dipangkas di klip ini.';
+      }
+      if (localPlan.nudge) {
+        const { edge, deltaSec } = localPlan.nudge;
+        setClips((prev) =>
+          prev.map((c) => {
+            if (c.id !== target.id) return c;
+            if (edge === 'start') {
+              const nextStart = Math.max(0, Math.min(c.end - 2, c.start + deltaSec));
+              return { ...c, start: Math.round(nextStart * 100) / 100 };
+            }
+            const maxDur = videoDuration > 0 ? videoDuration : c.end + 30;
+            const nextEnd = Math.min(maxDur, Math.max(c.start + 2, c.end + deltaSec));
+            return { ...c, end: Math.round(nextEnd * 100) / 100 };
+          })
+        );
+      }
+      if (localPlan.clipPatch) {
+        handleUpdateClipControls(target.id, localPlan.clipPatch);
+      }
+      if (localPlan.framingMode) {
+        setFramingMode(localPlan.framingMode);
+      }
+      if (localPlan.hookOverlayPatch) {
+        handleChangeHookOverlay(localPlan.hookOverlayPatch);
+      }
+      if (localPlan.watermarkPatch) {
+        handleChangeWatermark(localPlan.watermarkPatch);
+      }
+      if (localPlan.replaceWord) {
+        const changed = replaceSubtitleWord(
+          localPlan.replaceWord.from,
+          localPlan.replaceWord.to
+        );
+        const msg =
+          changed > 0
+            ? `${localPlan.summary} (${changed} baris diperbarui)`
+            : `Kata "${localPlan.replaceWord.from}" tidak ditemukan di transkrip subtitle.`;
+        setStatusMessage(msg);
+        return msg;
+      }
+      setStatusMessage(localPlan.summary);
+      return localPlan.summary;
+    }
+
+    setRunningAiEditCmd(true);
+    try {
+      const res = await fetch('/api/clips/ai-edit-command', {
+        method: 'POST',
+        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          commandText: cleanCmd,
+          activeClipTitle: target.title,
+          clientMode: isRunningDesktop ? 'desktop' : 'web',
+        }),
+      });
+      const data = await readApiJson<{
+        action?: string;
+        summary?: string;
+        params?: Record<string, unknown>;
+      }>(res, 'Perintah edit AI gagal diproses.');
+
+      const p = data.params || {};
+      const summary = String(data.summary || 'Perintah edit diterapkan.');
+      switch (data.action) {
+        case 'nudge': {
+          const edge = p.edge === 'start' ? 'start' : 'end';
+          const deltaSec = Math.max(-30, Math.min(30, Number(p.deltaSec) || 0));
+          setClips((prev) =>
+            prev.map((c) => {
+              if (c.id !== target.id) return c;
+              if (edge === 'start') {
+                const nextStart = Math.max(0, Math.min(c.end - 2, c.start + deltaSec));
+                return { ...c, start: Math.round(nextStart * 100) / 100 };
+              }
+              const maxDur = videoDuration > 0 ? videoDuration : c.end + 30;
+              const nextEnd = Math.min(maxDur, Math.max(c.start + 2, c.end + deltaSec));
+              return { ...c, end: Math.round(nextEnd * 100) / 100 };
+            })
+          );
+          break;
+        }
+        case 'set_speed': {
+          const rate = Math.max(0.75, Math.min(1.5, Number(p.playbackRate) || 1));
+          handleUpdateClipControls(target.id, { playbackRate: Math.round(rate * 100) / 100 });
+          break;
+        }
+        case 'set_gain': {
+          const gain = Math.max(0.5, Math.min(2.0, Number(p.audioGain) || 1));
+          handleUpdateClipControls(target.id, { audioGain: Math.round(gain * 100) / 100 });
+          break;
+        }
+        case 'toggle_fade': {
+          handleUpdateClipControls(target.id, { audioFade: Boolean(p.enabled) });
+          break;
+        }
+        case 'toggle_hook_teaser': {
+          handleUpdateClipControls(target.id, { hookTeaserEnabled: Boolean(p.enabled) });
+          break;
+        }
+        case 'remove_dead_air': {
+          const ok = handleRemoveDeadAir(target.id);
+          return ok
+            ? summary
+            : 'Tidak ada jeda hening >= 1.2 detik yang dapat dipangkas di klip ini.';
+        }
+        case 'mute_words': {
+          const words = Array.isArray(p.words)
+            ? p.words.map((w) => String(w || '').trim()).filter(Boolean)
+            : [];
+          if (words.length) handleUpdateClipControls(target.id, { mutedWords: words });
+          break;
+        }
+        case 'replace_word': {
+          const from = String(p.from || '').trim();
+          const to = String(p.to || '').trim();
+          if (from && to) replaceSubtitleWord(from, to);
+          break;
+        }
+        case 'set_framing': {
+          const fm = String(p.framingMode || '') as FramingMode;
+          if (
+            [
+              'fit',
+              'motion',
+              'manual',
+              'blur_bg',
+              'center_black',
+              'vertical_live',
+              'gaming_split',
+              'dual_speaker',
+            ].includes(fm)
+          ) {
+            setFramingMode(fm);
+          }
+          break;
+        }
+        case 'set_title': {
+          const nextTitle = String(p.title || '').trim().slice(0, 80);
+          if (nextTitle) handleUpdateClipControls(target.id, { title: nextTitle });
+          break;
+        }
+        default:
+          break;
+      }
+      setStatusMessage(summary);
+      return summary;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusMessage(msg);
+      return msg;
+    } finally {
+      setRunningAiEditCmd(false);
     }
   };
 
@@ -933,7 +1867,12 @@ export default function App() {
     setExportProgressPct(0);
     setExportProgressLabel('Menyiapkan ekspor klip');
 
-    const totalClipDur = chosen.reduce((acc, c) => acc + Math.max(0.5, c.end - c.start), 0);
+    const totalClipDur = chosen.reduce(
+      (acc, c) =>
+        acc +
+        Math.max(0.5, totalTimelineDuration(resolveClipTimelineSegments(c, vid.duration))),
+      0
+    );
     let doneDur = 0;
     const projectName = activeLabel || activeFile?.name || 'Projek Paijo Clip';
     const stem = projectName
@@ -944,12 +1883,21 @@ export default function App() {
       for (let i = 0; i < chosen.length; i++) {
         if (ctrl.signal.aborted) break;
         const cut = chosen[i];
+        const cutExpectedDur = Math.max(
+          0.5,
+          totalTimelineDuration(resolveClipTimelineSegments(cut, vid.duration))
+        );
         const res = await exportSingleClip({
           videoEl: vid,
           cut,
           mime,
+          aspectRatio: studioAspectRatio,
+          exportResolution,
           framingMode,
           manualPanX,
+          gamingCrop: cut.gamingCrop || gamingSplitConfig,
+          hookOverlay,
+          watermark,
           cues: subtitleMode === 'none' ? [] : cues,
           captionSettings: {
             ...captionSettings,
@@ -960,7 +1908,7 @@ export default function App() {
           onProgress: (ratio, clockText) => {
             const pct = Math.min(
               99,
-              ((doneDur + ratio * Math.max(0.5, cut.end - cut.start)) / Math.max(0.5, totalClipDur)) * 100
+              ((doneDur + ratio * cutExpectedDur) / Math.max(0.5, totalClipDur)) * 100
             );
             setExportProgressPct(pct);
             setExportProgressLabel(`Mengekspor klip ${i + 1}/${chosen.length}`);
@@ -985,11 +1933,13 @@ export default function App() {
           sourceLabel: projectName,
           hook: cut.hook,
           captionText: cut.quote,
+          aspectRatio: studioAspectRatio,
           createdAt: Date.now(),
         };
         setLatestDownloads((prev) => [...prev, { url: res.url, filename, rangeText, ext: res.ext }]);
         setLatestExportRecords((prev) => [...prev, record]);
         setExportedRecords((prev) => [record, ...prev]);
+        void saveExportRecordToDb(record, res.blob);
       }
 
       if (!ctrl.signal.aborted) {
@@ -1085,8 +2035,13 @@ export default function App() {
               videoEl: vid,
               cut,
               mime,
+              aspectRatio: studioAspectRatio,
+              exportResolution,
               framingMode,
               manualPanX,
+              gamingCrop: cut.gamingCrop || gamingSplitConfig,
+              hookOverlay,
+              watermark,
               cues: [],
               captionSettings: { ...captionSettings, showCaptions: false },
               audioEnv: loadRes.env,
@@ -1099,25 +2054,25 @@ export default function App() {
             expOk++;
             const filename = `${stem}-clip-${String(ci + 1).padStart(2, '0')}.${res.ext}`;
             const rangeText = `${formatClock(cut.start)}–${formatClock(cut.end)}`;
-            setExportedRecords((prev) => [
-              {
-                id: `batch-exp-${Date.now()}-${idx}-${ci}`,
-                projectId: `batch-${item.id}`,
-                projectName: item.name,
-                url: res.url,
-                filename,
-                ext: res.ext,
-                rangeText,
-                durationSec: res.durationSec,
-                sizeBytes: res.blob.size,
-                label: cut.title,
-                sourceLabel: item.name,
-                hook: cut.hook,
-                captionText: cut.quote,
-                createdAt: Date.now(),
-              },
-              ...prev,
-            ]);
+            const batchRecord: ExportedClipRecord = {
+              id: `batch-exp-${Date.now()}-${idx}-${ci}`,
+              projectId: `batch-${item.id}`,
+              projectName: item.name,
+              url: res.url,
+              filename,
+              ext: res.ext,
+              rangeText,
+              durationSec: res.durationSec,
+              sizeBytes: res.blob.size,
+              label: cut.title,
+              sourceLabel: item.name,
+              hook: cut.hook,
+              captionText: cut.quote,
+              aspectRatio: studioAspectRatio,
+              createdAt: Date.now(),
+            };
+            setExportedRecords((prev) => [batchRecord, ...prev]);
+            void saveExportRecordToDb(batchRecord, res.blob);
           } catch (err) {
             if (batchStopRef.current) break;
             updateItem(item.id, {
@@ -1169,6 +2124,17 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
   const breadcrumbMap: Record<AppView, [string, string]> = {
     home: [t('nav.home'), t('crumb.homeSub')],
     aivideo: [t('nav.aiVideo'), t('crumb.aiVideoSub')],
@@ -1181,6 +2147,14 @@ export default function App() {
       activeLabel || t('crumb.studioFallback'),
     ],
     exports: [t('nav.exports'), t('crumb.exportsSub', { count: exportedRecords.length })],
+    apikeys: [
+      'Kunci API AI',
+      isRunningDesktop
+        ? hasActiveUserApiKey
+          ? `Platform API: ${activeApiProviderLabel}`
+          : 'AI Lokal Optimal (Tanpa Key)'
+        : 'Pengaturan API AI Pribadi',
+    ],
     download: [t('nav.downloadApp'), t('crumb.downloadSub')],
     updates: [t('nav.updates'), `Paijo Clip v${CLIENT_APP_VERSION}`],
   };
@@ -1225,167 +2199,210 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1 text-[#93a7cc] hover:text-white"
+              className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[#93a7cc] hover:text-white cursor-pointer"
               aria-label={t('nav.closeMenu')}
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <nav aria-label="Studio Navigation" className="space-y-1 flex-1">
-            <button
-              type="button"
-              onClick={() => {
-                setView('home');
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                view === 'home'
-                  ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                  : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
-              }`}
-            >
-              <LayoutGrid className={`w-4 h-4 shrink-0 ${view === 'home' ? 'text-[#ff6b00]' : ''}`} />
-              <span className="truncate">{t('nav.home')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setView('aivideo');
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                view === 'aivideo'
-                  ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                  : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
-              }`}
-            >
-              <Sparkles className={`w-4 h-4 shrink-0 ${view === 'aivideo' ? 'text-[#ff6b00]' : ''}`} />
-              <span className="truncate">{t('nav.aiVideo')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateStudio('clips')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                view === 'studio' && studioTab === 'clips'
-                  ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                  : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
-              }`}
-            >
-              <Sliders
-                className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'clips' ? 'text-[#ff6b00]' : ''}`}
-              />
-              <span className="truncate">{t('nav.studio')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateStudio('style')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                view === 'studio' && studioTab === 'style'
-                  ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                  : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
-              }`}
-            >
-              <TypeIcon
-                className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'style' ? 'text-[#ff6b00]' : ''}`}
-              />
-              <span className="truncate">{t('nav.style')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateStudio('export')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                view === 'studio' && studioTab === 'export'
-                  ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                  : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
-              }`}
-            >
-              <UserCheck
-                className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'export' ? 'text-[#ff6b00]' : ''}`}
-              />
-              <span className="truncate">{t('nav.export')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setView('exports');
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                view === 'exports'
-                  ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                  : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
-              }`}
-            >
-              <Download className={`w-4 h-4 shrink-0 ${view === 'exports' ? 'text-[#ff6b00]' : ''}`} />
-              <span className="truncate">{t('nav.exports')}</span>
-              <span className="ml-auto font-mono tabular-nums text-[11px] text-[#93a7cc]">
-                {exportedRecords.length}
-              </span>
-            </button>
-
-            {!isRunningDesktop && (
+          <nav aria-label="Studio Navigation" className="flex-1 overflow-y-auto pr-0.5 space-y-5">
+            <div className="space-y-1">
+              <div className="px-3 pb-1 text-[11px] font-semibold text-[#8ca3cf] tracking-wide">
+                Produksi
+              </div>
               <button
                 type="button"
                 onClick={() => {
-                  setView('download');
+                  setView('home');
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                  view === 'download'
-                    ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'home'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
                 }`}
               >
-                <MonitorDown className={`w-4 h-4 shrink-0 ${view === 'download' ? 'text-[#ff6b00]' : ''}`} />
-                <span className="truncate">{t('nav.downloadApp')}</span>
-                <span className="ml-auto font-mono text-[11px] text-[#ff8224]">.exe</span>
+                <LayoutGrid className={`w-4 h-4 shrink-0 ${view === 'home' ? 'text-[#ff6b00]' : ''}`} />
+                <span className="truncate">{t('nav.home')}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setView('updates');
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
-                view === 'updates'
-                  ? 'bg-[#16264d] text-white border border-[#2a4173]'
-                  : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border border-transparent'
-              }`}
-            >
-              <RefreshCw className={`w-4 h-4 shrink-0 ${view === 'updates' ? 'text-[#ff6b00]' : ''}`} />
-              <span className="truncate">{t('nav.updates')}</span>
-              {availableUpdateVer ? (
-                <span className="ml-auto font-mono tabular-nums text-[11px] font-bold text-[#c7ff55]">
-                  v{availableUpdateVer}
-                </span>
-              ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setView('aivideo');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'aivideo'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                }`}
+              >
+                <Clapperboard className={`w-4 h-4 shrink-0 ${view === 'aivideo' ? 'text-[#ff6b00]' : ''}`} />
+                <span className="truncate">{t('nav.aiVideo')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateStudio('clips')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'studio' && studioTab === 'clips'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                }`}
+              >
+                <Sliders
+                  className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'clips' ? 'text-[#ff6b00]' : ''}`}
+                />
+                <span className="truncate">{t('nav.studio')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateStudio('style')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'studio' && studioTab === 'style'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                }`}
+              >
+                <TypeIcon
+                  className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'style' ? 'text-[#ff6b00]' : ''}`}
+                />
+                <span className="truncate">{t('nav.style')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateStudio('export')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'studio' && studioTab === 'export'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                }`}
+              >
+                <UserCheck
+                  className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'export' ? 'text-[#ff6b00]' : ''}`}
+                />
+                <span className="truncate">{t('nav.export')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setView('exports');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'exports'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                }`}
+              >
+                <Download className={`w-4 h-4 shrink-0 ${view === 'exports' ? 'text-[#ff6b00]' : ''}`} />
+                <span className="truncate">{t('nav.exports')}</span>
                 <span className="ml-auto font-mono tabular-nums text-[11px] text-[#93a7cc]">
-                  v{CLIENT_APP_VERSION}
+                  {exportedRecords.length}
                 </span>
+              </button>
+            </div>
+
+            <div className="space-y-1 pt-2 border-t border-[#1e3159]/80">
+              <div className="px-3 pb-1 text-[11px] font-semibold text-[#8ca3cf] tracking-wide">
+                Integrasi
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setView('apikeys');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'apikeys'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                }`}
+              >
+                <KeyRound className={`w-4 h-4 shrink-0 ${view === 'apikeys' ? 'text-[#ff6b00]' : ''}`} />
+                <span className="truncate">Kunci API AI</span>
+                <span
+                  className={`ml-auto font-mono text-[11px] truncate max-w-[68px] ${
+                    hasActiveUserApiKey ? 'text-emerald-300 font-bold' : 'text-[#93a7cc]'
+                  }`}
+                >
+                  {hasActiveUserApiKey
+                    ? activeApiProviderLabel
+                    : isRunningDesktop
+                      ? 'Lokal'
+                      : 'Opsional'}
+                </span>
+              </button>
+            </div>
+
+            <div className="space-y-1 pt-2 border-t border-[#1e3159]/80">
+              <div className="px-3 pb-1 text-[11px] font-semibold text-[#8ca3cf] tracking-wide">
+                Aplikasi
+              </div>
+              {!isRunningDesktop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView('download');
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                    view === 'download'
+                      ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                      : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                  }`}
+                >
+                  <MonitorDown className={`w-4 h-4 shrink-0 ${view === 'download' ? 'text-[#ff6b00]' : ''}`} />
+                  <span className="truncate">{t('nav.downloadApp')}</span>
+                  <span className="ml-auto font-mono text-[11px] text-[#ff8224]">.exe</span>
+                </button>
               )}
-            </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setView('updates');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  view === 'updates'
+                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                }`}
+              >
+                <RefreshCw className={`w-4 h-4 shrink-0 ${view === 'updates' ? 'text-[#ff6b00]' : ''}`} />
+                <span className="truncate">{t('nav.updates')}</span>
+                {availableUpdateVer ? (
+                  <span className="ml-auto font-mono tabular-nums text-[11px] font-bold text-[#c7ff55]">
+                    v{availableUpdateVer}
+                  </span>
+                ) : (
+                  <span className="ml-auto font-mono tabular-nums text-[11px] text-[#93a7cc]">
+                    v{CLIENT_APP_VERSION}
+                  </span>
+                )}
+              </button>
+            </div>
           </nav>
 
-          {/* Language Switcher (Sidebar / Mobile Drawer) */}
-          <div className="mb-3">
+          {/* Language Switcher & PWA Install (Sidebar / Mobile Drawer) */}
+          <div className="mb-3 pt-3 border-t border-[#1e3159] space-y-2">
+            {!isRunningDesktop && <PWAInstallButton />}
             <LanguageSelector className="w-full" />
           </div>
 
           {/* Session Summary Footer */}
-          <div className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-3 space-y-2">
+          <div className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-3 space-y-1.5">
             <div className="text-[11px] text-[#93a7cc] font-medium">{t('session.summary')}</div>
             <div className="flex items-center justify-between text-xs font-bold text-white">
               <span className="inline-flex items-center gap-1.5">
                 <Film className="w-3.5 h-3.5 text-[#ff6b00]" />
-                9:16 · 30fps
+                {studioAspectRatio} · 30fps
               </span>
               <span className="font-mono tabular-nums text-[#c7ff55]">
                 {t('session.clipsCount', { count: clips.length })}
@@ -1399,15 +2416,16 @@ export default function App() {
 
         {/* Main Workspace */}
         <div className="min-w-0 flex flex-col">
-          {/* Compact Mobile Header */}
-          <div className="lg:hidden flex items-center justify-between gap-2 px-4 py-2.5 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-30">
+          {/* Streamlined Mobile Header (never crowds on 375px; Language & PWA live inside drawer) */}
+          <div className="lg:hidden flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-30">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg bg-[#16264d] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5"
+              aria-label={t('nav.menu')}
+              className="min-h-[44px] px-3 py-1.5 rounded-lg bg-[#16264d] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <Menu className="w-3.5 h-3.5" />
-              {t('nav.menu')}
+              <Menu className="w-4 h-4" />
+              <span>{t('nav.menu')}</span>
             </button>
             <div className="flex items-center gap-2 min-w-0">
               <img
@@ -1419,11 +2437,36 @@ export default function App() {
               <span className="font-bold text-sm text-white truncate">Paijo Clip</span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <LanguageSelector compact />
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRunningDesktop) {
+                    setView('apikeys');
+                  } else {
+                    setApiKeyModalOpen(true);
+                  }
+                }}
+                aria-label="Kunci API AI"
+                title="Atur Kunci API AI pribadi atau kelola mode AI Lokal Optimal"
+                className={`min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  hasActiveUserApiKey
+                    ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                    : 'bg-[#16264d] border-[#2a4173] text-[#dce6f7]'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#ff8224] shrink-0" />
+                <span className="hidden sm:inline max-w-[78px] truncate">
+                  {hasActiveUserApiKey
+                    ? activeApiProviderLabel
+                    : isRunningDesktop
+                      ? 'AI Lokal'
+                      : 'API'}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => navigateStudio('clips')}
-                className="px-2.5 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-white"
+                className="min-h-[44px] px-3 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-[#070e20] cursor-pointer whitespace-nowrap"
               >
                 {t('nav.studioShort')}
               </button>
@@ -1431,13 +2474,36 @@ export default function App() {
           </div>
 
           {/* Desktop Top Bar */}
-          <header className="hidden lg:flex items-center justify-between gap-6 px-7 py-3.5 border-b border-[#1e3159] bg-[#0a1329]/90 backdrop-blur-md sticky top-0 z-20">
+          <header className="hidden lg:flex items-center justify-between gap-6 px-8 py-3.5 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-20">
             <div className="flex items-center gap-2 text-xs text-[#93a7cc] min-w-0">
               <strong className="text-white font-bold whitespace-nowrap">{crumbTitle}</strong>
-              <span aria-hidden="true">/</span>
+              <span aria-hidden="true" className="text-[#3a5285]">/</span>
               <span className="truncate">{crumbSub}</span>
             </div>
             <div className="shrink-0 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRunningDesktop) {
+                    setView('apikeys');
+                  } else {
+                    setApiKeyModalOpen(true);
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  hasActiveUserApiKey
+                    ? 'bg-emerald-950/50 hover:bg-emerald-950/70 border-emerald-500/50 text-emerald-200'
+                    : 'bg-[#16264d] hover:bg-[#1e3363] border-[#2a4173] text-white'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#ff8224]" />
+                {hasActiveUserApiKey
+                  ? `API: ${activeApiProviderLabel}`
+                  : isRunningDesktop
+                    ? 'AI Lokal Optimal (Kunci API)'
+                    : 'API AI Pribadi'}
+              </button>
+              {!isRunningDesktop && <PWAInstallButton compact />}
               <LanguageSelector />
               {view === 'studio' ? (
                 <button
@@ -1451,7 +2517,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateStudio('clips')}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-[#070e20] whitespace-nowrap cursor-pointer transition-colors"
                 >
                   {t('nav.openStudio')}
                 </button>
@@ -1459,7 +2525,7 @@ export default function App() {
             </div>
           </header>
 
-          <main className="w-full max-w-[1240px] mx-auto px-4 sm:px-7 py-6 sm:py-7 flex-1 min-w-0">
+          <main className="w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 flex-1 min-w-0">
             {view === 'home' && (
               <HomeView
                 activeFile={activeFile}
@@ -1489,6 +2555,15 @@ export default function App() {
                 ytStatusTone={ytStatusTone}
                 onInspectYoutube={handleInspectYoutube}
                 onImportYoutube={handleImportYoutube}
+                onCancelLinkImport={handleCancelLinkImport}
+                linkImportProgress={linkImportProgress}
+                linkEngineReady={linkEngineState.ready}
+                linkEngineServerless={linkEngineState.serverless}
+                linkEngineInstalling={linkEngineState.installing}
+                onInstallLinkEngine={handleInstallLinkEngine}
+                youtubeCookiesStatus={youtubeCookiesStatus}
+                onSaveYoutubeCookies={handleSaveYoutubeCookies}
+                onClearYoutubeCookies={handleClearYoutubeCookies}
                 ytImporting={ytImporting}
                 batchQueue={batchQueue}
                 batchRunning={batchRunning}
@@ -1632,6 +2707,13 @@ export default function App() {
                     );
                   }
                 }}
+                focusPrompt={focusPrompt}
+                onChangeFocusPrompt={setFocusPrompt}
+                highlightOutputLang={highlightOutputLang}
+                onChangeHighlightOutputLang={setHighlightOutputLang}
+                compilationMode={compilationMode}
+                onChangeCompilationMode={setCompilationMode}
+                heatmap={videoHeatmap}
                 onReanalyzeClips={() => {
                   if (!videoReady || videoDuration <= 0) return;
                   const next = recomputeClips({
@@ -1653,6 +2735,60 @@ export default function App() {
                     prev.map((c) => (c.id === id ? { ...c, selected: !c.selected } : c))
                   )
                 }
+                onToggleHookTeaser={(id) =>
+                  setClips((prev) =>
+                    prev.map((c) => {
+                      if (c.id !== id) return c;
+                      const nextEnabled = !c.hookTeaserEnabled;
+                      const defaultPeak =
+                        typeof c.peakSec === 'number' && Number.isFinite(c.peakSec)
+                          ? c.peakSec
+                          : Math.round(((c.start + c.end) / 2) * 100) / 100;
+                      return {
+                        ...c,
+                        hookTeaserEnabled: nextEnabled,
+                        peakSec: defaultPeak,
+                      };
+                    })
+                  )
+                }
+                onUpdateClipTitle={(id, title) =>
+                  setClips((prev) =>
+                    prev.map((c) => (c.id === id ? { ...c, title } : c))
+                  )
+                }
+                onUpdateClipPeak={(id, peakSec) =>
+                  setClips((prev) =>
+                    prev.map((c) => {
+                      if (c.id !== id) return c;
+                      const clamped = Math.max(c.start, Math.min(c.end - 1, peakSec));
+                      return { ...c, peakSec: Math.round(clamped * 10) / 10 };
+                    })
+                  )
+                }
+                onUpdateClipSegments={(id, nextSegs) =>
+                  setClips((prev) =>
+                    prev.map((c) => {
+                      if (c.id !== id || !nextSegs.length) return c;
+                      const sortedStart = nextSegs[0].s;
+                      const sortedEnd = nextSegs[nextSegs.length - 1].e;
+                      return {
+                        ...c,
+                        segments: nextSegs,
+                        start: sortedStart,
+                        end: sortedEnd,
+                      };
+                    })
+                  )
+                }
+                onUpdateClipControls={handleUpdateClipControls}
+                onRemoveDeadAir={handleRemoveDeadAir}
+                onTranslateSubtitles={handleTranslateSubtitles}
+                translatingSubtitles={translatingSubtitles}
+                onRunAiEditCommand={handleRunAiEditCommand}
+                runningAiEditCmd={runningAiEditCmd}
+                onRewriteClipHook={handleRewriteClipHook}
+                rewritingClipHookId={rewritingClipHookId}
                 onNudgeClip={(id, edge, delta) =>
                   setClips((prev) =>
                     prev.map((c) => {
@@ -1684,8 +2820,30 @@ export default function App() {
                 }
                 captionSettings={captionSettings}
                 onChangeCaptionSettings={handleChangeCaptionSettings}
+                hookOverlay={hookOverlay}
+                onChangeHookOverlay={handleChangeHookOverlay}
+                watermark={watermark}
+                onChangeWatermark={handleChangeWatermark}
+                studioAspectRatio={studioAspectRatio}
+                onChangeStudioAspectRatio={setStudioAspectRatio}
+                exportResolution={exportResolution}
+                onChangeExportResolution={setExportResolution}
                 framingMode={framingMode}
                 onChangeFramingMode={setFramingMode}
+                gamingSplitConfig={gamingSplitConfig}
+                onChangeGamingSplitConfig={setGamingSplitConfig}
+                onApplyGamingCropCurrentClip={(id, cfg) => {
+                  setGamingSplitConfig(cfg);
+                  setClips((prev) =>
+                    prev.map((c) => (c.id === id ? { ...c, gamingCrop: cfg } : c))
+                  );
+                  setStatusMessage('Area crop Gaming Split-Screen disimpan untuk klip aktif.');
+                }}
+                onApplyGamingCropAllClips={(cfg) => {
+                  setGamingSplitConfig(cfg);
+                  setClips((prev) => prev.map((c) => ({ ...c, gamingCrop: cfg })));
+                  setStatusMessage(`Area crop Gaming Split-Screen diterapkan ke semua ${clips.length} klip.`);
+                }}
                 manualPanX={manualPanX}
                 onChangeManualPanX={setManualPanX}
                 exportFormat={exportFormat}
@@ -1708,6 +2866,7 @@ export default function App() {
                 captionSettings={captionSettings}
                 onChangeCaptionSettings={handleChangeCaptionSettings}
                 onRegisterExport={handleRegisterExport}
+                onOpenApiKeyMenu={() => setView('apikeys')}
                 onSendToStudio={async (file, srtText, title) => {
                   const parsed = parseSubs(srtText);
                   setImportedSubName('Subtitle Video AI');
@@ -1717,11 +2876,20 @@ export default function App() {
               />
             )}
 
+            {view === 'apikeys' && (
+              <ApiKeysView
+                onStatusMessage={setStatusMessage}
+                onOpenAiVideo={() => setView('aivideo')}
+                onOpenStudio={() => navigateStudio('clips')}
+              />
+            )}
+
             {view === 'exports' && (
               <ExportsView
                 records={exportedRecords}
                 onBackToStudio={() => navigateStudio('clips')}
                 onRemoveRecord={(id) => {
+                  void deleteExportRecordFromDb(id);
                   setExportedRecords((prev) => {
                     const target = prev.find((r) => r.id === id);
                     if (target) {
@@ -1733,6 +2901,7 @@ export default function App() {
                   });
                 }}
                 onRemoveProject={(projectId) => {
+                  void deleteProjectFromDb(projectId);
                   setExportedRecords((prev) => {
                     prev
                       .filter((r) => (r.projectId || r.sourceLabel || 'projek-utama') === projectId)
@@ -1747,6 +2916,7 @@ export default function App() {
                   });
                 }}
                 onClearAll={() => {
+                  void clearAllExportsFromDb();
                   exportedRecords.forEach((r) => {
                     try {
                       URL.revokeObjectURL(r.url);
@@ -1781,6 +2951,12 @@ export default function App() {
             )}
           </main>
         </div>
+        <OfflineIndicator />
+        <AiApiKeyModal
+          open={apiKeyModalOpen}
+          onClose={() => setApiKeyModalOpen(false)}
+          onStatusMessage={setStatusMessage}
+        />
       </div>
     </ErrorBoundary>
   );

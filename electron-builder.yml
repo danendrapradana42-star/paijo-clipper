@@ -10,9 +10,17 @@ files:
   - dist/**/*
   - dist-electron/**/*
   - electron/resources/**/*
+  - "!electron/resources/bin/**/*"
   - package.json
   - "!node_modules/**/*"
   - "!**/*.map"
+
+extraResources:
+  - from: electron/resources/bin
+    to: bin
+    filter:
+      - "**/*"
+      - "!.gitkeep"
 
 asar: true
 npmRebuild: false

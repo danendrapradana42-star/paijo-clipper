@@ -1,4 +1,5 @@
 import { readApiJson } from './safeApiJson';
+import type { CloudAiProviderId } from '../types/clipper';
 
 export type ScriptEngineId =
   | 'local_auto'
@@ -34,6 +35,169 @@ export interface VoiceStudioProfileItem {
   language?: string;
 }
 
+export type RamCapPercent = 80 | 85 | 90;
+
+export type LocalAiTierId =
+  | 'tier_instant_builtin'
+  | 'tier_compact_3b'
+  | 'tier_optimal_16g_4g'
+  | 'tier_pro_14b';
+
+export type TierCompatibilityStatus = 'optimal' | 'limited' | 'heavy';
+
+export interface GpuDeviceInfo {
+  name: string;
+  vramMb: number;
+  vramGb: number;
+  vendor: 'nvidia' | 'amd' | 'intel' | 'apple' | 'other';
+  dedicated: boolean;
+  driverVersion?: string;
+}
+
+export interface DesktopHardwareProfile {
+  scannedAt: number;
+  platform: string;
+  arch: string;
+  cpuModel: string;
+  cpuCores: number;
+  totalRamMb: number;
+  freeRamMb: number;
+  usedRamMb: number;
+  totalRamGb: number;
+  freeRamGb: number;
+  usedRamGb: number;
+  ramUsagePct: number;
+  gpus: GpuDeviceInfo[];
+  primaryGpuName: string;
+  primaryGpuVendor: GpuDeviceInfo['vendor'];
+  vramMb: number;
+  vramGb: number;
+  hasDedicatedGpu: boolean;
+  freeDiskGb: number;
+  totalDiskGb: number;
+}
+
+export interface TierAddonProfile {
+  whisperModelFile: 'ggml-tiny.bin' | 'ggml-base.bin' | 'ggml-small.bin' | 'ggml-medium.bin';
+  whisperModelSizeLabel: string;
+  whisperBeamSize: number;
+  whisperBestOf: number;
+  whisperRamGb: number;
+  whisperDesc: string;
+  ffmpegX264Preset: 'ultrafast' | 'veryfast' | 'medium' | 'slow';
+  ffmpegNvencPreset: 'p2' | 'p3' | 'p4' | 'p6';
+  ffmpegCrf: number;
+  ffmpegVideoBitrate: string;
+  ffmpegAudioBitrate: string;
+  ffmpegJpegQuality: number;
+  ffmpegProfileLabel: string;
+  llmAddonModel: string;
+  llmAddonSizeLabel: string;
+  linkMaxQuality: '360' | '720' | '1080';
+  linkQualityLabel: string;
+  addonSummary: string;
+}
+
+export interface EvaluatedLocalAiTier {
+  id: LocalAiTierId;
+  shortTierLabel: 'Instant' | 'Tiny' | 'Balanced' | 'Performance';
+  name: string;
+  badge: string;
+  engineProvider: 'local_builtin' | 'local_ollama';
+  recommendedModel: string;
+  exampleModels: string[];
+  minTotalRamGb: number;
+  minFreeRamGb: number;
+  recommendedVramGb: number;
+  estimatedRamGb: number;
+  estimatedVramGb: number;
+  baseNumCtx: number;
+  speedRating: string;
+  qualityRating: string;
+  ramImpact: string;
+  gpuImpact: string;
+  systemImpact: string;
+  summary: string;
+  isReferenceProfile?: boolean;
+  addonProfile?: TierAddonProfile;
+  compatibility: TierCompatibilityStatus;
+  compatibilityLabel: string;
+  reason: string;
+  installedMatch?: string;
+}
+
+export interface ResourceBudget {
+  ramCapPct: RamCapPercent;
+  maxAllowedRamGb: number;
+  currentRamUsagePct: number;
+  currentUsedRamGb: number;
+  safeHeadroomRamGb: number;
+  maxSafeThreads: number;
+  recommendedNumCtx: number;
+  recommendedNumGpu: number;
+  recommendedMaxOutputTokens: number;
+  keepAlive: string;
+  isOverRamCap: boolean;
+  preFlightBlocked: boolean;
+  blockReason?: string;
+}
+
+export interface HardwareCompatibilityVerdict {
+  level: 'local_llm_optimal' | 'local_light_only' | 'cloud_recommended';
+  llmSupported: boolean;
+  shouldRecommendCloud: boolean;
+  recommendedTierId: LocalAiTierId;
+  headline: string;
+  summary: string;
+}
+
+export interface TokenUsageBucket {
+  requests: number;
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export type CloudTokenFeature = 'script' | 'voice' | 'transcribe' | 'highlights' | 'test';
+
+export interface TokenUsageLogItem {
+  id: string;
+  feature: CloudTokenFeature;
+  model: string;
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  timestamp: number;
+}
+
+export interface DesktopTokenLedger {
+  session: TokenUsageBucket;
+  lifetime: TokenUsageBucket & { sinceIso: string };
+  byFeature: Record<CloudTokenFeature, TokenUsageBucket>;
+  recent: TokenUsageLogItem[];
+}
+
+export type DesktopCloudConfigSummary = {
+  configured: boolean;
+  source: 'vault' | 'env' | 'none';
+  provider: CloudAiProviderId;
+  model: string;
+  imageModel: string;
+  ttsModel: string;
+  ttsVoice: string;
+  baseUrl: string;
+  maskedKey: string;
+  vaultConfigured: boolean;
+  envFallbackConfigured: boolean;
+  storageMode: 'os-safeStorage' | 'machine-aes256';
+  tokenLedger: DesktopTokenLedger;
+};
+
+export interface DesktopResourcePolicy {
+  ramCapPct: RamCapPercent;
+  selectedTierId: LocalAiTierId;
+}
+
 export type LocalStatusPayload = {
   desktopOnly?: boolean;
   builtinStory: { available: boolean; label: string };
@@ -49,6 +213,12 @@ export type LocalStatusPayload = {
     voiceStudioEndpoint?: string;
     voiceStudioProfilesCount?: number;
   };
+  hardware?: DesktopHardwareProfile;
+  tiers?: EvaluatedLocalAiTier[];
+  verdict?: HardwareCompatibilityVerdict;
+  resourceBudget?: ResourceBudget;
+  resourcePolicy?: DesktopResourcePolicy;
+  cloudConfig?: DesktopCloudConfigSummary;
 };
 
 export type LocalAiRuntimeReport = LocalStatusPayload & {
@@ -274,16 +444,32 @@ export async function detectLocalAiRuntime(options?: {
   return report;
 }
 
+export const DESKTOP_CLOUD_UPDATED_EVENT = 'paijo:desktop-cloud-updated';
+
+function emitDesktopCloudUpdated(summary: DesktopCloudConfigSummary): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(DESKTOP_CLOUD_UPDATED_EVENT, { detail: summary }));
+  } catch {
+    // Ignore event dispatch failure
+  }
+}
+
 /**
  * Resolves whether Video AI script & voice generation should execute locally or via Cloud API.
- * Strictly switches to local execution when `isRunningDesktop` is true (unless user explicitly picks Cloud),
- * and strictly locks to Gemini Cloud API when running on Web.
+ * On Desktop:
+ *  - When NO user API key is active: stays on optimal Local AI (Ollama -> LM Studio -> Built-in / VoiceStudio -> OS Speech -> Cadence).
+ *  - When user configures a Cloud API key: automatic 'local_auto' switches to the user's API key platform
+ *    (and falls back to optimal Local Voice automatically if the chosen text platform does not provide Cloud TTS).
+ * On Web: executes via Cloud API.
  */
 export function resolveVideoAiExecution(params: {
   isRunningDesktop?: boolean;
   runtime?: LocalAiRuntimeReport | null;
   requestedScriptEngine?: ScriptEngineId;
   requestedVoiceEngine?: VoiceEngineId;
+  hasActiveCloudKey?: boolean;
+  cloudProviderSupportsTts?: boolean;
 }): VideoAiExecutionDecision {
   const desktop = params.isRunningDesktop ?? isDesktopRuntime();
   if (!desktop) {
@@ -298,15 +484,36 @@ export function resolveVideoAiExecution(params: {
   const reqScript = params.requestedScriptEngine || 'local_auto';
   const reqVoice = params.requestedVoiceEngine || 'local_auto';
   const runtime = params.runtime;
+  const hasKey = Boolean(params.hasActiveCloudKey);
+  const ttsSupported = params.cloudProviderSupportsTts !== false;
+
+  const recommendedLocalScript: ScriptEngineId = runtime?.recommendedScriptEngine || 'local_auto';
+  const recommendedLocalVoice: VoiceEngineId = runtime?.recommendedVoiceEngine || 'local_auto';
 
   let scriptProvider: ScriptEngineId = reqScript;
-  if (reqScript === 'local_auto' && runtime) {
-    scriptProvider = runtime.recommendedScriptEngine || 'local_auto';
+  if (!hasKey) {
+    // No API key set on Desktop: keep script on optimal local AI even if previously left on 'gemini'
+    if (reqScript === 'local_auto' || reqScript === 'gemini') {
+      scriptProvider = recommendedLocalScript;
+    }
+  } else {
+    // User provided an API key: auto mode processes via the configured API key platform
+    if (reqScript === 'local_auto') {
+      scriptProvider = 'gemini';
+    }
   }
 
   let voiceProvider: VoiceEngineId = reqVoice;
-  if (reqVoice === 'local_auto' && runtime) {
-    voiceProvider = runtime.recommendedVoiceEngine || 'local_auto';
+  if (!hasKey) {
+    // No API key set on Desktop: keep voice on optimal local speech engine
+    if (reqVoice === 'local_auto' || reqVoice === 'gemini') {
+      voiceProvider = recommendedLocalVoice;
+    }
+  } else {
+    // User provided an API key: use Cloud TTS if the chosen platform supports it, else optimal local voice
+    if (reqVoice === 'local_auto' || reqVoice === 'gemini') {
+      voiceProvider = ttsSupported ? 'gemini' : recommendedLocalVoice;
+    }
   }
 
   return {
@@ -316,3 +523,176 @@ export function resolveVideoAiExecution(params: {
     voiceProvider,
   };
 }
+
+export async function updateDesktopAiPolicy(payload: {
+  ramCapPct?: RamCapPercent;
+  selectedTierId?: LocalAiTierId;
+  localModel?: string;
+}): Promise<{
+  resourcePolicy: DesktopResourcePolicy;
+  hardware: DesktopHardwareProfile;
+  tiers: EvaluatedLocalAiTier[];
+  verdict: HardwareCompatibilityVerdict;
+  resourceBudget: ResourceBudget;
+}> {
+  const res = await fetch('/api/desktop/ai-policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, clientMode: 'desktop' }),
+  });
+  const data = await readApiJson<{
+    resourcePolicy: DesktopResourcePolicy;
+    hardware: DesktopHardwareProfile;
+    tiers: EvaluatedLocalAiTier[];
+    verdict: HardwareCompatibilityVerdict;
+    resourceBudget: ResourceBudget;
+  }>(res, 'Gagal menyimpan kebijakan batas RAM AI Lokal.');
+  clearLocalAiRuntimeCache();
+  return data;
+}
+
+export async function fetchDesktopCloudConfig(): Promise<DesktopCloudConfigSummary> {
+  const res = await fetch('/api/desktop/cloud-config?mode=desktop');
+  return readApiJson<DesktopCloudConfigSummary>(
+    res,
+    'Gagal memuat konfigurasi Cloud AI Desktop.'
+  );
+}
+
+export async function saveDesktopCloudApiKey(
+  input:
+    | string
+    | {
+        apiKey?: string;
+        provider?: CloudAiProviderId;
+        model?: string;
+        imageModel?: string;
+        ttsModel?: string;
+        ttsVoice?: string;
+        baseUrl?: string;
+      }
+): Promise<DesktopCloudConfigSummary> {
+  const payload =
+    typeof input === 'string'
+      ? { apiKey: input, clientMode: 'desktop' }
+      : { ...input, clientMode: 'desktop' };
+  const res = await fetch('/api/desktop/cloud-config/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await readApiJson<DesktopCloudConfigSummary>(
+    res,
+    'Gagal menyimpan API Key Desktop.'
+  );
+  clearLocalAiRuntimeCache();
+  emitDesktopCloudUpdated(data);
+  return data;
+}
+
+export async function deleteDesktopCloudApiKey(): Promise<DesktopCloudConfigSummary> {
+  const res = await fetch('/api/desktop/cloud-config/key?mode=desktop', {
+    method: 'DELETE',
+  });
+  const data = await readApiJson<DesktopCloudConfigSummary>(
+    res,
+    'Gagal menghapus API Key Desktop.'
+  );
+  clearLocalAiRuntimeCache();
+  emitDesktopCloudUpdated(data);
+  return data;
+}
+
+export async function testDesktopCloudConnection(): Promise<{
+  ok: boolean;
+  provider?: CloudAiProviderId;
+  model?: string;
+  reply?: string;
+  tokenUsage?: { promptTokens: number; outputTokens: number; totalTokens: number; model: string };
+  cloudConfig: DesktopCloudConfigSummary;
+}> {
+  const res = await fetch('/api/desktop/cloud-config/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientMode: 'desktop' }),
+  });
+  return readApiJson<{
+    ok: boolean;
+    provider?: CloudAiProviderId;
+    model?: string;
+    reply?: string;
+    tokenUsage?: { promptTokens: number; outputTokens: number; totalTokens: number; model: string };
+    cloudConfig: DesktopCloudConfigSummary;
+  }>(res, 'Uji koneksi AI Cloud gagal.');
+}
+
+export async function resetDesktopTokenLedger(): Promise<DesktopCloudConfigSummary> {
+  const res = await fetch('/api/desktop/tokens/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientMode: 'desktop' }),
+  });
+  const data = await readApiJson<DesktopCloudConfigSummary>(res, 'Gagal mereset penghitung token.');
+  emitDesktopCloudUpdated(data);
+  return data;
+}
+
+export type LiveHardwareTelemetry = {
+  timestamp: number;
+  serverless: boolean;
+  cpu: {
+    usagePct: number;
+    cores: number;
+    model: string;
+    loadAvg1m: number;
+    processCpuPct: number;
+  };
+  ram: {
+    usagePct: number;
+    usedGb: number;
+    totalGb: number;
+    freeGb: number;
+    processRssMb: number;
+    ramCapPct: RamCapPercent;
+    maxAllowedGb: number;
+    safeHeadroomGb: number;
+    isOverCap: boolean;
+  };
+  gpu: {
+    name: string;
+    vendor: GpuDeviceInfo['vendor'];
+    dedicated: boolean;
+    vramTotalGb: number;
+    vramTotalMb: number;
+    vramUsedMb: number | null;
+    vramUsagePct: number | null;
+    usagePct: number | null;
+    temperatureC: number | null;
+    sensorAvailable: boolean;
+    sensorSource: 'nvidia-smi' | 'windows-counter' | 'none';
+  };
+  budget: {
+    maxSafeThreads: number;
+    recommendedNumCtx: number;
+    recommendedNumGpu: number;
+    keepAlive: string;
+    preFlightBlocked: boolean;
+  };
+};
+
+export async function fetchLiveHardwareTelemetry(options?: {
+  ramCapPct?: RamCapPercent;
+  tierId?: LocalAiTierId;
+}): Promise<LiveHardwareTelemetry> {
+  if (!isDesktopRuntime()) {
+    throw new Error('Hardware monitor hanya tersedia di aplikasi Desktop.');
+  }
+  const params = new URLSearchParams();
+  params.set('mode', 'desktop');
+  if (options?.ramCapPct) params.set('ramCapPct', String(options.ramCapPct));
+  if (options?.tierId) params.set('tierId', options.tierId);
+  const qs = params.toString();
+  const res = await fetch(`/api/hardware/live${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+  return readApiJson<LiveHardwareTelemetry>(res, 'Gagal membaca telemetri hardware real-time.');
+}
+

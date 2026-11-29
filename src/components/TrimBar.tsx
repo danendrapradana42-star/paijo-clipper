@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '../i18n/LanguageContext';
-import type { AudioEnvelopeData, SubtitleCue } from '../types/clipper';
+import type { AudioEnvelopeData, HeatmapPoint, SubtitleCue } from '../types/clipper';
 import { snapBoundaryToCueOrGap } from '../utils/clipSelector';
 import { formatTimeDecimal } from '../utils/subtitles';
 
@@ -10,6 +10,7 @@ interface TrimBarProps {
   maxDuration: number;
   cues: SubtitleCue[];
   audioEnv: AudioEnvelopeData | null;
+  heatmap?: HeatmapPoint[];
   disabled?: boolean;
   onCommit: (nextStart: number, nextEnd: number) => void;
 }
@@ -20,6 +21,7 @@ export function TrimBar({
   maxDuration,
   cues,
   audioEnv,
+  heatmap,
   disabled = false,
   onCommit,
 }: TrimBarProps) {
@@ -45,7 +47,22 @@ export function TrimBar({
 
   const bars = useMemo(() => {
     const count = 72;
-    const out = new Array<number>(count).fill(0.14);
+    const out = new Array<{ amp: number; heat: number }>(count)
+      .fill({ amp: 0.14, heat: 0 })
+      .map(() => ({ amp: 0.14, heat: 0 }));
+
+    if (heatmap && heatmap.length > 0) {
+      for (let b = 0; b < count; b++) {
+        const t0 = windowStart + (b / count) * span;
+        const t1 = windowStart + ((b + 1) / count) * span;
+        let maxH = 0;
+        for (const h of heatmap) {
+          if (h.e > t0 && h.s < t1 && h.v > maxH) maxH = h.v;
+        }
+        out[b].heat = maxH;
+      }
+    }
+
     if (audioEnv && audioEnv.n > 0) {
       const normMax = Math.max(0.02, audioEnv.thr * 3.5);
       for (let b = 0; b < count; b++) {
@@ -57,7 +74,7 @@ export function TrimBar({
         for (let i = i0; i <= i1; i++) {
           if (audioEnv.rms[i] > peak) peak = audioEnv.rms[i];
         }
-        out[b] = Math.max(0.12, Math.min(1, peak / normMax));
+        out[b].amp = Math.max(0.12, Math.min(1, peak / normMax));
       }
       return out;
     }
@@ -67,12 +84,12 @@ export function TrimBar({
         const b0 = Math.max(0, Math.floor(((cue.start - windowStart) / span) * count));
         const b1 = Math.min(count - 1, Math.ceil(((cue.end - windowStart) / span) * count));
         for (let b = b0; b <= b1; b++) {
-          out[b] = 0.78;
+          out[b].amp = 0.78;
         }
       }
     }
     return out;
-  }, [audioEnv, cues, windowStart, span]);
+  }, [audioEnv, cues, heatmap, windowStart, span]);
 
   const dragRafRef = useRef<number>(0);
   const pendingClientXRef = useRef<number | null>(null);
@@ -165,12 +182,18 @@ export function TrimBar({
           disabled ? 'opacity-50 pointer-events-none' : ''
         }`}
       >
-        <div className="absolute inset-0 flex items-end gap-[2px] px-1 pb-1 opacity-75">
-          {bars.map((val, idx) => (
+        <div className="absolute inset-0 flex items-end gap-[2px] px-1 pb-1 opacity-80">
+          {bars.map((bar, idx) => (
             <div
               key={idx}
-              className="flex-1 bg-[#2a4173] rounded-t-[1px]"
-              style={{ height: `${Math.round(val * 86)}%` }}
+              className={`flex-1 rounded-t-[1px] ${
+                bar.heat >= 0.75
+                  ? 'bg-[#ff6b00]'
+                  : bar.heat >= 0.55
+                    ? 'bg-[#fbbf24]'
+                    : 'bg-[#2a4173]'
+              }`}
+              style={{ height: `${Math.round(bar.amp * 86)}%` }}
             />
           ))}
         </div>

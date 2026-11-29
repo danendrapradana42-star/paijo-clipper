@@ -40,7 +40,7 @@ import {
   type UpdateType,
 } from '../utils/firestoreSync';
 
-export const CLIENT_APP_VERSION = '1.5.0';
+export const CLIENT_APP_VERSION = '1.6.5';
 
 interface VersionInfo {
   name: string;
@@ -88,8 +88,20 @@ const CHANGELOG: Array<{
   items: string[];
 }> = [
   {
-    version: '1.5.0',
+    version: '1.6.5',
     date: 'Rilis Saat Ini',
+    title: 'Optimalisasi Pembuatan Video AI, Pemilih Tier AI Lokal & Pelindung RAM 80–90%',
+    items: [
+      'Menetapkan versi aplikasi aktif menjadi v1.6.5 dengan fokus penuh pada optimalisasi performa dan keandalan pipeline pembuatan Video AI.',
+      'Menambahkan modal Local AI Tier Selector (Instant, Tiny, Balanced, Performance) lengkap dengan deskripsi kebutuhan RAM, performa GPU/VRAM, dan dampak multitasking perangkat.',
+      'Menyematkan pemindai spesifikasi perangkat otomatis (acuan RAM 16 GB & GPU VRAM 4 GB) dengan limitasi plafon RAM 80%–90% agar perangkat tetap lancar saat merender Video AI.',
+      'Menambahkan pengaturan kunci Gemini API terenkripsi serta monitor pemakaian token AI Cloud secara real-time untuk aplikasi Desktop saat beralih ke mode Cloud.',
+      'Memperbaiki pemutaran sampel suara autentik sesuai deskripsi karakter (termasuk Fenrir & Aoede) serta mengaktifkan animasi live pada 8 efek visual dan 8 gaya transisi Video AI.',
+    ],
+  },
+  {
+    version: '1.5.0',
+    date: 'Rilis Sebelumnya',
     title: 'Cloud Update Firestore & Standar Versi Minor (+0.0.1) / Major (+0.1.0)',
     items: [
       'Menetapkan versi aplikasi aktif menjadi v1.5.0 dengan skema kenaikan versi Minor (+0.0.1) dan Major (+0.1.0).',
@@ -129,7 +141,7 @@ const CHANGELOG: Array<{
 const REPO_STORAGE_KEY = 'autoclipper.update.githubRepo';
 
 function formatTimestamp(iso: string | number | null | undefined, bcp47 = 'id-ID'): string {
-  if (!iso) return '—';
+  if (!iso) return '--';
   try {
     return new Date(iso).toLocaleString(bcp47, {
       day: '2-digit',
@@ -266,7 +278,7 @@ export function UpdatesView({
     }
   };
 
-  // Highest known version (client 1.5.0 vs latest Firestore release)
+  // Highest known version (client 1.6.5 vs latest Firestore release)
   const highestKnownVersion = useMemo(() => {
     const pool = [
       CLIENT_APP_VERSION,
@@ -549,7 +561,7 @@ export function UpdatesView({
 
     const cleanVer = releaseVersion.trim();
     if (!isValidSemver(cleanVer)) {
-      setCloudError('Format versi harus X.Y.Z (contoh Minor: 1.5.1, Major: 1.6.0).');
+      setCloudError('Format versi harus X.Y.Z (contoh Minor: 1.6.6, Major: 1.7.0).');
       return;
     }
     if (!releaseTitle.trim()) {
@@ -728,7 +740,7 @@ export function UpdatesView({
                 type="button"
                 disabled={Boolean(downloadingArtId)}
                 onClick={() => handleDownloadUpdateArtifact(updateExeArtifacts[0])}
-                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 {t('updates.downloadUpdateBtn', {
@@ -741,7 +753,7 @@ export function UpdatesView({
                 type="button"
                 disabled={updating}
                 onClick={handleRequestUpdate}
-                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <ArrowUpCircle className="w-3.5 h-3.5" />
                 {updating ? t('updates.updating') : t('updates.updateLatest')}
@@ -785,7 +797,7 @@ export function UpdatesView({
                     <button
                       type="button"
                       onClick={() => window.paijoDesktop?.openDownloadedUpdate?.(dlFilePath)}
-                      className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-[#070e20] inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       {t('updates.runInstallerBtn')}
@@ -860,7 +872,7 @@ export function UpdatesView({
                   type="button"
                   disabled={Boolean(downloadingArtId)}
                   onClick={() => handleDownloadUpdateArtifact(art)}
-                  className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>
@@ -917,7 +929,7 @@ export function UpdatesView({
               <button
                 type="button"
                 onClick={applyAppUpdateReload}
-                className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-[#070e20] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 {t('updates.continueUpdate')}
@@ -975,7 +987,7 @@ export function UpdatesView({
                   type="button"
                   disabled={Boolean(downloadingArtId)}
                   onClick={() => handleDownloadUpdateArtifact(art)}
-                  className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>
@@ -1184,8 +1196,8 @@ export function UpdatesView({
                   type="text"
                   value={releaseVersion}
                   onChange={(e) => setReleaseVersion(e.target.value)}
-                  placeholder="1.5.1"
-                  className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+                  placeholder="1.6.6"
+                  className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>
 
@@ -1223,7 +1235,7 @@ export function UpdatesView({
                   value={releaseTitle}
                   onChange={(e) => setReleaseTitle(e.target.value)}
                   placeholder="Render 9:16 + Multi-Language..."
-                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>
               <div>
@@ -1235,7 +1247,7 @@ export function UpdatesView({
                   value={packageUrl}
                   onChange={(e) => setPackageUrl(e.target.value)}
                   placeholder="https://github.com/..."
-                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>
             </div>
@@ -1250,7 +1262,7 @@ export function UpdatesView({
                   value={releaseNotes}
                   onChange={(e) => setReleaseNotes(e.target.value)}
                   placeholder="..."
-                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg p-2.5 text-xs focus:outline-none focus:border-[#ff6b00]"
+                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg p-2.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>
               <div>
@@ -1262,7 +1274,7 @@ export function UpdatesView({
                   value={changesText}
                   onChange={(e) => setChangesText(e.target.value)}
                   placeholder="- Feature A&#10;- Fix B"
-                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg p-2.5 text-xs focus:outline-none focus:border-[#ff6b00]"
+                  className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg p-2.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>
             </div>
@@ -1275,7 +1287,7 @@ export function UpdatesView({
                 type="button"
                 disabled={savingRelease}
                 onClick={handleSaveCloudRelease}
-                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <CloudUpload className="w-3.5 h-3.5" />
                 {savingRelease
@@ -1446,7 +1458,7 @@ export function UpdatesView({
               value={githubRepo}
               onChange={(e) => setGithubRepo(e.target.value)}
               placeholder="owner/paijo-clip"
-              className="flex-1 min-w-[220px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+              className="flex-1 min-w-[220px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
             />
             <button
               type="button"

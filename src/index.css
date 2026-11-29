@@ -9,6 +9,9 @@
     font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     background-color: #070e20;
     color: #f1f5fc;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   .font-mono,
@@ -18,11 +21,46 @@
 
   input[type="range"] {
     accent-color: #ff6b00;
+    height: 6px;
+    border-radius: 9999px;
   }
 
   input[type="checkbox"],
   input[type="radio"] {
     accent-color: #ff6b00;
+  }
+
+  /* Antislop R-39: unmistakable interactive pointer affordances */
+  a[href],
+  button:not(:disabled),
+  select:not(:disabled),
+  summary,
+  label[for],
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  input[type="range"]:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  /* Antislop R-32: high-visibility keyboard focus ring across all controls */
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #ff8224;
+    outline-offset: 2px;
   }
 }
 

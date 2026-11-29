@@ -30,7 +30,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               onClick={() => {
                 this.setState({ hasError: false, message: '' });
               }}
-              className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-white text-sm font-semibold transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-sm font-bold transition-colors cursor-pointer"
             >
               Pulihkan Studio
             </button>

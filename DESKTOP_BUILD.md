@@ -1,8 +1,8 @@
 # Panduan Build & Distribusi Desktop Windows (.exe) — Paijo Clip
 
 Konfigurasi desktop menggunakan **Electron** + **electron-builder** dengan server API lokal tersemat (*embedded Express server*), ikon aplikasi **Paijo Clip**, serta dua format hasil build untuk Windows 64-bit (`x64`):
-1. **Setup Installer (`Paijo Clip-1.5.0-Setup-x64.exe`)** — memasang aplikasi lengkap dengan pintasan *Desktop* dan *Start Menu*.
-2. **Portable EXE (`Paijo Clip-1.5.0-Portable-x64.exe`)** — satu file siap jalan tanpa proses instalasi.
+1. **Setup Installer (`Paijo Clip-1.6.5-Setup-x64.exe`)** — memasang aplikasi lengkap dengan pintasan *Desktop* dan *Start Menu*.
+2. **Portable EXE (`Paijo Clip-1.6.5-Portable-x64.exe`)** — satu file siap jalan tanpa proses instalasi.
 
 ---
 
@@ -16,8 +16,8 @@ Aplikasi web **Paijo Clip** (termasuk saat di-deploy ke **Vercel**) mendeteksi f
 1. Push kode proyek ini ke repositori GitHub Anda.
 2. Jalankan workflow **Build & Publish Windows EXE (Paijo Clip)** melalui tab **Actions** di GitHub, atau buat tag rilis:
    ```bash
-   git tag v1.5.0
-   git push origin v1.5.0
+   git tag v1.6.5
+   git push origin v1.6.5
    ```
 3. GitHub Actions (`windows-latest`) akan membangun **Setup Installer (.exe)** + **Portable (.exe)** dan otomatis menerbitkannya ke **GitHub Releases**.
 4. Pada Vercel, repositori GitHub yang terhubung otomatis terdeteksi (`VERCEL_GIT_REPO_OWNER`/`VERCEL_GIT_REPO_SLUG`), atau Anda dapat mengisi Environment Variable `DESKTOP_GITHUB_REPO=pemilik/nama-repo`.

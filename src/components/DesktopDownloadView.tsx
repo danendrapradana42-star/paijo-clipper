@@ -24,6 +24,7 @@ import {
   type DesktopArtifactInfo,
 } from '../utils/desktopDownloader';
 import { subscribePublishedReleases, type AppReleaseDoc } from '../utils/firestoreSync';
+import { DesktopAddonsCard } from './DesktopAddonsCard';
 import { CLIENT_APP_VERSION } from './UpdatesView';
 
 type DesktopArtifact = DesktopArtifactInfo & {
@@ -732,10 +733,10 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
           download={artifact.filename}
           target="_blank"
           rel="noopener noreferrer"
-          className={`px-4 py-3 rounded-lg text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+          className={`px-4 py-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
             primaryStyle
-              ? 'bg-[#ff6b00] hover:bg-[#ff8224]'
-              : 'bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173]'
+              ? 'bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20]'
+              : 'bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-white'
           }`}
         >
           <Download className={`w-4 h-4 shrink-0 ${primaryStyle ? '' : 'text-[#ff6b00]'}`} />
@@ -766,10 +767,10 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
         type="button"
         disabled={isAnyDownloading}
         onClick={() => handleDownloadVerifiedChunked(artifact)}
-        className={`px-4 py-3 rounded-lg text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer ${
+        className={`px-4 py-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer ${
           primaryStyle
-            ? 'bg-[#ff6b00] hover:bg-[#ff8224]'
-            : 'bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173]'
+            ? 'bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20]'
+            : 'bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-white'
         }`}
       >
         <Download className={`w-4 h-4 shrink-0 ${primaryStyle ? '' : 'text-[#ff6b00]'}`} />
@@ -835,11 +836,14 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
         </div>
       </div>
 
-      {/* Already Running Desktop Banner */}
+      {/* Already Running Desktop Banner + Unified 1-Click Addons Manager */}
       {isRunningDesktop && (
-        <div className="bg-[#101d3d] border border-[#c7ff55]/45 rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-[#e4ecfa]">
-          <CheckCircle2 className="w-4 h-4 text-[#c7ff55] shrink-0" />
-          <span>{t('download.runningDesktop')}</span>
+        <div className="space-y-4">
+          <div className="bg-[#101d3d] border border-[#c7ff55]/45 rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-[#e4ecfa]">
+            <CheckCircle2 className="w-4 h-4 text-[#c7ff55] shrink-0" />
+            <span>{t('download.runningDesktop')}</span>
+          </div>
+          <DesktopAddonsCard />
         </div>
       )}
 
@@ -967,7 +971,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
             </div>
           </section>
 
-          {/* Setup Installer & Portable (.exe) Dual Cards — Always Visible */}
+          {/* Setup Installer & Portable (.exe) Dual Cards - Always Visible */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <article className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-5 flex flex-col justify-between gap-4">
               <div className="space-y-2">
@@ -1042,6 +1046,48 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
             </article>
           </div>
 
+          {/* Unified Desktop Addons Info & Offline Backup Download */}
+          <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-xs font-bold text-white">
+                <Cpu className="w-4 h-4 text-[#c7ff55] shrink-0" />
+                <span>Paket Addon Terpadu Desktop (FFmpeg + FFprobe + yt-dlp + Whisper Offline)</span>
+              </div>
+              <p className="text-xs text-[#93a7cc] leading-relaxed">
+                Setelah memasang Paijo Clip Desktop, seluruh addon (FFmpeg, yt-dlp untuk YouTube/TikTok/Instagram, dan Whisper Offline) dapat dipasang sekaligus dalam 1 klik langsung dari dalam aplikasi tanpa perlu instal satu per satu.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyLink(
+                    'ffmpeg-zip',
+                    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+                  )
+                }
+                className="px-3 py-2.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#e4ecfa] inline-flex items-center gap-1.5 cursor-pointer"
+                aria-label="Salin tautan cadangan FFmpeg"
+              >
+                {copiedId === 'ffmpeg-zip' ? (
+                  <Check className="w-4 h-4 text-[#c7ff55]" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+              </button>
+              <a
+                href="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-bold text-white inline-flex items-center gap-2 whitespace-nowrap"
+              >
+                <Download className="w-4 h-4 text-[#ff8224]" />
+                <span>Cadangan FFmpeg (.zip)</span>
+                <ExternalLink className="w-3.5 h-3.5 text-[#93a7cc]" />
+              </a>
+            </div>
+          </section>
+
           {/* GitHub Releases Direct Link (when repo is configured) */}
           {githubReleasePageUrl && (
             <section className="bg-[#101d3d] border border-[#2a4173] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -1089,7 +1135,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                 href={cloudDesktopRelease.packageUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-5 py-3 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-white text-xs font-extrabold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+                className="px-5 py-3 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-extrabold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
               >
                 <Download className="w-4 h-4" />
                 <span>{t('download.cloudBtn')}</span>
@@ -1138,7 +1184,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
                     placeholder="pemilik/paijo-clip"
-                    className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+                    className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                   />
                 </div>
                 <div className="space-y-1">
@@ -1150,7 +1196,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     value={setupUrlDraft}
                     onChange={(e) => setSetupUrlDraft(e.target.value)}
                     placeholder="https://github.com/.../Paijo-Clip-Setup-x64.exe"
-                    className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+                    className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                   />
                 </div>
                 <div className="space-y-1">
@@ -1162,7 +1208,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     value={portableUrlDraft}
                     onChange={(e) => setPortableUrlDraft(e.target.value)}
                     placeholder="https://github.com/.../Paijo-Clip-Portable-x64.exe"
-                    className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+                    className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                   />
                 </div>
               </div>
@@ -1172,7 +1218,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                   type="button"
                   disabled={refreshing}
                   onClick={handleSaveGithubAndCustomLinks}
-                  className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-50 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>{refreshing ? 'Memeriksa…' : 'Simpan & Muat Link .exe'}</span>
@@ -1194,7 +1240,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     <span>{t('download.buildCmdLabel')}</span>
                   </div>
                   <pre className="text-xs font-mono text-[#c7ff55] overflow-x-auto">
-                    npm install && npm run dist:win
+                    npm install && npm run dist:win:bundled
                   </pre>
                   <p className="text-[11px] text-[#93a7cc]">
                     Server auto-sync:{' '}

@@ -1,4 +1,4 @@
-import type { AudioEnvelopeData } from '../types/clipper';
+import type { AudioBurstSignal, AudioEnvelopeData, SubtitleCue } from '../types/clipper';
 
 export function buildEnvelope(samples: Float32Array, sampleRate = 16000): AudioEnvelopeData {
   const hop = Math.max(1, Math.round(sampleRate * 0.02)); // 20ms hop
@@ -93,6 +93,65 @@ export function findGap(
     if (best) return best;
   }
   return null;
+}
+
+/**
+ * Extracts compact audio excitement & Silence->Explosion signals across subtitle cues
+ * so AI highlight selection prioritizes emotional bursts, laughter, or dramatic drops.
+ */
+export function buildAudioBurstSignals(
+  cues: SubtitleCue[],
+  audioEnv: AudioEnvelopeData | null
+): AudioBurstSignal[] {
+  if (!audioEnv || !audioEnv.n || !cues.length) return [];
+  const thr = Math.max(0.002, audioEnv.thr);
+  const hop = audioEnv.hop;
+  const totalSec = audioEnv.n * hop;
+
+  // Compute global baseline mean RMS
+  let sumAll = 0;
+  for (let i = 0; i < audioEnv.n; i++) sumAll += audioEnv.rms[i];
+  const meanRms = Math.max(thr, sumAll / Math.max(1, audioEnv.n));
+
+  const windowMean = (fromSec: number, toSec: number): { mean: number; peak: number } => {
+    const i0 = Math.max(0, Math.floor(fromSec / hop));
+    const i1 = Math.min(audioEnv.n - 1, Math.ceil(toSec / hop));
+    if (i1 < i0) return { mean: 0, peak: 0 };
+    let sum = 0;
+    let peak = 0;
+    for (let i = i0; i <= i1; i++) {
+      const v = audioEnv.rms[i];
+      sum += v;
+      if (v > peak) peak = v;
+    }
+    return { mean: sum / (i1 - i0 + 1), peak };
+  };
+
+  const out: AudioBurstSignal[] = [];
+  for (const cue of cues) {
+    if (cue.end <= cue.start || cue.start > totalSec) continue;
+    const cur = windowMean(cue.start, cue.end);
+    const peakRatio = Math.round((cur.peak / Math.max(0.001, meanRms)) * 100) / 100;
+    const prevQuiet = windowMean(Math.max(0, cue.start - 1.4), Math.max(0, cue.start - 0.12));
+    const isSilenceExplosion =
+      prevQuiet.mean <= thr * 1.45 &&
+      cur.peak >= meanRms * 2.25 &&
+      cur.mean >= prevQuiet.mean * 2.8;
+
+    if (peakRatio >= 1.65 || isSilenceExplosion) {
+      out.push({
+        s: Math.round(cue.start * 100) / 100,
+        e: Math.round(cue.end * 100) / 100,
+        peakRatio: Math.min(5, peakRatio),
+        isSilenceExplosion,
+      });
+    }
+  }
+
+  return out
+    .sort((a, b) => Number(b.isSilenceExplosion) - Number(a.isSilenceExplosion) || b.peakRatio - a.peakRatio)
+    .slice(0, 120)
+    .sort((a, b) => a.s - b.s);
 }
 
 export async function decodeVideoAudioEnvelope(

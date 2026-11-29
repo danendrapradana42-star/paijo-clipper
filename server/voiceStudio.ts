@@ -12,7 +12,14 @@ export interface VoiceStudioAssetProfile {
     | 'dimas'
     | 'maya'
     | 'arjun'
-    | 'nadia';
+    | 'nadia'
+    | 'Kore'
+    | 'Puck'
+    | 'Charon'
+    | 'Fenrir'
+    | 'Zephyr'
+    | 'Aoede'
+    | 'Orus';
   sampleAlias: string;
   displayName: string;
   label: string;
@@ -20,7 +27,19 @@ export interface VoiceStudioAssetProfile {
   publicUrl: string;
   language: 'id-ID' | 'en-US';
   gender: 'Male' | 'Female';
-  baseVoice: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr' | 'Aoede' | 'Orus' | 'Leda';
+  baseVoice:
+    | 'Puck'
+    | 'Charon'
+    | 'Kore'
+    | 'Fenrir'
+    | 'Zephyr'
+    | 'Aoede'
+    | 'Orus'
+    | 'Leda'
+    | 'Enceladus'
+    | 'Vindemiatrix'
+    | 'Achird'
+    | 'Autonoe';
   personaStyle: string;
   sapiRateOffset: number;
   sapiPitch: string;
@@ -36,9 +55,9 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     publicUrl: '/assets/aistudio/voice_preview_ricky_-_soft___authentic_indonesian_e1eddf78.mp3',
     language: 'id-ID',
     gender: 'Male',
-    baseVoice: 'Zephyr',
+    baseVoice: 'Enceladus',
     personaStyle:
-      'Soft, gentle, warm, authentic Indonesian male narrator with calm storytelling cadence, unhurried phrasing, and clear conversational warmth',
+      'Soft, breathy, gentle, warm, authentic Indonesian male narrator with calm storytelling cadence, unhurried phrasing, and sincere conversational intimacy',
     sapiRateOffset: -1,
     sapiPitch: '-2%',
   },
@@ -51,9 +70,9 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     publicUrl: '/assets/aistudio/voice_preview_sikedewo_-_tender__calm_and_clear_67f5636e.mp3',
     language: 'id-ID',
     gender: 'Female',
-    baseVoice: 'Kore',
+    baseVoice: 'Vindemiatrix',
     personaStyle:
-      'Tender, calm, serene, crystal-clear Indonesian female storyteller with gentle emotional resonance, poised pacing, and soothing narration',
+      'Tender, calm, serene, crystal-clear Indonesian female storyteller with gentle emotional warmth, poised pacing, and soothing narration',
     sapiRateOffset: -1,
     sapiPitch: '+2%',
   },
@@ -66,9 +85,9 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     publicUrl: '/assets/aistudio/voice_preview_todd_-_clear__engaging_and_educational_1be6d861.mp3',
     language: 'en-US',
     gender: 'Male',
-    baseVoice: 'Puck',
+    baseVoice: 'Achird',
     personaStyle:
-      'Clear, engaging, articulate, educational male host with upbeat curiosity, crisp pronunciation, and friendly explainer delivery',
+      'Clear, engaging, articulate, educational male host with curious warmth, crisp American pronunciation, and friendly explainer delivery',
     sapiRateOffset: 0,
     sapiPitch: '0%',
   },
@@ -81,9 +100,9 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     publicUrl: '/assets/aistudio/voice_preview_nichalia_schwartz_-_bright_and_friendly_0cd738b6.mp3',
     language: 'en-US',
     gender: 'Female',
-    baseVoice: 'Kore',
+    baseVoice: 'Autonoe',
     personaStyle:
-      'Smart, confident, bright, friendly young adult female narrator with warm enthusiasm, crisp modern delivery, and inviting energy',
+      'Smart, confident, bright, friendly young adult female narrator with warm enthusiasm, crisp modern American delivery, and inviting energy',
     sapiRateOffset: 0,
     sapiPitch: '+4%',
   },
@@ -176,6 +195,111 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
       'Crisp, clear, structured Indonesian female explainer narrator with helpful academic clarity, calm confidence, and steady tempo',
     sapiRateOffset: 0,
     sapiPitch: '+3%',
+  },
+  {
+    id: 'Kore',
+    sampleAlias: 'kore-natural',
+    displayName: 'Kore',
+    label: 'Kore · Natural & Clear',
+    filename: 'voice_preview_kore.mp3',
+    publicUrl: '/assets/aistudio/voice_preview_kore.mp3',
+    language: 'id-ID',
+    gender: 'Female',
+    baseVoice: 'Kore',
+    personaStyle:
+      'Natural, clear, well-balanced female narrator with crisp articulation, authentic warmth, and effortless conversational flow',
+    sapiRateOffset: 0,
+    sapiPitch: '+2%',
+  },
+  {
+    id: 'Puck',
+    sampleAlias: 'puck-energetic',
+    displayName: 'Puck',
+    label: 'Puck · Bright & Energetic',
+    filename: 'voice_preview_puck.mp3',
+    publicUrl: '/assets/aistudio/voice_preview_puck.mp3',
+    language: 'id-ID',
+    gender: 'Male',
+    baseVoice: 'Puck',
+    personaStyle:
+      'Bright, energetic, upbeat male creator voice with lively momentum, youthful enthusiasm, and punchy engaging delivery',
+    sapiRateOffset: 1,
+    sapiPitch: '+2%',
+  },
+  {
+    id: 'Charon',
+    sampleAlias: 'charon-authoritative',
+    displayName: 'Charon',
+    label: 'Charon · Deep & Authoritative',
+    filename: 'voice_preview_charon.mp3',
+    publicUrl: '/assets/aistudio/voice_preview_charon.mp3',
+    language: 'id-ID',
+    gender: 'Male',
+    baseVoice: 'Charon',
+    personaStyle:
+      'Deep, authoritative, resonant male narrator with commanding gravity, steady measured cadence, and documentary gravitas',
+    sapiRateOffset: -1,
+    sapiPitch: '-6%',
+  },
+  {
+    id: 'Fenrir',
+    sampleAlias: 'fenrir-assertive',
+    displayName: 'Fenrir',
+    label: 'Fenrir · Assertive & Crisp',
+    filename: 'voice_preview_fenrir.mp3',
+    publicUrl: '/assets/aistudio/voice_preview_fenrir.mp3',
+    language: 'id-ID',
+    gender: 'Male',
+    baseVoice: 'Fenrir',
+    personaStyle:
+      'Assertive, crisp, high-impact male host with sharp emphasis, confident pace, and punchy modern clarity',
+    sapiRateOffset: 1,
+    sapiPitch: '-1%',
+  },
+  {
+    id: 'Zephyr',
+    sampleAlias: 'zephyr-calm',
+    displayName: 'Zephyr',
+    label: 'Zephyr · Calm & Warm',
+    filename: 'voice_preview_zephyr.mp3',
+    publicUrl: '/assets/aistudio/voice_preview_zephyr.mp3',
+    language: 'id-ID',
+    gender: 'Female',
+    baseVoice: 'Zephyr',
+    personaStyle:
+      'Calm, warm, soothing female storyteller with gentle melodic warmth, comforting presence, and smooth unhurried rhythm',
+    sapiRateOffset: -1,
+    sapiPitch: '+2%',
+  },
+  {
+    id: 'Aoede',
+    sampleAlias: 'aoede-expressive',
+    displayName: 'Aoede',
+    label: 'Aoede · Expressive & Lyrical',
+    filename: 'voice_preview_aoede.mp3',
+    publicUrl: '/assets/aistudio/voice_preview_aoede.mp3',
+    language: 'id-ID',
+    gender: 'Female',
+    baseVoice: 'Aoede',
+    personaStyle:
+      'Expressive, lyrical, vibrant female narrator with rich emotional nuance, engaging musicality, and sparkling expressive clarity',
+    sapiRateOffset: 0,
+    sapiPitch: '+4%',
+  },
+  {
+    id: 'Orus',
+    sampleAlias: 'orus-confident',
+    displayName: 'Orus',
+    label: 'Orus · Firm & Confident',
+    filename: 'voice_preview_orus.mp3',
+    publicUrl: '/assets/aistudio/voice_preview_orus.mp3',
+    language: 'id-ID',
+    gender: 'Male',
+    baseVoice: 'Orus',
+    personaStyle:
+      'Firm, confident, grounded male speaker with poised authority, articulate diction, and trustworthy broadcast poise',
+    sapiRateOffset: 0,
+    sapiPitch: '-2%',
   },
 ];
 

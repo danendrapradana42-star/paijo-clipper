@@ -11,10 +11,12 @@ import {
   Folder,
   FolderOpen,
   Search,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import { useTranslation } from '../i18n/LanguageContext';
 import type { ExportedClipRecord } from '../types/clipper';
+import { getAiAspectRatioSpec } from '../utils/aiPipeline';
 import { downloadAllProjectsZip, downloadProjectZip } from '../utils/zipExporter';
 
 interface ExportsViewProps {
@@ -141,6 +143,34 @@ export function ExportsView({
     } catch {}
   };
 
+  const handleShareRecord = async (rec: ExportedClipRecord) => {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      await handleCopyCaption(rec);
+      return;
+    }
+    try {
+      const res = await fetch(rec.url);
+      const blob = await res.blob();
+      const file = new File([blob], rec.filename, {
+        type: blob.type || (rec.ext === 'mp4' ? 'video/mp4' : 'video/webm'),
+      });
+      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: rec.label || rec.filename,
+          text: rec.hook || rec.captionText || undefined,
+        });
+        return;
+      }
+      await navigator.share({
+        title: rec.label || rec.filename,
+        text: [rec.label, rec.hook, rec.captionText].filter(Boolean).join('\n'),
+      });
+    } catch {
+      // User dismissed share sheet or share unavailable; silent fallback
+    }
+  };
+
   const totalBytes = records.reduce((acc, r) => acc + r.sizeBytes, 0);
 
   return (
@@ -197,13 +227,13 @@ export function ExportsView({
         {records.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-[#1e3159]">
             <div className="relative flex-1 min-w-[220px] max-w-sm">
-              <Search className="w-3.5 h-3.5 text-[#6d83ad] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-[#8ca3cf] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t('exports.searchPlaceholder')}
-                className="w-full bg-[#0c1733] text-[#f1f5fc] border border-[#2a4173] rounded-lg pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-[#ff6b00]"
+                className="w-full bg-[#0c1733] text-[#f1f5fc] border border-[#2a4173] rounded-lg pl-8 pr-3 py-1.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
               />
             </div>
 
@@ -234,7 +264,7 @@ export function ExportsView({
               <span className="text-[#dce6f7]">{zipStatusText}</span>
               <span className="font-mono tabular-nums font-bold text-[#c7ff55]">{zipProgressPct}%</span>
             </div>
-            <div className="h-1.5 bg-[#1a2d59] rounded-full overflow-hidden">
+            <div className="h-1.5 bg-[#1a2d59] rounded-sm overflow-hidden">
               <div
                 className="h-full bg-[#c7ff55] transition-all duration-150"
                 style={{ width: `${Math.max(4, Math.min(100, zipProgressPct))}%` }}
@@ -246,7 +276,7 @@ export function ExportsView({
 
       {records.length === 0 ? (
         <div className="bg-[#101d3d] border border-dashed border-[#2a4173] rounded-xl p-10 text-center space-y-3">
-          <Film className="w-8 h-8 text-[#6d83ad] mx-auto" />
+          <Film className="w-8 h-8 text-[#8ca3cf] mx-auto" />
           <div className="text-sm font-semibold text-white">{t('exports.emptyTitle')}</div>
           <p className="text-xs text-[#93a7cc] max-w-md mx-auto">
             {t('exports.emptyDesc')}
@@ -254,7 +284,7 @@ export function ExportsView({
           <button
             type="button"
             onClick={onBackToStudio}
-            className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-white text-xs font-bold cursor-pointer transition-colors"
+            className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold cursor-pointer transition-colors"
           >
             {t('home.ctaOpenStudio')}
           </button>
@@ -318,7 +348,7 @@ export function ExportsView({
                       type="button"
                       disabled={Boolean(zipBusyKey)}
                       onClick={() => handleDownloadFolderZip(folder)}
-                      className="px-3 py-1.5 rounded-lg bg-[#c7ff55] hover:bg-[#d6ff7d] disabled:opacity-50 text-[#111507] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                      className="min-h-[44px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#c7ff55] hover:bg-[#d6ff7d] disabled:opacity-50 text-[#111507] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                     >
                       <Archive className="w-3.5 h-3.5" />
                       {isZippingThis ? `ZIP (${zipProgressPct}%)…` : t('exports.downloadFolderZip')}
@@ -329,7 +359,7 @@ export function ExportsView({
                       onClick={() => onRemoveProject(folder.projectId)}
                       title={folder.projectName}
                       aria-label={folder.projectName}
-                      className="p-2 rounded-lg bg-[#16264d] hover:bg-red-950/50 border border-[#2a4173] text-[#93a7cc] hover:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
+                      className="min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] p-2 rounded-lg bg-[#16264d] hover:bg-red-950/50 border border-[#2a4173] text-[#93a7cc] hover:text-red-300 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -349,15 +379,30 @@ export function ExportsView({
                           controls
                           playsInline
                           preload="metadata"
-                          className="w-full aspect-[9/16] bg-[#040915] block"
+                          style={{
+                            aspectRatio: rec.aspectRatio
+                              ? getAiAspectRatioSpec(rec.aspectRatio).cssAspect
+                              : '9 / 16',
+                          }}
+                          className="w-full bg-[#040915] block"
                         />
                         <div className="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
                           <div className="space-y-1 min-w-0">
                             <h3 className="text-xs font-bold text-white truncate" title={rec.label}>
                               {rec.label}
                             </h3>
-                            <div className="text-[11px] font-mono tabular-nums text-[#93a7cc]">
-                              {rec.rangeText} · {(rec.sizeBytes / (1024 * 1024)).toFixed(1)} MB · {rec.ext.toUpperCase()}
+                            <div className="text-[11px] font-mono tabular-nums text-[#93a7cc] leading-relaxed">
+                              <span>
+                                {rec.rangeText} · {(rec.sizeBytes / (1024 * 1024)).toFixed(1)} MB · {rec.ext.toUpperCase()}
+                              </span>
+                              {rec.aspectRatio && (
+                                <span className="text-[#dce6f7]"> · {rec.aspectRatio}</span>
+                              )}
+                              {rec.renderSpeedFactor && rec.renderSpeedFactor >= 1.1 && (
+                                <span className="text-emerald-300 font-semibold">
+                                  {' '}· {rec.renderSpeedFactor.toFixed(1)}x
+                                </span>
+                              )}
                             </div>
                             {rec.hook && (
                               <p className="text-[11px] text-[#b8c7e3] line-clamp-2 italic">
@@ -369,17 +414,28 @@ export function ExportsView({
                             <a
                               href={rec.url}
                               download={rec.filename}
-                              className="flex-1 py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                              className="min-h-[44px] sm:min-h-[34px] flex-1 py-2 sm:py-1.5 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                             >
                               <Download className="w-3.5 h-3.5 text-[#c7ff55]" />
                               {t('exports.download')}
                             </a>
+                            {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleShareRecord(rec)}
+                                title="Bagikan video"
+                                aria-label={`Bagikan ${rec.label}`}
+                                className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] p-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#c7ff55] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleCopyCaption(rec)}
                               title={t('exports.copyTitle')}
                               aria-label={rec.label}
-                              className="p-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] hover:text-white transition-colors cursor-pointer"
+                              className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] p-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
                             >
                               {copiedId === rec.id ? (
                                 <Check className="w-3.5 h-3.5 text-[#c7ff55]" />
@@ -391,7 +447,7 @@ export function ExportsView({
                               type="button"
                               onClick={() => onRemoveRecord(rec.id)}
                               aria-label={rec.filename}
-                              className="p-2 rounded-lg bg-[#16264d] hover:bg-red-950/50 border border-[#2a4173] text-[#93a7cc] hover:text-red-300 transition-colors cursor-pointer"
+                              className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] p-2 rounded-lg bg-[#16264d] hover:bg-red-950/50 border border-[#2a4173] text-[#93a7cc] hover:text-red-300 inline-flex items-center justify-center transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

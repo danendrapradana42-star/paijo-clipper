@@ -9,17 +9,59 @@ import { promisify } from 'node:util';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { AiTheme } from '../src/types/clipper';
 import {
+  buildExactClockRangeCandidate,
+  findLocalAiHighlights,
   generateBuiltinLocalScript,
   generateOllamaScript,
   generateOpenAiCompatScript,
+  interpretLocalAiEditCommand,
+  maskProtectedGlossaryTerms,
+  parseClockRangeFromPrompt,
   probeLocalAiEngines,
+  restoreProtectedGlossaryTerms,
+  rewriteLocalClipHook,
+  transcribeLocalWhisperWav,
+  translateLocalSubtitles,
   type LocalAiProvider,
-} from './localAi.ts';
+} from './localAi';
+import {
+  buildHardwareVerdict,
+  computeResourceBudget,
+  evaluateHardwareTiers,
+  normalizeRamCapPct,
+  sampleLiveHardwareTelemetry,
+  scanDesktopHardware,
+  type LocalAiTierId,
+} from './desktopHardware';
+import {
+  clearDesktopGeminiKey,
+  getActiveDesktopCloudCreds,
+  getActiveDesktopGeminiKey,
+  getDesktopCloudConfigSummary,
+  getDesktopResourcePolicy,
+  recordCloudTokenUsage,
+  resetCloudTokenLedger,
+  saveDesktopCloudCreds,
+  saveDesktopGeminiKey,
+  saveDesktopResourcePolicy,
+} from './desktopVault';
+import {
+  CLOUD_PROVIDER_DEFAULTS,
+  assertSafeExternalBaseUrl,
+  callExternalChatText,
+  extractJsonFromLlmText,
+  generateExternalSceneVisual,
+  generateExternalSpeech,
+  normalizeCloudProvider,
+  resolveRequestCloudAi,
+  testExternalAiConnection,
+  transcribeExternalAudio,
+} from './externalAi';
 import {
   probeLocalTtsCapability,
   synthesizeLocalSpeechWav,
   type LocalVoiceProvider,
-} from './localTts.ts';
+} from './localTts';
 import {
   VOICE_STUDIO_ASSETS,
   ensurePlayableAudioDataUrl,
@@ -27,16 +69,56 @@ import {
   importAssetToVoiceStudio,
   probeVoiceStudioLocal,
   resolveVoiceStudioAsset,
-} from './voiceStudio.ts';
+} from './voiceStudio';
+import {
+  FFMPEG_WINDOWS_ESSENTIALS_URL,
+  attachFfmpegSessionAudio,
+  cancelFfmpegDownload,
+  createFfmpegRenderSession,
+  disposeFfmpegRenderSession,
+  finishFfmpegRenderSession,
+  getFfmpegDownloadState,
+  getFfmpegRenderSession,
+  pushFfmpegSessionFramesBatch,
+  startFfmpegInAppDownload,
+} from './ffmpegPipeline';
+import {
+  cancelLinkImportJob,
+  cancelYtDlpInAppDownload,
+  clearYoutubeCookies,
+  getLinkFileEntry,
+  getLinkImportJob,
+  getYoutubeCookiesStatus,
+  getYtDlpDownloadState,
+  hasYtDlp,
+  inspectVideoLink,
+  saveYoutubeCookies,
+  startLinkImportJob,
+  startYtDlpInAppDownload,
+} from './videoLinks';
+import {
+  cancelDesktopAddonsBundleInstall,
+  getDesktopAddonsReport,
+  startDesktopAddonsBundleInstall,
+  type DesktopAddonId,
+} from './desktopAddons';
 
 dotenv.config();
 
 const execFileAsync = promisify(execFile);
 
-function getAiClient(apiVersion = 'v1beta'): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
+function isCloudAiConfigured(useDesktopVault = true): boolean {
+  if (!process.env.VERCEL && useDesktopVault && getActiveDesktopCloudCreds()) {
+    return true;
+  }
+  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
+}
+
+function createGeminiClient(apiKey: string, apiVersion = 'v1beta'): GoogleGenAI {
+  if (!apiKey) {
+    throw new Error(
+      'API Key AI belum diisi. Masukkan API Key Anda pada kotak Pengaturan API AI (Gemini, OpenAI, Claude, Groq, OpenRouter, dll).'
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -47,6 +129,14 @@ function getAiClient(apiVersion = 'v1beta'): GoogleGenAI {
       },
     },
   });
+}
+
+function getAiClient(apiVersion = 'v1beta', useDesktopVault = true): GoogleGenAI {
+  const desktopKey = !process.env.VERCEL && useDesktopVault ? getActiveDesktopGeminiKey() : null;
+  const envKey = process.env.GEMINI_API_KEY;
+  const apiKey =
+    desktopKey || (envKey && envKey !== 'MY_GEMINI_API_KEY' ? envKey : '');
+  return createGeminiClient(apiKey, apiVersion);
 }
 
 async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
@@ -63,88 +153,6 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
     }
   }
   throw lastError;
-}
-
-function extractYoutubeId(raw: string): string {
-  try {
-    const u = new URL(String(raw || '').trim());
-    const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    if (host === 'youtu.be') return (u.pathname.split('/').filter(Boolean)[0] || '').slice(0, 20);
-    if (
-      host === 'youtube.com' ||
-      host === 'm.youtube.com' ||
-      host === 'music.youtube.com' ||
-      host === 'youtube-nocookie.com'
-    ) {
-      const v = u.searchParams.get('v');
-      if (v) return v.slice(0, 20);
-      const parts = u.pathname.split('/').filter(Boolean);
-      if (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') {
-        return (parts[1] || '').slice(0, 20);
-      }
-    }
-  } catch {
-    return '';
-  }
-  return '';
-}
-
-let ytDlpCommandCache: string | null | undefined = undefined;
-async function resolveYtDlpCommand(): Promise<string | null> {
-  if (ytDlpCommandCache !== undefined) return ytDlpCommandCache;
-  if (process.env.VERCEL) {
-    ytDlpCommandCache = null;
-    return null;
-  }
-
-  const localCandidates = [
-    process.env.PAIJO_EXE_DIR ? path.join(process.env.PAIJO_EXE_DIR, 'yt-dlp.exe') : '',
-    process.env.PAIJO_USER_DATA ? path.join(process.env.PAIJO_USER_DATA, 'yt-dlp.exe') : '',
-    process.env.PAIJO_APP_ROOT ? path.join(process.env.PAIJO_APP_ROOT, 'yt-dlp.exe') : '',
-    path.resolve(process.cwd(), 'yt-dlp.exe'),
-  ].filter(Boolean);
-
-  for (const candidate of localCandidates) {
-    try {
-      if (fs.existsSync(candidate)) {
-        await execFileAsync(candidate, ['--version'], { timeout: 3000 });
-        ytDlpCommandCache = candidate;
-        return candidate;
-      }
-    } catch {
-      // try next candidate
-    }
-  }
-
-  for (const bin of process.platform === 'win32' ? ['yt-dlp.exe', 'yt-dlp'] : ['yt-dlp']) {
-    try {
-      await execFileAsync(bin, ['--version'], { timeout: 3000 });
-      ytDlpCommandCache = bin;
-      return bin;
-    } catch {
-      // not in PATH
-    }
-  }
-
-  ytDlpCommandCache = null;
-  return null;
-}
-
-async function hasYtDlp(): Promise<boolean> {
-  return (await resolveYtDlpCommand()) !== null;
-}
-
-const ytDownloadDir = path.join(os.tmpdir(), 'paijoclip-yt');
-const ytFiles = new Map<string, { path: string; filename: string; createdAt: number }>();
-
-function cleanupExpiredYtFiles() {
-  const now = Date.now();
-  for (const [id, entry] of ytFiles.entries()) {
-    if (now - entry.createdAt > 30 * 60 * 1000) {
-      fs.promises.unlink(entry.path).catch(() => {});
-      ytFiles.delete(id);
-    }
-  }
 }
 
 function formatClock(sec: number): string {
@@ -189,7 +197,7 @@ export function createApiApp(): express.Express {
         // try next candidate
       }
     }
-    return '1.5.0';
+    return '1.6.5';
   }
 
   function compareSemver(a: string, b: string): number {
@@ -206,7 +214,7 @@ export function createApiApp(): express.Express {
 
   app.get('/api/health', async (_req, res) => {
     const ytDlpReady = await hasYtDlp();
-    const aiConfigured = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
+    const aiConfigured = isCloudAiConfigured(true);
     res.json({
       ok: true,
       ytDlpReady,
@@ -218,7 +226,7 @@ export function createApiApp(): express.Express {
 
   app.get('/api/app/version', async (_req, res) => {
     const ytDlpReady = await hasYtDlp();
-    const aiConfigured = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
+    const aiConfigured = isCloudAiConfigured(true);
     res.json({
       name: 'Paijo Clip',
       version: readAppPackageVersion(),
@@ -860,119 +868,201 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/youtube/info', async (req, res) => {
-    const url = String(req.body?.url || '').trim();
-    const id = extractYoutubeId(url);
-    if (!id) {
-      res.status(400).json({ error: 'Link YouTube tidak valid. Gunakan link youtube.com atau youtu.be.' });
-      return;
-    }
-    const canonical = `https://www.youtube.com/watch?v=${id}`;
-    const thumb = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
-    const ytDlpReady = await hasYtDlp();
-
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      const oembedRes = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(canonical)}&format=json`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (oembedRes.ok) {
-        const data = (await oembedRes.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
-        res.json({
-          id,
-          title: data.title || `Video YouTube (${id})`,
-          channel: data.author_name || 'YouTube',
-          thumbnail: data.thumbnail_url || thumb,
-          duration: 0,
-          canDownloadDirect: ytDlpReady,
-        });
-        return;
-      }
-    } catch {
-      // Fallback to basic metadata
-    }
-
+  app.get('/api/links/engine/status', async (_req, res) => {
+    const ready = await hasYtDlp();
     res.json({
-      id,
-      title: `Video YouTube (${id})`,
-      channel: 'YouTube',
-      thumbnail: thumb,
-      duration: 0,
-      canDownloadDirect: ytDlpReady,
+      ready,
+      serverless: Boolean(process.env.VERCEL),
+      download: getYtDlpDownloadState(),
     });
   });
 
-  app.post('/api/youtube/import', async (req, res) => {
-    cleanupExpiredYtFiles();
-    const url = String(req.body?.url || '').trim();
-    const id = extractYoutubeId(url);
-    if (!id) {
-      res.status(400).json({ error: 'Link YouTube tidak valid.' });
-      return;
-    }
+  app.post('/api/links/engine/install', async (_req, res) => {
+    const download = await startYtDlpInAppDownload();
+    const ready = await hasYtDlp();
+    res.json({ ready, serverless: Boolean(process.env.VERCEL), download });
+  });
 
-    const ytDlpBin = await resolveYtDlpCommand();
-    if (!ytDlpBin) {
-      res.status(422).json({
-        error:
-          'Unduhan stream YouTube langsung belum tersedia di server web ini (yt-dlp tidak terpasang). Unggah file video (.mp4 / .webm / .mov) langsung dari perangkat Anda untuk pemrosesan instan tanpa batas.',
-      });
-      return;
-    }
+  app.post('/api/links/engine/cancel', (_req, res) => {
+    cancelYtDlpInAppDownload();
+    res.json({ ok: true, download: getYtDlpDownloadState() });
+  });
 
+  app.get('/api/links/cookies', (_req, res) => {
+    res.json(getYoutubeCookiesStatus());
+  });
+
+  app.post('/api/links/cookies', async (req, res) => {
     try {
-      await fs.promises.mkdir(ytDownloadDir, { recursive: true });
-      const fileId = `${id}-${Date.now()}`;
-      const outTemplate = path.join(ytDownloadDir, `${fileId}.%(ext)s`);
-      const quality = String(req.body?.quality || '720');
-      const maxHeight = quality === '1080' ? '1080' : quality === '360' ? '360' : '720';
-      await execFileAsync(
-        ytDlpBin,
-        [
-          '-f',
-          `bestvideo[height<=${maxHeight}][ext=mp4]+bestaudio[ext=m4a]/best[height<=${maxHeight}][ext=mp4]/best`,
-          '--merge-output-format',
-          'mp4',
-          '-o',
-          outTemplate,
-          `https://www.youtube.com/watch?v=${id}`,
-        ],
-        { timeout: 120000 }
-      );
-      const files = await fs.promises.readdir(ytDownloadDir);
-      const matched = files.find((f) => f.startsWith(fileId));
-      if (!matched) throw new Error('File hasil unduhan tidak ditemukan.');
-      const fullPath = path.join(ytDownloadDir, matched);
-      const stat = await fs.promises.stat(fullPath);
-      ytFiles.set(fileId, { path: fullPath, filename: matched, createdAt: Date.now() });
-      res.json({
-        fileUrl: `/api/youtube/file/${fileId}`,
-        filename: matched,
-        sizeBytes: stat.size,
-        title: `YouTube ${id}`,
-      });
+      const cookiesText = String(req.body?.cookiesText || '');
+      const status = await saveYoutubeCookies(cookiesText);
+      res.json(status);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Gagal mengunduh dari YouTube: ${msg}` });
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan cookies YouTube.',
+      });
     }
   });
 
-  app.get('/api/youtube/file/:fileId', (req, res) => {
-    const entry = ytFiles.get(req.params.fileId);
-    if (!entry || !fs.existsSync(entry.path)) {
+  app.delete('/api/links/cookies', async (_req, res) => {
+    const status = await clearYoutubeCookies();
+    res.json(status);
+  });
+
+  app.post('/api/links/info', async (req, res) => {
+    try {
+      const url = String(req.body?.url || '').trim();
+      const info = await inspectVideoLink(url);
+      res.json(info);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Link video tidak valid.',
+      });
+    }
+  });
+
+  app.post('/api/links/import', async (req, res) => {
+    try {
+      const url = String(req.body?.url || '').trim();
+      const quality = String(req.body?.quality || '720');
+      const fetchSubtitles = req.body?.fetchSubtitles !== false;
+      const job = await startLinkImportJob({ url, quality, fetchSubtitles });
+      res.json(job);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memulai unduhan link video.',
+      });
+    }
+  });
+
+  app.get('/api/links/jobs/:jobId', (req, res) => {
+    const job = getLinkImportJob(String(req.params.jobId || ''));
+    if (!job) {
+      res.status(404).json({ error: 'Job unduhan tidak ditemukan atau sudah kedaluwarsa.' });
+      return;
+    }
+    res.json(job);
+  });
+
+  app.post('/api/links/jobs/:jobId/cancel', (req, res) => {
+    const cancelled = cancelLinkImportJob(String(req.params.jobId || ''));
+    res.json({ ok: cancelled });
+  });
+
+  app.get('/api/links/file/:fileId', (req, res) => {
+    const entry = getLinkFileEntry(String(req.params.fileId || ''));
+    if (!entry) {
       res.status(404).json({ error: 'File sementara sudah kedaluwarsa atau tidak ditemukan.' });
       return;
     }
     res.sendFile(entry.path);
   });
 
-  // Opt-in AI Audio Transcription (server-side Gemini 3.5 Transcribe)
+  // Backwards-compatible YouTube route aliases powered by multi-platform resolver
+  app.post('/api/youtube/info', async (req, res) => {
+    try {
+      const url = String(req.body?.url || '').trim();
+      const info = await inspectVideoLink(url);
+      res.json(info);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Link video tidak valid.',
+      });
+    }
+  });
+
+  app.post('/api/youtube/import', async (req, res) => {
+    try {
+      const url = String(req.body?.url || '').trim();
+      const quality = String(req.body?.quality || '720');
+      let job = await startLinkImportJob({ url, quality, fetchSubtitles: true });
+      while (
+        job.status === 'queued' ||
+        job.status === 'installing_engine' ||
+        job.status === 'fetching_info' ||
+        job.status === 'downloading' ||
+        job.status === 'processing'
+      ) {
+        await new Promise((r) => setTimeout(r, 400));
+        const next = getLinkImportJob(job.jobId);
+        if (!next) break;
+        job = next;
+      }
+      if (job.status === 'done' && job.result) {
+        res.json(job.result);
+        return;
+      }
+      res.status(422).json({
+        error: job.error || 'Gagal mengunduh video dari link.',
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengunduh link video.',
+      });
+    }
+  });
+
+  app.get('/api/youtube/file/:fileId', (req, res) => {
+    const entry = getLinkFileEntry(String(req.params.fileId || ''));
+    if (!entry) {
+      res.status(404).json({ error: 'File sementara sudah kedaluwarsa atau tidak ditemukan.' });
+      return;
+    }
+    res.sendFile(entry.path);
+  });
+
+  // Universal BYOK AI Connection Tester (Web & Desktop)
+  app.post('/api/ai/test-connection', async (req, res) => {
+    try {
+      const isWebMode = Boolean(process.env.VERCEL) || String(req.body?.clientMode || 'web') !== 'desktop';
+      const reqProvider = normalizeCloudProvider(
+        req.headers['x-paijo-ai-provider'] ?? req.body?.provider
+      );
+      const reqKey = String(req.headers['x-paijo-ai-key'] || req.body?.apiKey || '').trim();
+      const reqModel = String(req.headers['x-paijo-ai-model'] || req.body?.model || '').trim();
+      const reqBaseUrl = String(req.headers['x-paijo-ai-base-url'] || req.body?.baseUrl || '').trim();
+
+      let creds =
+        reqProvider !== 'server_default' && reqKey
+          ? {
+              provider: reqProvider,
+              apiKey: reqKey,
+              model: reqModel,
+              imageModel: '',
+              ttsModel: '',
+              ttsVoice: '',
+              baseUrl: reqBaseUrl,
+              source: 'request_byok' as const,
+            }
+          : resolveRequestCloudAi(req, { allowDesktopVault: !isWebMode });
+
+      if (!creds) {
+        res.status(400).json({
+          ok: false,
+          error: 'Masukkan API Key terlebih dahulu untuk menguji koneksi AI.',
+        });
+        return;
+      }
+
+      const result = await testExternalAiConnection(creds, !isWebMode);
+      res.json({
+        ...result,
+        providerLabel: CLOUD_PROVIDER_DEFAULTS[result.provider].label,
+        source: creds.source,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // Opt-in AI Audio Transcription (Gemini 3.5 Transcribe, OpenAI Whisper, Groq Whisper, or Custom)
   app.post('/api/transcribe', async (req, res) => {
     try {
-      const { audioBase64, mimeType, language, durationSec, consentConfirmed } = req.body ?? {};
+      const { audioBase64, mimeType, language, durationSec, consentConfirmed, clientMode } =
+        req.body ?? {};
       if (!consentConfirmed) {
         res.status(400).json({ error: 'Persetujuan pengguna diperlukan sebelum mengirim audio ke layanan transkripsi.' });
         return;
@@ -982,8 +1072,56 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const ai = getAiClient();
+      const isWebMode = Boolean(process.env.VERCEL) || String(clientMode || 'web') !== 'desktop';
+      const creds = resolveRequestCloudAi(req, {
+        allowDesktopVault: !isWebMode,
+        allowServerEnvFallback: isWebMode,
+      });
+      if (!creds) {
+        if (!isWebMode) {
+          const activeTier = getDesktopResourcePolicy().selectedTierId;
+          const localWhisper = await transcribeLocalWhisperWav({
+            audioBase64,
+            language: String(language || 'auto').toLowerCase(),
+            tierId: activeTier,
+          });
+          if (localWhisper) {
+            res.json({ cues: localWhisper.cues, engineUsed: localWhisper.engineUsed });
+            return;
+          }
+          res.status(422).json({
+            error:
+              'Belum ada API Key AI dan Whisper CLI lokal tidak ditemukan. Isi API Key (Gemini, OpenAI, atau Groq) di menu Kunci API AI atau unggah file subtitle .srt/.vtt.',
+          });
+          return;
+        }
+        res.status(400).json({
+          error: 'API Key belum diisi. Isi API Key (Gemini, OpenAI, atau Groq) di kotak API AI atau unggah subtitle .srt/.vtt.',
+        });
+        return;
+      }
+
       const langKey = String(language || 'auto').toLowerCase();
+
+      if (creds.provider !== 'gemini') {
+        const extCues = await transcribeExternalAudio({
+          creds,
+          audioBase64,
+          mimeType: String(mimeType || 'audio/wav'),
+          language: langKey,
+          allowLocalDesktop: !isWebMode,
+        });
+        const sorted = extCues.sort((a, b) => a.start - b.start);
+        const tokenUsage = recordCloudTokenUsage({
+          feature: 'transcribe',
+          model: `${creds.provider}:whisper`,
+          usageMetadata: { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 },
+        });
+        res.json({ cues: sorted, ...(tokenUsage ? { tokenUsage } : {}) });
+        return;
+      }
+
+      const ai = createGeminiClient(creds.apiKey);
       const langHint =
         langKey === 'auto'
           ? 'the spoken language'
@@ -1056,21 +1194,25 @@ export function createApiApp(): express.Express {
         .filter((c) => c.text && c.end > c.start)
         .sort((a, b) => a.start - b.start);
 
-      res.json({ cues });
+      const tokenUsage = recordCloudTokenUsage({
+        feature: 'transcribe',
+        model: 'gemini-3.5-transcribe',
+        usageMetadata: (response as { usageMetadata?: unknown }).usageMetadata,
+      });
+
+      res.json({ cues, ...(tokenUsage ? { tokenUsage } : {}) });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `Transkripsi AI gagal: ${msg}` });
     }
   });
 
-  // Probe available local AI, native binaries (ffmpeg/whisper), & offline speech engines (Desktop runtime only)
+  // Probe available local AI, device hardware specs, RAM caps, & offline speech engines (Desktop runtime only)
   app.get('/api/ai-video/local-status', async (req, res) => {
     try {
       const modeParam = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
       const isWeb = Boolean(process.env.VERCEL) || modeParam === 'web';
-      const aiConfigured = Boolean(
-        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-      );
+      const aiConfigured = isCloudAiConfigured(!isWeb);
 
       if (isWeb) {
         res.json({
@@ -1102,19 +1244,369 @@ export function createApiApp(): express.Express {
       const whisperPath =
         typeof req.query.whisperPath === 'string' ? req.query.whisperPath.trim() : undefined;
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-      const [engines, tts] = await Promise.all([
+
+      const savedPolicy = getDesktopResourcePolicy();
+      const ramCapPct =
+        req.query.ramCapPct !== undefined
+          ? normalizeRamCapPct(req.query.ramCapPct)
+          : savedPolicy.ramCapPct;
+
+      const [engines, tts, hardware] = await Promise.all([
         probeLocalAiEngines(customEndpoint, { forceRefresh, ffmpegPath, whisperPath }),
         probeLocalTtsCapability(),
+        scanDesktopHardware(forceRefresh),
       ]);
+
+      const installedModels = [...engines.ollama.models, ...engines.openaiLocal.models];
+      const tiers = evaluateHardwareTiers(hardware, ramCapPct, installedModels);
+      const verdict = buildHardwareVerdict(hardware, tiers, ramCapPct);
+      const resourceBudget = computeResourceBudget(
+        hardware,
+        ramCapPct,
+        savedPolicy.selectedTierId,
+        installedModels[0] || ''
+      );
+      const cloudConfig = getDesktopCloudConfigSummary();
+
       res.json({
         desktopOnly: false,
         ...engines,
         localTts: tts,
+        hardware,
+        tiers,
+        verdict,
+        resourceBudget,
+        resourcePolicy: {
+          ...savedPolicy,
+          ramCapPct,
+        },
+        cloudConfig,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: msg });
     }
+  });
+
+  const rejectNonDesktopRequest = (req: express.Request, res: express.Response): boolean => {
+    const modeQuery = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
+    const clientMode = String(req.body?.clientMode || '').trim();
+    if (Boolean(process.env.VERCEL) || modeQuery === 'web' || clientMode === 'web') {
+      res.status(403).json({ error: 'Pengaturan perangkat & vault API lokal hanya tersedia di aplikasi Desktop.' });
+      return true;
+    }
+    return false;
+  };
+
+  app.post('/api/desktop/ai-policy', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const { ramCapPct, selectedTierId, localModel } = req.body ?? {};
+      const policy = saveDesktopResourcePolicy({ ramCapPct, selectedTierId });
+      const hardware = await scanDesktopHardware(false);
+      const engines = await probeLocalAiEngines();
+      const installedModels = [...engines.ollama.models, ...engines.openaiLocal.models];
+      const tiers = evaluateHardwareTiers(hardware, policy.ramCapPct, installedModels);
+      const verdict = buildHardwareVerdict(hardware, tiers, policy.ramCapPct);
+      const resourceBudget = computeResourceBudget(
+        hardware,
+        policy.ramCapPct,
+        policy.selectedTierId,
+        String(localModel || installedModels[0] || '')
+      );
+      res.json({
+        resourcePolicy: policy,
+        hardware,
+        tiers,
+        verdict,
+        resourceBudget,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/hardware/live', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const savedPolicy = getDesktopResourcePolicy();
+      const ramCapPct =
+        req.query.ramCapPct !== undefined
+          ? normalizeRamCapPct(req.query.ramCapPct)
+          : savedPolicy.ramCapPct;
+      const tierRaw = typeof req.query.tierId === 'string' ? req.query.tierId.trim() : '';
+      const validTiers = new Set<LocalAiTierId>([
+        'tier_instant_builtin',
+        'tier_compact_3b',
+        'tier_optimal_16g_4g',
+        'tier_pro_14b',
+      ]);
+      const tierId: LocalAiTierId = validTiers.has(tierRaw as LocalAiTierId)
+        ? (tierRaw as LocalAiTierId)
+        : savedPolicy.selectedTierId;
+
+      const snapshot = await sampleLiveHardwareTelemetry(ramCapPct, tierId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(snapshot);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/desktop/cloud-config', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    res.json(getDesktopCloudConfigSummary());
+  });
+
+  app.post('/api/desktop/cloud-config/key', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const { apiKey, provider, model, imageModel, ttsModel, ttsVoice, baseUrl } = req.body ?? {};
+      const summary =
+        provider !== undefined ||
+        model !== undefined ||
+        imageModel !== undefined ||
+        ttsModel !== undefined ||
+        ttsVoice !== undefined ||
+        baseUrl !== undefined
+          ? saveDesktopCloudCreds({
+              apiKey: apiKey !== undefined ? String(apiKey) : undefined,
+              provider,
+              model,
+              imageModel,
+              ttsModel,
+              ttsVoice,
+              baseUrl,
+            })
+          : saveDesktopGeminiKey(String(apiKey || ''));
+      res.json(summary);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete('/api/desktop/cloud-config/key', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    res.json(clearDesktopGeminiKey());
+  });
+
+  app.post('/api/desktop/cloud-config/test', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const creds = resolveRequestCloudAi(req, {
+        allowDesktopVault: true,
+        allowServerEnvFallback: false,
+      });
+      if (!creds) {
+        throw new Error('Belum ada API Key yang tersimpan di vault Desktop.');
+      }
+      const tested = await testExternalAiConnection(creds, true);
+      const tokenUsage = recordCloudTokenUsage({
+        feature: 'test',
+        model: `${tested.provider}:${tested.model}`,
+        usageMetadata: {
+          promptTokenCount: tested.usage.promptTokens,
+          candidatesTokenCount: tested.usage.outputTokens,
+          totalTokenCount: tested.usage.totalTokens,
+        },
+      });
+      res.json({
+        ok: true,
+        provider: tested.provider,
+        model: tested.model,
+        reply: tested.reply || 'SIAP',
+        tokenUsage,
+        cloudConfig: getDesktopCloudConfigSummary(),
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        cloudConfig: getDesktopCloudConfigSummary(),
+      });
+    }
+  });
+
+  app.post('/api/desktop/tokens/reset', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    resetCloudTokenLedger();
+    res.json(getDesktopCloudConfigSummary());
+  });
+
+  // Unified Desktop Addons Bundle (FFmpeg+FFprobe, yt-dlp, Whisper CLI, Tier Whisper Model & Tier LLM Model)
+  const parseValidTierId = (raw: unknown): LocalAiTierId | undefined => {
+    const val = String(raw || '').trim() as LocalAiTierId;
+    if (
+      val === 'tier_instant_builtin' ||
+      val === 'tier_compact_3b' ||
+      val === 'tier_optimal_16g_4g' ||
+      val === 'tier_pro_14b'
+    ) {
+      return val;
+    }
+    return undefined;
+  };
+
+  app.get('/api/desktop/addons/status', async (req, res) => {
+    const modeQuery = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
+    if (Boolean(process.env.VERCEL) || modeQuery === 'web') {
+      res.status(403).json({ error: 'Paket addon desktop hanya tersedia di aplikasi Desktop.' });
+      return;
+    }
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const ffmpegPath =
+        typeof req.query.ffmpegPath === 'string' ? req.query.ffmpegPath.trim() : undefined;
+      const whisperPath =
+        typeof req.query.whisperPath === 'string' ? req.query.whisperPath.trim() : undefined;
+      const tierId = parseValidTierId(req.query.tierId);
+      const report = await getDesktopAddonsReport({ refresh, ffmpegPath, whisperPath, tierId });
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/addons/install-all', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const allowed = new Set<DesktopAddonId>([
+        'ffmpeg',
+        'ytdlp',
+        'whisper_cli',
+        'whisper_model',
+        'ollama_model',
+      ]);
+      const rawAddons = Array.isArray(req.body?.addons) ? req.body.addons : [];
+      const requestedIds = rawAddons
+        .map((id: unknown) => String(id || '').trim() as DesktopAddonId)
+        .filter((id: DesktopAddonId) => allowed.has(id));
+      const tierId = parseValidTierId(req.body?.tierId);
+      const job = await startDesktopAddonsBundleInstall(
+        requestedIds.length > 0 ? requestedIds : undefined,
+        tierId
+      );
+      res.json(job);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/addons/cancel', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    res.json(cancelDesktopAddonsBundleInstall());
+  });
+
+  // Desktop FFmpeg In-App Installer & Direct Download Package
+  app.get('/api/desktop/ffmpeg/download-status', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ...getFfmpegDownloadState(),
+      packageUrl: FFMPEG_WINDOWS_ESSENTIALS_URL,
+    });
+  });
+
+  app.post('/api/desktop/ffmpeg/download', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const state = await startFfmpegInAppDownload();
+      res.json(state);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/ffmpeg/cancel-download', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    cancelFfmpegDownload();
+    res.json(getFfmpegDownloadState());
+  });
+
+  // Streaming Off-Realtime Desktop FFmpeg Render Pipeline
+  const rawBinaryMiddleware = express.raw({ type: 'application/octet-stream', limit: '48mb' });
+
+  app.post('/api/desktop/ffmpeg/session', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const { width = 720, height = 1280, fps = 30, format = 'mp4', tierId } = req.body ?? {};
+      const session = await createFfmpegRenderSession({
+        width: Number(width) || 720,
+        height: Number(height) || 1280,
+        fps: Number(fps) || 30,
+        format: format === 'webm' ? 'webm' : 'mp4',
+        tierId: parseValidTierId(tierId),
+      });
+      res.json(session);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/ffmpeg/session/:id/audio', rawBinaryMiddleware, async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+      if (!buf.length) {
+        res.status(400).json({ error: 'Audio WAV kosong.' });
+        return;
+      }
+      await attachFfmpegSessionAudio(req.params.id, buf);
+      res.json({ ok: true, bytes: buf.length });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/ffmpeg/session/:id/frames', rawBinaryMiddleware, async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+      if (!buf.length) {
+        res.status(400).json({ error: 'Paket frame kosong.' });
+        return;
+      }
+      const out = await pushFfmpegSessionFramesBatch(req.params.id, buf);
+      res.json(out);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/ffmpeg/session/:id/finish', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const finished = await finishFfmpegRenderSession(req.params.id);
+      res.json(finished);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/desktop/ffmpeg/session/:id/result', (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    const sess = getFfmpegRenderSession(req.params.id);
+    if (!sess || !fs.existsSync(sess.outputPath)) {
+      res.status(404).json({ error: 'Hasil render FFmpeg tidak ditemukan.' });
+      return;
+    }
+    res.setHeader('Content-Type', sess.format === 'webm' ? 'video/webm' : 'video/mp4');
+    res.setHeader('X-FFmpeg-Codec', sess.codecUsed);
+    const stream = fs.createReadStream(sess.outputPath);
+    stream.on('close', () => {
+      void disposeFfmpegRenderSession(req.params.id);
+    });
+    stream.on('error', () => {
+      void disposeFfmpegRenderSession(req.params.id);
+    });
+    stream.pipe(res);
+  });
+
+  app.delete('/api/desktop/ffmpeg/session/:id', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    await disposeFfmpegRenderSession(req.params.id);
+    res.json({ ok: true });
   });
 
   // VoiceStudio local proxy routes (Desktop) + GitHub Voice Studio samples list (Web & Desktop)
@@ -1201,9 +1693,12 @@ export function createApiApp(): express.Express {
         language = 'id',
         visualTheme = 'cinematic',
         videoType = 'general',
+        aspectRatio = '9:16',
         aiProvider = 'local_auto',
         localModel = '',
         localEndpoint = '',
+        localTierId,
+        ramCapPct,
         clientMode = 'web',
       } = req.body ?? {};
       const cleanPrompt = String(prompt || '').trim();
@@ -1222,11 +1717,30 @@ export function createApiApp(): express.Express {
         visualTheme === 'editorial' || visualTheme === 'tech' || visualTheme === 'minimal'
           ? visualTheme
           : 'cinematic';
+      const safeRatio =
+        aspectRatio === '16:9' || aspectRatio === '1:1' || aspectRatio === '4:5'
+          ? aspectRatio
+          : '9:16';
+      const framingLabel =
+        safeRatio === '16:9'
+          ? 'widescreen 16:9'
+          : safeRatio === '1:1'
+            ? 'square 1:1'
+            : safeRatio === '4:5'
+              ? 'portrait 4:5'
+              : 'vertical 9:16';
 
       const isWebMode = Boolean(process.env.VERCEL) || String(clientMode) !== 'desktop';
-      const provider: LocalAiProvider = isWebMode
+      const desktopUserCloudCreds = !isWebMode
+        ? resolveRequestCloudAi(req, { allowDesktopVault: true, allowServerEnvFallback: false })
+        : null;
+      let provider: LocalAiProvider = isWebMode
         ? 'gemini'
         : (String(aiProvider || 'local_auto') as LocalAiProvider);
+
+      if (!isWebMode && provider === 'gemini' && !desktopUserCloudCreds) {
+        provider = 'local_auto';
+      }
 
       if (provider === 'local_builtin') {
         const result = generateBuiltinLocalScript({
@@ -1236,87 +1750,131 @@ export function createApiApp(): express.Express {
           language: langCode,
           visualTheme: safeTheme,
           videoType: String(videoType || 'general'),
+          aspectRatio: safeRatio,
         });
         res.json(result);
         return;
       }
 
-      if (provider === 'local_ollama') {
-        const result = await generateOllamaScript({
-          prompt: cleanPrompt,
-          targetScenes,
-          targetTotalSec,
-          safeMinutes,
-          language: langCode,
-          langLabel,
-          visualTheme: safeTheme,
-          videoType: String(videoType || 'general'),
-          endpoint: String(localEndpoint || '').trim() || undefined,
-          model: String(localModel || '').trim() || undefined,
-        });
-        res.json(result);
-        return;
-      }
+      if (provider === 'local_ollama' || provider === 'local_openai' || provider === 'local_auto') {
+        const policy = getDesktopResourcePolicy();
+        const activeCap = ramCapPct !== undefined ? normalizeRamCapPct(ramCapPct) : policy.ramCapPct;
+        const activeTier = (localTierId || policy.selectedTierId) as LocalAiTierId;
+        const hw = await scanDesktopHardware(true);
+        const budget = computeResourceBudget(hw, activeCap, activeTier, String(localModel || ''));
+        const resourceLimit = {
+          numCtx: budget.recommendedNumCtx,
+          numThread: budget.maxSafeThreads,
+          numGpu: budget.recommendedNumGpu,
+          maxTokens: budget.recommendedMaxOutputTokens,
+          keepAlive: budget.keepAlive,
+        };
 
-      if (provider === 'local_openai') {
-        const result = await generateOpenAiCompatScript({
-          prompt: cleanPrompt,
-          targetScenes,
-          targetTotalSec,
-          safeMinutes,
-          language: langCode,
-          langLabel,
-          visualTheme: safeTheme,
-          videoType: String(videoType || 'general'),
-          endpoint: String(localEndpoint || '').trim() || undefined,
-          model: String(localModel || '').trim() || undefined,
-        });
-        res.json(result);
-        return;
-      }
-
-      if (provider === 'local_auto') {
-        const status = await probeLocalAiEngines(String(localEndpoint || '').trim() || undefined);
-        if (status.ollama.available && status.ollama.models.length > 0) {
-          try {
-            const ollamaRes = await generateOllamaScript({
-              prompt: cleanPrompt,
-              targetScenes,
-              targetTotalSec,
-              safeMinutes,
-              language: langCode,
-              langLabel,
-              visualTheme: safeTheme,
-              videoType: String(videoType || 'general'),
-              endpoint: status.ollama.endpoint,
-              model: String(localModel || '').trim() || status.ollama.models[0],
+        if (provider === 'local_ollama') {
+          if (budget.preFlightBlocked) {
+            res.status(409).json({
+              error: budget.blockReason,
+              code: 'RAM_LIMIT_EXCEEDED',
+              resourceBudget: budget,
+              hardware: hw,
             });
-            res.json(ollamaRes);
             return;
-          } catch {
-            // Fall through to next local engine cleanly
+          }
+          const result = await generateOllamaScript({
+            prompt: cleanPrompt,
+            targetScenes,
+            targetTotalSec,
+            safeMinutes,
+            language: langCode,
+            langLabel,
+            visualTheme: safeTheme,
+            videoType: String(videoType || 'general'),
+            aspectRatio: safeRatio,
+            endpoint: String(localEndpoint || '').trim() || undefined,
+            model: String(localModel || '').trim() || undefined,
+            resourceLimit,
+          });
+          res.json({ ...result, resourceBudgetApplied: budget });
+          return;
+        }
+
+        if (provider === 'local_openai') {
+          if (budget.preFlightBlocked) {
+            res.status(409).json({
+              error: budget.blockReason,
+              code: 'RAM_LIMIT_EXCEEDED',
+              resourceBudget: budget,
+              hardware: hw,
+            });
+            return;
+          }
+          const result = await generateOpenAiCompatScript({
+            prompt: cleanPrompt,
+            targetScenes,
+            targetTotalSec,
+            safeMinutes,
+            language: langCode,
+            langLabel,
+            visualTheme: safeTheme,
+            videoType: String(videoType || 'general'),
+            aspectRatio: safeRatio,
+            endpoint: String(localEndpoint || '').trim() || undefined,
+            model: String(localModel || '').trim() || undefined,
+            resourceLimit,
+          });
+          res.json({ ...result, resourceBudgetApplied: budget });
+          return;
+        }
+
+        // local_auto with safety pre-flight RAM guard
+        if (!budget.preFlightBlocked) {
+          const status = await probeLocalAiEngines(String(localEndpoint || '').trim() || undefined);
+          if (status.ollama.available && status.ollama.models.length > 0) {
+            try {
+              const ollamaRes = await generateOllamaScript({
+                prompt: cleanPrompt,
+                targetScenes,
+                targetTotalSec,
+                safeMinutes,
+                language: langCode,
+                langLabel,
+                visualTheme: safeTheme,
+                videoType: String(videoType || 'general'),
+                aspectRatio: safeRatio,
+                endpoint: status.ollama.endpoint,
+                model: String(localModel || '').trim() || status.ollama.models[0],
+                resourceLimit,
+              });
+              res.json({ ...ollamaRes, resourceBudgetApplied: budget });
+              return;
+            } catch {
+              // Fall through to next local engine cleanly
+            }
+          }
+          if (status.openaiLocal.available) {
+            try {
+              const openAiRes = await generateOpenAiCompatScript({
+                prompt: cleanPrompt,
+                targetScenes,
+                targetTotalSec,
+                safeMinutes,
+                language: langCode,
+                langLabel,
+                visualTheme: safeTheme,
+                videoType: String(videoType || 'general'),
+                aspectRatio: safeRatio,
+                endpoint: status.openaiLocal.endpoint,
+                model: String(localModel || '').trim() || status.openaiLocal.models[0],
+                resourceLimit,
+              });
+              res.json({ ...openAiRes, resourceBudgetApplied: budget });
+              return;
+            } catch {
+              // Fall through to built-in offline engine cleanly
+            }
           }
         }
-        if (status.openaiLocal.available) {
-          try {
-            const openAiRes = await generateOpenAiCompatScript({
-              prompt: cleanPrompt,
-              targetScenes,
-              targetTotalSec,
-              safeMinutes,
-              language: langCode,
-              langLabel,
-              visualTheme: safeTheme,
-              videoType: String(videoType || 'general'),
-              endpoint: status.openaiLocal.endpoint,
-              model: String(localModel || '').trim() || status.openaiLocal.models[0],
-            });
-            res.json(openAiRes);
-            return;
-          } catch {
-            // Fall through to built-in offline engine cleanly
-          }
-        }
+
         const builtinRes = generateBuiltinLocalScript({
           prompt: cleanPrompt,
           targetScenes,
@@ -1324,62 +1882,105 @@ export function createApiApp(): express.Express {
           language: langCode,
           visualTheme: safeTheme,
           videoType: String(videoType || 'general'),
+          aspectRatio: safeRatio,
         });
-        res.json(builtinRes);
+        res.json({
+          ...builtinRes,
+          resourceBudgetApplied: budget,
+          ...(budget.preFlightBlocked ? { resourceNotice: budget.blockReason } : {}),
+        });
         return;
       }
 
-      const ai = getAiClient();
+      const cloudCreds = isWebMode
+        ? resolveRequestCloudAi(req, { allowDesktopVault: false, allowServerEnvFallback: true })
+        : desktopUserCloudCreds;
+      if (!cloudCreds) {
+        throw new Error(
+          'API Key AI belum diisi. Buka menu Kunci API AI untuk memasukkan API Key Anda (Google Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, atau Custom).'
+        );
+      }
 
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Create a vertical 9:16 long-form explainer/storytelling video script about: "${cleanPrompt}".
+      const scriptSystemInstruction =
+        'You are an experienced documentary and short/long-form video director and scriptwriter. Write substantive, concrete, natural spoken scenes that meet the exact target duration (minimum 5 minutes). Never use em dashes or empty AI clichés like "unlock", "seamless", "elevate", "testament", or "in today\'s fast-paced world". Output strictly valid JSON matching the requested schema.';
+      const scriptUserPrompt = `Create a ${framingLabel} long-form explainer/storytelling video script about: "${cleanPrompt}".
 Language for title, summary, visualTitle, and narration: ${langLabel}.
-Style/type: ${videoType}, visual mood: ${visualTheme}.
+Style/type: ${videoType}, visual mood: ${visualTheme}, aspect ratio: ${safeRatio}.
 Minimum total duration: ${safeMinutes} minutes (${targetTotalSec} seconds).
 Generate exactly ${targetScenes} sequential scenes structured clearly from Hook -> Context -> Deep Dive Sections -> Real Examples -> Conclusion & Call-to-Action.
-Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with rich, non-repetitive spoken narration (~30-46 words per scene), a concise visualTitle (3-6 words), and a detailed visual scene description in imagePrompt.`,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            systemInstruction:
-              'You are an experienced documentary and vertical-video director and scriptwriter. Write substantive, engaging, non-repetitive scenes that meet the exact target duration (minimum 5 minutes). Output strictly valid JSON matching the requested schema.',
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING, description: 'Catchy video title' },
-                summary: { type: Type.STRING, description: 'One-sentence video summary' },
-                scenes: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      visualTitle: { type: Type.STRING, description: 'Short 3-6 word headline shown on the scene' },
-                      narration: { type: Type.STRING, description: 'Spoken narration script (~30-46 words for ~14s)' },
-                      imagePrompt: { type: Type.STRING, description: 'Visual background description for 9:16 frame' },
-                      durationSec: { type: Type.NUMBER, description: 'Scene duration in seconds (12-22)' },
-                    },
-                    required: ['visualTitle', 'narration', 'imagePrompt', 'durationSec'],
-                  },
-                },
-              },
-              required: ['title', 'summary', 'scenes'],
-            },
-          },
-        })
-      );
+Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with rich, non-repetitive spoken narration (~30-46 words per scene), a concise visualTitle (3-6 words), and a detailed visual scene description in imagePrompt.
+Return valid JSON object with fields:
+{
+  "title": string,
+  "summary": string,
+  "scenes": [
+    { "visualTitle": string, "narration": string, "imagePrompt": string, "durationSec": number }
+  ]
+}`;
 
-      const cleanedRaw = (response.text ?? '{}')
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/```\s*$/i, '')
-        .trim();
-      const raw = JSON.parse(cleanedRaw) as {
+      let raw: {
         title?: string;
         summary?: string;
         scenes?: Array<{ visualTitle: string; narration: string; imagePrompt: string; durationSec: number }>;
-      };
+      } = {};
+      let engineUsedLabel = `${cloudCreds.provider}-cloud`;
+      let usageMetaForLedger: unknown = undefined;
+
+      if (cloudCreds.provider !== 'gemini') {
+        const extOut = await callExternalChatText({
+          creds: cloudCreds,
+          systemInstruction: scriptSystemInstruction,
+          userPrompt: scriptUserPrompt,
+          jsonMode: true,
+          maxTokens: 6000,
+          allowLocalDesktop: !isWebMode,
+        });
+        raw = extractJsonFromLlmText(extOut.rawText) as typeof raw;
+        engineUsedLabel = `${CLOUD_PROVIDER_DEFAULTS[cloudCreds.provider].label} (${extOut.model})`;
+        usageMetaForLedger = {
+          promptTokenCount: extOut.usage.promptTokens,
+          candidatesTokenCount: extOut.usage.outputTokens,
+          totalTokenCount: extOut.usage.totalTokens,
+        };
+      } else {
+        const ai = createGeminiClient(cloudCreds.apiKey, 'v1beta');
+        const geminiModel = cloudCreds.model || 'gemini-4-hydrogen';
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: geminiModel,
+            contents: scriptUserPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              systemInstruction: scriptSystemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING, description: 'Catchy video title' },
+                  summary: { type: Type.STRING, description: 'One-sentence video summary' },
+                  scenes: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        visualTitle: { type: Type.STRING, description: 'Short 3-6 word headline shown on the scene' },
+                        narration: { type: Type.STRING, description: 'Spoken narration script (~30-46 words for ~14s)' },
+                        imagePrompt: { type: Type.STRING, description: `Visual background description for ${safeRatio} frame` },
+                        durationSec: { type: Type.NUMBER, description: 'Scene duration in seconds (12-22)' },
+                      },
+                      required: ['visualTitle', 'narration', 'imagePrompt', 'durationSec'],
+                    },
+                  },
+                },
+                required: ['title', 'summary', 'scenes'],
+              },
+            },
+          })
+        );
+        raw = extractJsonFromLlmText(response.text ?? '{}') as typeof raw;
+        engineUsedLabel = `Gemini (${geminiModel})`;
+        usageMetaForLedger = (response as { usageMetadata?: unknown }).usageMetadata;
+      }
 
       const rawScenes = Array.isArray(raw.scenes) ? raw.scenes : [];
       if (!rawScenes.length) {
@@ -1410,16 +2011,207 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
         };
       });
 
+      const tokenUsage = recordCloudTokenUsage({
+        feature: 'script',
+        model: engineUsedLabel,
+        usageMetadata: usageMetaForLedger,
+      });
+
       res.json({
         title: raw.title || cleanPrompt,
         summary: raw.summary || '',
         totalDurationSec: cursor,
         scenes,
-        engineUsed: 'gemini-cloud',
+        engineUsed: engineUsedLabel,
+        ...(tokenUsage ? { tokenUsage } : {}),
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `Pembuatan naskah AI gagal: ${msg}` });
+    }
+  });
+
+  // Automated Scene Image Generation (Local SD/OpenAI Image Endpoint OR Free Gemini 4 Vector Art SVG)
+  app.post('/api/ai-video/scene-image', async (req, res) => {
+    try {
+      const {
+        visualTitle = '',
+        imagePrompt = '',
+        aspectRatio = '9:16',
+        width = 720,
+        height = 1280,
+        theme = 'cinematic',
+        engineMode = 'auto',
+        localImageEndpoint = '',
+        clientMode = 'web',
+      } = req.body ?? {};
+
+      const cleanPrompt = String(imagePrompt || visualTitle || '').trim();
+      if (!cleanPrompt) {
+        res.status(400).json({ error: 'Prompt gambar adegan kosong.' });
+        return;
+      }
+
+      const w = Math.max(360, Math.min(1280, Math.round(Number(width) || 720)));
+      const h = Math.max(360, Math.min(1280, Math.round(Number(height) || 1280)));
+      const isDesktop = !process.env.VERCEL && String(clientMode) === 'desktop';
+
+      // Path 1: Local Stable Diffusion / OpenAI-compatible Image Generation Endpoint (Desktop)
+      if (isDesktop && (engineMode === 'local_image' || (engineMode === 'auto' && localImageEndpoint))) {
+        const safeLocalBase = await assertSafeExternalBaseUrl(
+          String(localImageEndpoint || 'http://127.0.0.1:7860'),
+          true
+        );
+        try {
+          if (/\/v1(\/images\/generations)?$/i.test(safeLocalBase)) {
+            const targetUrl = /\/images\/generations$/i.test(safeLocalBase)
+              ? safeLocalBase
+              : `${safeLocalBase}/images/generations`;
+            const imgRes = await fetch(targetUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                prompt: `${cleanPrompt}, ${theme} visual style, rich atmosphere, no text`,
+                size: w > h ? '1024x768' : h > w ? '768x1024' : '1024x1024',
+                response_format: 'b64_json',
+              }),
+            });
+            if (imgRes.ok) {
+              const payload = (await imgRes.json()) as {
+                data?: Array<{ b64_json?: string; url?: string }>;
+              };
+              const b64 = payload.data?.[0]?.b64_json;
+              if (b64) {
+                res.json({
+                  imageDataUrl: `data:image/png;base64,${b64}`,
+                  source: 'local_image',
+                });
+                return;
+              }
+            }
+          } else {
+            const sdUrl = /\/sdapi\/v1\/txt2img$/i.test(safeLocalBase)
+              ? safeLocalBase
+              : `${safeLocalBase}/sdapi/v1/txt2img`;
+            const sdW = Math.min(768, Math.max(384, Math.round(w / 2 / 8) * 8));
+            const sdH = Math.min(768, Math.max(384, Math.round(h / 2 / 8) * 8));
+            const sdRes = await fetch(sdUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                prompt: `${cleanPrompt}, ${theme} mood, cinematic lighting, high detail, no watermark, no text`,
+                negative_prompt: 'text, watermark, blurry, lowres, deformed',
+                steps: 18,
+                width: sdW,
+                height: sdH,
+              }),
+            });
+            if (sdRes.ok) {
+              const payload = (await sdRes.json()) as { images?: string[] };
+              const b64 = payload.images?.[0];
+              if (b64) {
+                res.json({
+                  imageDataUrl: `data:image/png;base64,${b64}`,
+                  source: 'local_image',
+                });
+                return;
+              }
+            }
+          }
+        } catch {
+          if (engineMode === 'local_image') {
+            res.status(502).json({ error: 'Endpoint gambar lokal tidak merespons.' });
+            return;
+          }
+        }
+      }
+
+      // Path 2: User BYOK Cloud Provider (OpenAI/xAI raster images or Claude/OpenRouter/Groq/DeepSeek/Gemini SVG synthesis)
+      // On Desktop without a user key, skip server env fallback so local Studio Art / local SD stays primary.
+      const cloudCreds = resolveRequestCloudAi(req, {
+        allowDesktopVault: isDesktop,
+        allowServerEnvFallback: !isDesktop,
+      });
+      if ((engineMode === 'ai_vector' || engineMode === 'auto') && cloudCreds) {
+        if (cloudCreds.provider !== 'gemini') {
+          const generated = await generateExternalSceneVisual({
+            creds: cloudCreds,
+            visualTitle: String(visualTitle || ''),
+            imagePrompt: cleanPrompt,
+            width: w,
+            height: h,
+            aspectRatio: String(aspectRatio || '9:16'),
+            theme: String(theme || 'cinematic'),
+            preferRaster: engineMode === 'auto',
+            allowLocalDesktop: isDesktop,
+          });
+          recordCloudTokenUsage({
+            feature: 'script',
+            model: `${cloudCreds.provider}:${generated.model}`,
+            usageMetadata: { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 },
+          });
+          res.json({
+            imageDataUrl: generated.imageDataUrl,
+            source: generated.source,
+          });
+          return;
+        }
+
+        const ai = createGeminiClient(cloudCreds.apiKey, 'v1beta');
+        const svgPrompt = `Create a standalone rich layered vector illustration in pure SVG for a video scene.
+Aspect Ratio: ${aspectRatio}, exact viewBox="0 0 ${w} ${h}".
+Theme mood: ${theme} (dark moody cinema palette #070e20, #101d3d, #ff6b00 warm accent, #38bdf8 sky, #c7ff55 highlights).
+Scene Title: "${String(visualTitle).slice(0, 80)}"
+Visual Scene Prompt: "${cleanPrompt.slice(0, 320)}"
+
+Strict rules:
+- Return ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">...</svg> without markdown fences.
+- Use rich <defs> linearGradient/radialGradient backgrounds, silhouettes, geometric architecture/landscapes/objects matching the scene prompt, soft glow shapes, and layered foreground elements.
+- Do NOT include <script>, <foreignObject>, external image links, or large text labels inside the illustration.`;
+
+        const aiRes = await withRetry(() =>
+          ai.models.generateContent({
+            model: cloudCreds.model || 'gemini-4-hydrogen',
+            contents: svgPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          })
+        );
+
+        const rawText = (aiRes.text || '').trim();
+        const svgMatch = /<svg[\s\S]*<\/svg>/i.exec(rawText);
+        if (svgMatch?.[0]) {
+          const sanitizedSvg = svgMatch[0]
+            .replace(/<script[\s\S]*?<\/script>/gi, '')
+            .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+            .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+            .replace(/https?:\/\/[^\s"'<>]+/gi, '');
+
+          recordCloudTokenUsage({
+            feature: 'script',
+            model: cloudCreds.model || 'gemini-4-hydrogen',
+            usageMetadata: (aiRes as { usageMetadata?: unknown }).usageMetadata,
+          });
+
+          const b64Svg = Buffer.from(sanitizedSvg, 'utf8').toString('base64');
+          res.json({
+            imageDataUrl: `data:image/svg+xml;base64,${b64Svg}`,
+            source: 'ai_vector',
+          });
+          return;
+        }
+      }
+
+      res.status(422).json({
+        fallbackRecommended: true,
+        error: 'Gunakan generator Studio Art lokal untuk adegan ini.',
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        fallbackRecommended: true,
+        error: err instanceof Error ? err.message : 'Gagal membuat gambar adegan AI.',
+      });
     }
   });
 
@@ -1453,9 +2245,16 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
       const requestedStyle = String(style || 'Clear, engaging short-form video narrator').trim();
       const langCode = String(language || 'id').toLowerCase();
       const isWebMode = Boolean(process.env.VERCEL) || String(clientMode) !== 'desktop';
-      const vProvider: LocalVoiceProvider = isWebMode
+      const desktopUserCloudCreds = !isWebMode
+        ? resolveRequestCloudAi(req, { allowDesktopVault: true, allowServerEnvFallback: false })
+        : null;
+      let vProvider: LocalVoiceProvider = isWebMode
         ? 'gemini'
         : (String(voiceProvider || 'local_auto') as LocalVoiceProvider);
+
+      if (!isWebMode && vProvider === 'gemini' && !desktopUserCloudCreds) {
+        vProvider = 'local_auto';
+      }
 
       const cacheKey = `${vProvider}|${requestedVoice}|${requestedStyle}|${langCode}|${cleanText}`;
       const cached = ttsAudioCache.get(cacheKey);
@@ -1477,6 +2276,51 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
         return;
       }
 
+      const cloudCreds = isWebMode
+        ? resolveRequestCloudAi(req, { allowDesktopVault: false, allowServerEnvFallback: true })
+        : desktopUserCloudCreds;
+      if (!cloudCreds) {
+        throw new Error(
+          'API Key AI belum diisi. Masukkan API Key Google Gemini atau OpenAI pada menu Kunci API AI untuk membuat suara narasi.'
+        );
+      }
+
+      const providerCacheKey = `${cloudCreds.provider}|${cloudCreds.ttsModel || ''}|${cloudCreds.ttsVoice || ''}|${cacheKey}`;
+      const cloudCached = ttsAudioCache.get(providerCacheKey);
+      if (cloudCached) {
+        res.json(cloudCached);
+        return;
+      }
+
+      if (cloudCreds.provider !== 'gemini') {
+        if (cloudCreds.provider === 'openai' || cloudCreds.provider === 'custom') {
+          const speechRes = await generateExternalSpeech({
+            creds: cloudCreds,
+            text: cleanText,
+            voiceName: requestedVoice,
+            allowLocalDesktop: !isWebMode,
+          });
+          setCachedTts(providerCacheKey, speechRes);
+          res.json(speechRes);
+          return;
+        }
+        if (!isWebMode) {
+          const localRes = await synthesizeLocalSpeechWav({
+            text: cleanText,
+            voiceName: requestedVoice,
+            style: requestedStyle,
+            language: langCode,
+            provider: 'local_auto',
+          });
+          setCachedTts(providerCacheKey, localRes);
+          res.json(localRes);
+          return;
+        }
+        throw new Error(
+          `Provider ${CLOUD_PROVIDER_DEFAULTS[cloudCreds.provider].label} tidak memiliki API TTS audio bawaan. Pilih Google Gemini atau OpenAI di kotak API AI, atau rekam suara lewat mikrofon.`
+        );
+      }
+
       const customProfile = resolveVoiceStudioAsset(requestedVoice);
       const allowedStandardVoices = new Set([
         'Puck',
@@ -1487,6 +2331,28 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
         'Aoede',
         'Orus',
         'Leda',
+        'Enceladus',
+        'Umbriel',
+        'Achird',
+        'Vindemiatrix',
+        'Sulafat',
+        'Autonoe',
+        'Callirrhoe',
+        'Iapetus',
+        'Algieba',
+        'Despina',
+        'Erinome',
+        'Algenib',
+        'Rasalgethi',
+        'Laomedeia',
+        'Achernar',
+        'Alnilam',
+        'Schedar',
+        'Gacrux',
+        'Pulcherrima',
+        'Zubenelgenubi',
+        'Sadachbia',
+        'Sadaltager',
       ]);
       const baseVoice = customProfile
         ? customProfile.baseVoice
@@ -1499,7 +2365,7 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
         ? `${customProfile.personaStyle}. Spoken language: ${langLabel}. Delivery direction: ${requestedStyle}`
         : `Spoken language: ${langLabel}. Delivery direction: ${requestedStyle}`;
 
-      const ai = getAiClient('v1beta');
+      const ai = createGeminiClient(cloudCreds.apiKey, 'v1beta');
 
       const tryGenerateTts = async (opts: {
         model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
@@ -1614,9 +2480,16 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
         base64Audio,
         inlinePart?.mimeType || 'audio/wav'
       );
+      const tokenUsage = recordCloudTokenUsage({
+        feature: 'voice',
+        model: modelUsed,
+        usageMetadata: (response as { usageMetadata?: unknown }).usageMetadata,
+      });
+
       const result = {
         audioDataUrl,
         engineUsed: customProfile ? `voice-studio:${modelUsed}` : modelUsed,
+        ...(tokenUsage ? { tokenUsage } : {}),
       };
       setCachedTts(cacheKey, result);
       res.json(result);
@@ -1626,15 +2499,53 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
     }
   });
 
-  // AI Highlight & Viral Hook Detector (adapted from autoclip highlight_v1 rubric)
+  // AI Highlight & Viral Hook Detector (supports Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, Custom)
   app.post('/api/clips/highlights', async (req, res) => {
     try {
-      const { cues, minDur = 30, maxDur = 90, limit = 8, uiLocale } = req.body ?? {};
+      const {
+        cues,
+        minDur = 30,
+        maxDur = 90,
+        limit = 8,
+        uiLocale,
+        outputLanguage: rawOutputLanguage,
+        clientMode,
+        focusPrompt: rawFocusPrompt,
+        compilationMode: rawCompilationMode,
+        heatmap: rawHeatmap,
+        audioSignals: rawAudioSignals,
+      } = req.body ?? {};
       if (!Array.isArray(cues) || cues.length < 3) {
         res.status(400).json({ error: 'Minimal diperlukan 3 baris subtitle untuk deteksi momen viral AI.' });
         return;
       }
 
+      const focusPrompt = String(rawFocusPrompt || '').trim().slice(0, 240);
+      const outputLanguage = String(rawOutputLanguage || 'auto').trim().slice(0, 48);
+      const compilationMode = Boolean(rawCompilationMode);
+      const heatmap = Array.isArray(rawHeatmap)
+        ? rawHeatmap
+            .slice(0, 600)
+            .map((h: { s?: unknown; e?: unknown; v?: unknown; start?: unknown; end?: unknown; value?: unknown }) => ({
+              s: Math.max(0, Number(h?.s ?? h?.start) || 0),
+              e: Math.max(0, Number(h?.e ?? h?.end) || 0),
+              v: Math.max(0, Math.min(1, Number(h?.v ?? h?.value) || 0)),
+            }))
+            .filter((h) => h.e > h.s)
+        : undefined;
+      const audioSignals = Array.isArray(rawAudioSignals)
+        ? rawAudioSignals
+            .slice(0, 160)
+            .map((sig: { s?: unknown; e?: unknown; peakRatio?: unknown; isSilenceExplosion?: unknown }) => ({
+              s: Math.max(0, Number(sig?.s) || 0),
+              e: Math.max(0, Number(sig?.e) || 0),
+              peakRatio: Math.max(0, Math.min(5, Number(sig?.peakRatio) || 1)),
+              isSilenceExplosion: Boolean(sig?.isSilenceExplosion),
+            }))
+            .filter((sig) => sig.e > sig.s)
+        : undefined;
+
+      const isWebMode = Boolean(process.env.VERCEL) || String(clientMode || 'web') !== 'desktop';
       const safeCues = cues
         .slice(0, 450)
         .map((c: { start?: unknown; end?: unknown; text?: unknown }, idx: number) => ({
@@ -1645,85 +2556,667 @@ Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with r
         }))
         .filter((c) => c.text && c.end > c.start);
 
+      // Exact clock range steering bypasses minDur/maxDur limits cleanly
+      const exactClockRange = !compilationMode ? parseClockRangeFromPrompt(focusPrompt) : null;
+      if (exactClockRange) {
+        const exact = buildExactClockRangeCandidate(
+          safeCues,
+          exactClockRange,
+          focusPrompt,
+          heatmap,
+          audioSignals
+        );
+        if (exact) {
+          res.json({ clips: [exact], engineUsed: 'exact-clock-range' });
+          return;
+        }
+      }
+
+      const preferredLang =
+        outputLanguage && outputLanguage !== 'auto'
+          ? outputLanguage
+          : LANGUAGE_NAME_MAP[String(uiLocale || '').toLowerCase()] || 'English or Indonesian';
+      const cloudCreds = resolveRequestCloudAi(req, {
+        allowDesktopVault: !isWebMode,
+        allowServerEnvFallback: isWebMode,
+      });
+      if (!cloudCreds) {
+        if (!isWebMode) {
+          const localHighlights = await findLocalAiHighlights({
+            cues: safeCues,
+            minDur: Number(minDur) || 30,
+            maxDur: Number(maxDur) || 90,
+            limit: Number(limit) || 8,
+            preferredLang,
+            outputLanguage,
+            focusPrompt: focusPrompt || undefined,
+            compilationMode,
+            heatmap,
+            audioSignals,
+          });
+          res.json({ clips: localHighlights.clips, engineUsed: localHighlights.engineUsed });
+          return;
+        }
+        res.status(400).json({
+          error: 'API Key AI belum diisi. Buka Pengaturan API AI untuk memasukkan API Key Anda.',
+        });
+        return;
+      }
+
+      const maxHeatRange = (s: number, e: number) => {
+        if (!heatmap || !heatmap.length) return 0;
+        let best = 0;
+        for (const h of heatmap) {
+          if (h.e > s && h.s < e && h.v > best) best = h.v;
+        }
+        return best;
+      };
+      const maxAudioRange = (s: number, e: number) => {
+        if (!audioSignals || !audioSignals.length) return { peakRatio: 0, isSilenceExplosion: false };
+        let peakRatio = 0;
+        let isSilenceExplosion = false;
+        for (const sig of audioSignals) {
+          if (sig.e > s && sig.s < e) {
+            if (sig.peakRatio > peakRatio) peakRatio = sig.peakRatio;
+            if (sig.isSilenceExplosion) isSilenceExplosion = true;
+          }
+        }
+        return { peakRatio, isSilenceExplosion };
+      };
+      const peakHeatRange = (s: number, e: number): number | undefined => {
+        if (!heatmap || !heatmap.length) return undefined;
+        let bestPt: { s: number; e: number; v: number } | null = null;
+        for (const h of heatmap) {
+          if (h.e > s && h.s < e && (!bestPt || h.v > bestPt.v)) bestPt = h;
+        }
+        if (!bestPt || bestPt.v < 0.5) return undefined;
+        return Math.round(Math.max(s, Math.min(Math.max(s, e - 5), bestPt.s)) * 100) / 100;
+      };
+
       const indexedTranscript = safeCues
-        .map((c) => `[${c.idx} | ${formatClock(c.start)}-${formatClock(c.end)}] ${c.text}`)
+        .map((c) => {
+          const hv = maxHeatRange(c.start, c.end);
+          const ab = maxAudioRange(c.start, c.end);
+          const tag = hv >= 0.65 ? ` [MOST REPLAYED ${Math.round(hv * 100)}%]` : '';
+          const burstTag = ab.isSilenceExplosion
+            ? ' [SILENCE->EXPLOSION]'
+            : ab.peakRatio >= 1.8
+              ? ` [AUDIO BURST ${Math.round(ab.peakRatio * 100)}%]`
+              : '';
+          return `[${c.idx} | ${formatClock(c.start)}-${formatClock(c.end)}]${tag}${burstTag} ${c.text}`;
+        })
         .join('\n');
 
-      const preferredLang = LANGUAGE_NAME_MAP[String(uiLocale || '').toLowerCase()] || 'English or Indonesian';
-      const ai = getAiClient();
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `You are a short-form video editor finding standalone viral moments for TikTok, Instagram Reels, and YouTube Shorts.
-Judge every candidate on:
-1. Hook strength (first 3 seconds must spark curiosity, contrast, question, or tension — never start with filler words like "so", "um", "nah jadi").
-2. Self-containment (fully understandable without prior video context).
-3. Payoff (lands on a real insight, reversal, story climax, or actionable takeaway).
-4. Quotability.
+      const effMin = compilationMode ? 5 : Number(minDur) || 30;
+      const effMax = compilationMode ? 22 : Number(maxDur) || 90;
+      const effLimit = compilationMode ? Math.min(12, Math.max(4, Number(limit) || 8)) : Math.min(15, Number(limit) || 8);
 
-Target duration per clip: between ${Number(minDur)} and ${Number(maxDur)} seconds. Return up to ${Math.min(15, Number(limit) || 8)} highest-scoring non-overlapping clips (score 0-100, skip anything below 55).
-Write "title" and "reason" in the same language as the transcript (or ${preferredLang} if mixed). "hook" must quote the verbatim opening words from startCueIndex.
+      const focusInstruction = focusPrompt
+        ? `\nUSER MOMENT FOCUS (HIGH PRIORITY): "${focusPrompt}". Prioritize and select moments directly matching this focus request.`
+        : '';
+      const compileInstruction = compilationMode
+        ? `\nCOMPILATION MODE: Return short punchy segments (5-22s each) that work together into one high-energy highlight compilation video.`
+        : '';
+
+      const highlightPrompt = `You are a short-form video editor finding standalone viral moments for TikTok, Instagram Reels, and YouTube Shorts.
+Judge every candidate on three explicit 0-100 sub-scores:
+1. hookScore (0-100): First 3 seconds spark curiosity, contrast, question, or tension (avoid filler openings like "um", "nah jadi").
+2. flowScore (0-100): Clean narrative self-containment and natural start/end phrasing.
+3. valueScore (0-100): Delivers a real insight, climax, reversal, emotional punch, [SILENCE->EXPLOSION] reaction, [AUDIO BURST] spike, or quotable takeaway.
+Also identify "peakCueIndex" (integer index inside startCueIndex..endCueIndex where the sharpest climax/payoff begins, used for a 5-second Hook Teaser at the start).${focusInstruction}${compileInstruction}
+
+Target duration per segment: between ${effMin} and ${effMax} seconds. Return up to ${effLimit} highest-scoring non-overlapping clips (overall score 0-100, skip anything below 55).
+Write "title" and "reason" in ${preferredLang} without using em dashes. "hook" must quote the verbatim opening words from startCueIndex.
+Return valid JSON: { "clips": [{ "startCueIndex": number, "endCueIndex": number, "peakCueIndex": number, "title": string, "hook": string, "hookScore": number, "flowScore": number, "valueScore": number, "score": number, "reason": string }] }.
 
 Indexed Transcript:
-${indexedTranscript}`,
+${indexedTranscript}`;
+
+      let parsed: {
+        clips?: Array<{
+          startCueIndex: number;
+          endCueIndex: number;
+          peakCueIndex?: number;
+          title: string;
+          hook: string;
+          hookScore?: number;
+          flowScore?: number;
+          valueScore?: number;
+          score: number;
+          reason: string;
+        }>;
+      } = {};
+      let modelUsedLabel = 'gemini-4-hydrogen';
+      let usageMeta: unknown = undefined;
+
+      if (cloudCreds.provider !== 'gemini') {
+        const extRes = await callExternalChatText({
+          creds: cloudCreds,
+          systemInstruction: 'You are a viral short-form video editor. Respond strictly in JSON.',
+          userPrompt: highlightPrompt,
+          jsonMode: true,
+          maxTokens: 2500,
+          allowLocalDesktop: !isWebMode,
+        });
+        parsed = extractJsonFromLlmText(extRes.rawText) as typeof parsed;
+        modelUsedLabel = `${cloudCreds.provider}:${extRes.model}`;
+        usageMeta = {
+          promptTokenCount: extRes.usage.promptTokens,
+          candidatesTokenCount: extRes.usage.outputTokens,
+          totalTokenCount: extRes.usage.totalTokens,
+        };
+      } else {
+        const ai = createGeminiClient(cloudCreds.apiKey);
+        modelUsedLabel = cloudCreds.model || 'gemini-4-hydrogen';
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: modelUsedLabel,
+            contents: highlightPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  clips: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        startCueIndex: { type: Type.INTEGER },
+                        endCueIndex: { type: Type.INTEGER },
+                        peakCueIndex: { type: Type.INTEGER },
+                        title: { type: Type.STRING },
+                        hook: { type: Type.STRING },
+                        hookScore: { type: Type.NUMBER },
+                        flowScore: { type: Type.NUMBER },
+                        valueScore: { type: Type.NUMBER },
+                        score: { type: Type.NUMBER },
+                        reason: { type: Type.STRING },
+                      },
+                      required: ['startCueIndex', 'endCueIndex', 'title', 'hook', 'score', 'reason'],
+                    },
+                  },
+                },
+                required: ['clips'],
+              },
+            },
+          })
+        );
+        parsed = extractJsonFromLlmText(response.text ?? '{}') as typeof parsed;
+        usageMeta = (response as { usageMetadata?: unknown }).usageMetadata;
+      }
+
+      const rawValid = (Array.isArray(parsed.clips) ? parsed.clips : [])
+        .map((c) => {
+          const startCueIndex = Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.startCueIndex) || 0)));
+          const endCueIndex = Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.endCueIndex) || 0)));
+          const sCue = safeCues[startCueIndex];
+          const eCue = safeCues[endCueIndex];
+          const baseScore = Math.max(45, Math.min(100, Math.round(Number(c.score) || 72)));
+          const hookScore = Math.max(40, Math.min(100, Math.round(Number(c.hookScore) || baseScore)));
+          const flowScore = Math.max(40, Math.min(100, Math.round(Number(c.flowScore) || Math.round(baseScore * 0.96))));
+          const valueScore = Math.max(40, Math.min(100, Math.round(Number(c.valueScore) || baseScore)));
+          const weighted = hookScore * 0.4 + flowScore * 0.3 + valueScore * 0.3;
+          const heat = sCue && eCue ? maxHeatRange(sCue.start, eCue.end) : 0;
+          const blended = heat >= 0.6 ? Math.min(100, Math.round(weighted * 0.8 + heat * 100 * 0.2)) : Math.round(weighted);
+
+          let peakSec = sCue && eCue ? peakHeatRange(sCue.start, eCue.end) : undefined;
+          const pkIdx = Number(c.peakCueIndex);
+          if (peakSec === undefined && Number.isFinite(pkIdx) && pkIdx >= startCueIndex && pkIdx <= endCueIndex && safeCues[pkIdx] && sCue && eCue) {
+            peakSec = Math.round(Math.max(sCue.start, Math.min(Math.max(sCue.start, eCue.end - 5), safeCues[pkIdx].start)) * 100) / 100;
+          }
+          if (peakSec === undefined && sCue && eCue) {
+            peakSec = Math.round(Math.max(sCue.start, Math.min(Math.max(sCue.start, eCue.end - 5), sCue.start + (eCue.end - sCue.start) * 0.62)) * 100) / 100;
+          }
+
+          return {
+            startCueIndex,
+            endCueIndex,
+            title: String(c.title || '').trim().slice(0, 80),
+            hook: String(c.hook || '').trim().slice(0, 140),
+            score: blended,
+            hookScore,
+            flowScore,
+            valueScore,
+            heatScore: Math.round(heat * 100),
+            peakSec,
+            reason: String(c.reason || '').trim().slice(0, 240),
+          };
+        })
+        .filter((c) => c.endCueIndex >= c.startCueIndex && c.title);
+
+      let validClips: Array<{
+        startCueIndex: number;
+        endCueIndex: number;
+        title: string;
+        hook: string;
+        score: number;
+        hookScore: number;
+        flowScore: number;
+        valueScore: number;
+        heatScore: number;
+        peakSec?: number;
+        isCompilation?: boolean;
+        segments?: Array<{ s: number; e: number; note?: string }>;
+        reason: string;
+      }> = rawValid;
+
+      if (compilationMode && rawValid.length > 0) {
+        const targetDur = Math.round(((Number(minDur) || 30) + (Number(maxDur) || 90)) / 2);
+        const sorted = [...rawValid].sort((a, b) => b.score - a.score);
+        const picked: Array<{
+          s: number;
+          e: number;
+          startCueIndex: number;
+          endCueIndex: number;
+          score: number;
+          heatScore: number;
+          note: string;
+          peakSec?: number;
+        }> = [];
+        let accDur = 0;
+        for (const item of sorted) {
+          const sc = safeCues[item.startCueIndex];
+          const ec = safeCues[item.endCueIndex];
+          if (!sc || !ec) continue;
+          const s = Math.max(0, Math.round((sc.start - 0.15) * 100) / 100);
+          const e = Math.max(s + 1.5, Math.round((ec.end + 0.25) * 100) / 100);
+          if (picked.some((p) => !(e <= p.s || s >= p.e))) continue;
+          const d = e - s;
+          if (picked.length > 0 && accDur >= targetDur && accDur + d > targetDur * 1.18) continue;
+          picked.push({
+            s,
+            e,
+            startCueIndex: item.startCueIndex,
+            endCueIndex: item.endCueIndex,
+            score: item.score,
+            heatScore: item.heatScore,
+            note: item.title.slice(0, 64),
+            peakSec: item.peakSec,
+          });
+          accDur += d;
+          if (picked.length >= 10 || accDur >= targetDur) break;
+        }
+        if (picked.length > 0) {
+          picked.sort((a, b) => a.s - b.s);
+          const best = picked.reduce((a, b) => (b.score > a.score ? b : a), picked[0]);
+          const avg = Math.round(picked.reduce((acc, p) => acc + p.score, 0) / picked.length);
+          const maxH = Math.max(...picked.map((p) => p.heatScore));
+          const sumSec = Math.round(picked.reduce((acc, p) => acc + (p.e - p.s), 0));
+          validClips = [
+            {
+              startCueIndex: picked[0].startCueIndex,
+              endCueIndex: picked[picked.length - 1].endCueIndex,
+              title: focusPrompt ? `Kompilasi: ${focusPrompt.slice(0, 52)}` : `Kompilasi ${picked.length} Momen Terbaik`,
+              hook: safeCues[picked[0].startCueIndex]?.text.slice(0, 140) || picked[0].note,
+              score: avg,
+              hookScore: avg,
+              flowScore: avg,
+              valueScore: avg,
+              heatScore: maxH,
+              peakSec: best.peakSec ?? best.s,
+              isCompilation: true,
+              segments: picked.map((p) => ({ s: p.s, e: p.e, note: p.note })),
+              reason: `Kompilasi ${picked.length} potongan terpilih (~${sumSec} dtk)${focusPrompt ? ` · Fokus: ${focusPrompt}` : ''}.`,
+            },
+          ];
+        }
+      }
+
+      const tokenUsage = recordCloudTokenUsage({
+        feature: 'highlights',
+        model: modelUsedLabel,
+        usageMetadata: usageMeta,
+      });
+
+      res.json({ clips: validClips, ...(tokenUsage ? { tokenUsage } : {}) });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Deteksi momen viral AI gagal: ${msg}` });
+    }
+  });
+
+  app.post('/api/clips/rewrite-hook', async (req, res) => {
+    try {
+      const {
+        transcriptText = '',
+        currentTitle = '',
+        focusPrompt = '',
+        uiLocale,
+        clientMode,
+        variationIndex = 0,
+      } = req.body ?? {};
+      const snippet = String(transcriptText || currentTitle || '').trim().slice(0, 1500);
+      if (!snippet) {
+        res.status(400).json({ error: 'Diperlukan teks transkrip atau judul klip untuk membuat hook AI.' });
+        return;
+      }
+
+      const isWebMode = Boolean(process.env.VERCEL) || String(clientMode || 'web') !== 'desktop';
+      const preferredLang = LANGUAGE_NAME_MAP[String(uiLocale || '').toLowerCase()] || 'Indonesian';
+      const cloudCreds = resolveRequestCloudAi(req, {
+        allowDesktopVault: !isWebMode,
+        allowServerEnvFallback: isWebMode,
+      });
+
+      if (!cloudCreds) {
+        if (!isWebMode) {
+          const localRes = await rewriteLocalClipHook({
+            transcriptText: snippet,
+            currentTitle: String(currentTitle || ''),
+            focusPrompt: String(focusPrompt || ''),
+            preferredLang,
+            variationIndex: Number(variationIndex) || 0,
+          });
+          res.json(localRes);
+          return;
+        }
+        res.status(400).json({
+          error: 'API Key AI belum diisi. Buka Pengaturan API AI untuk memasukkan API Key Anda.',
+        });
+        return;
+      }
+
+      const angle = [
+        'Pertanyaan pemicu rasa penasaran',
+        'Pernyataan kontras atau fakta mengejutkan',
+        'Janji manfaat atau solusi langsung',
+        'Peringatan agar penonton tidak melewatkan detail penting',
+      ][Math.abs(Number(variationIndex) || 0) % 4];
+
+      const prompt = `Kamu adalah editor video pendek (TikTok/Reels/Shorts).
+Buat 1 judul hook pembuka yang jauh lebih menarik dan berhenti-scroll dalam bahasa ${preferredLang}.
+Gaya sudut pandang: ${angle}
+Aturan ketat:
+- DILARANG menggunakan tanda em dash (—).
+- Kembalikan JSON valid persis format: {"title": "maks 58 karakter padat", "hook": "kalimat teaser maks 115 karakter"}
+${focusPrompt ? `Fokus kreator: ${String(focusPrompt).slice(0, 160)}` : ''}
+Judul lama: ${String(currentTitle || '').slice(0, 120)}
+Kutipan segmen: ${snippet}`;
+
+      let rawText = '';
+      if (cloudCreds.provider === 'gemini') {
+        const ai = new GoogleGenAI({ apiKey: cloudCreds.apiKey });
+        const model = cloudCreds.model || 'gemini-2.5-flash';
+        const resp = await ai.models.generateContent({
+          model,
+          contents: prompt,
           config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                clips: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      startCueIndex: { type: Type.INTEGER },
-                      endCueIndex: { type: Type.INTEGER },
-                      title: { type: Type.STRING },
-                      hook: { type: Type.STRING },
-                      score: { type: Type.NUMBER },
-                      reason: { type: Type.STRING },
-                    },
-                    required: ['startCueIndex', 'endCueIndex', 'title', 'hook', 'score', 'reason'],
-                  },
-                },
+                title: { type: Type.STRING },
+                hook: { type: Type.STRING },
               },
-              required: ['clips'],
+              required: ['title', 'hook'],
             },
           },
-        })
-      );
+        });
+        rawText = resp.text || '{}';
+      } else {
+        const ext = await callExternalChatText({
+          creds: cloudCreds,
+          systemInstruction: 'Respond with valid JSON object {"title":"...","hook":"..."} only.',
+          userPrompt: prompt,
+          jsonMode: true,
+          maxTokens: 400,
+          allowLocalDesktop: !isWebMode,
+        });
+        rawText = ext.rawText;
+      }
 
-      const rawText = (response.text ?? '{}').trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/```\s*$/i, '')
-        .trim();
-      const parsed = JSON.parse(rawText) as {
-        clips?: Array<{
-          startCueIndex: number;
-          endCueIndex: number;
-          title: string;
-          hook: string;
-          score: number;
-          reason: string;
-        }>;
-      };
+      const parsed = extractJsonFromLlmText(rawText) as { title?: string; hook?: string };
+      const nextTitle = String(parsed.title || currentTitle || snippet)
+        .replace(/—/g, '-')
+        .trim()
+        .slice(0, 68);
+      const nextHook = String(parsed.hook || nextTitle)
+        .replace(/—/g, '-')
+        .trim()
+        .slice(0, 130);
 
-      const validClips = (Array.isArray(parsed.clips) ? parsed.clips : [])
-        .map((c) => ({
-          startCueIndex: Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.startCueIndex) || 0))),
-          endCueIndex: Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.endCueIndex) || 0))),
-          title: String(c.title || '').trim().slice(0, 80),
-          hook: String(c.hook || '').trim().slice(0, 140),
-          score: Math.max(0, Math.min(100, Math.round(Number(c.score) || 70))),
-          reason: String(c.reason || '').trim().slice(0, 240),
-        }))
-        .filter((c) => c.endCueIndex >= c.startCueIndex && c.title);
-
-      res.json({ clips: validClips });
+      res.json({ title: nextTitle, hook: nextHook, engineUsed: cloudCreds.provider });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: `Deteksi momen viral AI gagal: ${msg}` });
+      res.status(500).json({ error: `Gagal menulis ulang judul hook AI: ${msg}` });
+    }
+  });
+
+  app.post('/api/clips/translate-subtitles', async (req, res) => {
+    try {
+      const {
+        cues: rawCues,
+        targetLanguage = 'Indonesian',
+        glossary: rawGlossary,
+        clientMode,
+      } = req.body ?? {};
+      if (!Array.isArray(rawCues) || rawCues.length === 0) {
+        res.status(400).json({ error: 'Tidak ada baris subtitle yang dapat diterjemahkan.' });
+        return;
+      }
+
+      const glossary = Array.isArray(rawGlossary)
+        ? rawGlossary.map((g) => String(g || '').trim()).filter(Boolean).slice(0, 40)
+        : String(rawGlossary || '')
+            .split(/[,;\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 40);
+
+      const safeCues = rawCues
+        .slice(0, 320)
+        .map((c: { start?: unknown; end?: unknown; text?: unknown }) => ({
+          start: Math.max(0, Number(c?.start) || 0),
+          end: Math.max(0.1, Number(c?.end) || 0),
+          text: String(c?.text || '').replace(/\s+/g, ' ').trim(),
+        }))
+        .filter((c) => c.text && c.end > c.start);
+
+      const targetLang = String(targetLanguage || 'Indonesian').trim().slice(0, 48);
+      const isWebMode = Boolean(process.env.VERCEL) || String(clientMode || 'web') !== 'desktop';
+      const cloudCreds = resolveRequestCloudAi(req, {
+        allowDesktopVault: !isWebMode,
+        allowServerEnvFallback: isWebMode,
+      });
+
+      if (!cloudCreds) {
+        if (!isWebMode) {
+          const localRes = await translateLocalSubtitles({
+            cues: safeCues,
+            targetLanguage: targetLang,
+            glossary,
+          });
+          res.json(localRes);
+          return;
+        }
+        res.status(400).json({
+          error: 'API Key AI belum diisi. Buka Pengaturan API AI untuk menerjemahkan subtitle.',
+        });
+        return;
+      }
+
+      const protectedCues = safeCues.map((c, idx) => {
+        const resMask = maskProtectedGlossaryTerms(c.text, glossary);
+        return { idx, start: c.start, end: c.end, ...resMask };
+      });
+
+      const batchSize = 75;
+      const translatedMap = new Map<number, string>();
+      for (let i = 0; i < protectedCues.length; i += batchSize) {
+        const slice = protectedCues.slice(i, i + batchSize);
+        const linesText = slice.map((s) => `[${s.idx}] ${s.maskedText}`).join('\n');
+        const prompt = `Translate every numbered subtitle line naturally into ${targetLang} for short-form social video captions.
+Rules:
+- Preserve any placeholder matching __GLOSSARY_N__ completely untouched.
+- Never use em dashes.
+- Return strictly valid JSON: { "translations": [{ "idx": number, "text": string }] }.
+
+Subtitles:
+${linesText}`;
+
+        let rawText = '{}';
+        if (cloudCreds.provider === 'gemini') {
+          const ai = createGeminiClient(cloudCreds.apiKey);
+          const model = cloudCreds.model || 'gemini-2.5-flash';
+          const resp = await withRetry(() =>
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    translations: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          idx: { type: Type.INTEGER },
+                          text: { type: Type.STRING },
+                        },
+                        required: ['idx', 'text'],
+                      },
+                    },
+                  },
+                  required: ['translations'],
+                },
+              },
+            })
+          );
+          rawText = resp.text || '{}';
+        } else {
+          const ext = await callExternalChatText({
+            creds: cloudCreds,
+            systemInstruction: 'Return strictly valid JSON matching { "translations": [{ "idx": number, "text": string }] }.',
+            userPrompt: prompt,
+            jsonMode: true,
+            maxTokens: 3200,
+            allowLocalDesktop: !isWebMode,
+          });
+          rawText = ext.rawText;
+        }
+
+        const parsed = extractJsonFromLlmText(rawText) as {
+          translations?: Array<{ idx: number; text: string }>;
+        };
+        for (const tr of Array.isArray(parsed.translations) ? parsed.translations : []) {
+          translatedMap.set(Number(tr.idx), String(tr.text || ''));
+        }
+      }
+
+      const finalCues = protectedCues.map((orig) => {
+        const tr = translatedMap.get(orig.idx) || orig.maskedText;
+        return {
+          start: orig.start,
+          end: orig.end,
+          text: restoreProtectedGlossaryTerms(tr, orig.tokens).trim() || orig.maskedText,
+        };
+      });
+
+      res.json({ cues: finalCues, engineUsed: cloudCreds.provider });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Penerjemahan subtitle gagal: ${msg}` });
+    }
+  });
+
+  app.post('/api/clips/ai-edit-command', async (req, res) => {
+    try {
+      const { commandText = '', activeClipTitle = '', clientMode } = req.body ?? {};
+      const cleanCmd = String(commandText || '').trim().slice(0, 240);
+      if (!cleanCmd) {
+        res.status(400).json({ error: 'Masukkan perintah edit terlebih dahulu.' });
+        return;
+      }
+
+      const isWebMode = Boolean(process.env.VERCEL) || String(clientMode || 'web') !== 'desktop';
+      const cloudCreds = resolveRequestCloudAi(req, {
+        allowDesktopVault: !isWebMode,
+        allowServerEnvFallback: isWebMode,
+      });
+
+      if (!cloudCreds) {
+        if (!isWebMode) {
+          const localCmd = await interpretLocalAiEditCommand({
+            commandText: cleanCmd,
+            activeClipTitle: String(activeClipTitle || ''),
+          });
+          if (localCmd) {
+            res.json(localCmd);
+            return;
+          }
+        }
+        res.status(400).json({
+          error: 'Perintah tidak dikenali secara instan dan API Key AI belum diisi. Gunakan format seperti "perpanjang 5 detik", "kecepatan 1.25x", atau "hapus hening".',
+        });
+        return;
+      }
+
+      const prompt = `Convert this short-form video editor instruction into ONE structured JSON action for the active clip.
+Allowed actions & params:
+- "nudge": {"edge":"start"|"end", "deltaSec": number}
+- "set_speed": {"playbackRate": number (0.75 to 1.5)}
+- "set_gain": {"audioGain": number (0.5 to 2.0)}
+- "toggle_fade": {"enabled": boolean}
+- "toggle_hook_teaser": {"enabled": boolean}
+- "remove_dead_air": {}
+- "mute_words": {"words": string[]}
+- "replace_word": {"from": string, "to": string}
+- "set_framing": {"framingMode": "fit"|"motion"|"manual"|"blur_bg"|"center_black"|"vertical_live"|"gaming_split"|"dual_speaker"}
+- "set_title": {"title": string}
+
+Active clip title: "${String(activeClipTitle || '').slice(0, 90)}"
+User instruction: "${cleanCmd}"
+Write "summary" in concise Indonesian without em dashes.
+Return valid JSON: {"action": string, "summary": string, "params": object}`;
+
+      let rawText = '{}';
+      if (cloudCreds.provider === 'gemini') {
+        const ai = createGeminiClient(cloudCreds.apiKey);
+        const model = cloudCreds.model || 'gemini-2.5-flash';
+        const resp = await withRetry(() =>
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+            },
+          })
+        );
+        rawText = resp.text || '{}';
+      } else {
+        const ext = await callExternalChatText({
+          creds: cloudCreds,
+          systemInstruction: 'Return strictly valid JSON {"action": string, "summary": string, "params": object}.',
+          userPrompt: prompt,
+          jsonMode: true,
+          maxTokens: 350,
+          allowLocalDesktop: !isWebMode,
+        });
+        rawText = ext.rawText;
+      }
+
+      const parsed = extractJsonFromLlmText(rawText) as {
+        action?: string;
+        summary?: string;
+        params?: Record<string, unknown>;
+      };
+      if (!parsed.action) {
+        res.status(422).json({ error: 'AI tidak dapat menerjemahkan instruksi menjadi aksi editor.' });
+        return;
+      }
+      res.json({
+        action: parsed.action,
+        summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
+        params: parsed.params || {},
+        engineUsed: cloudCreds.provider,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Gagal memproses perintah edit AI: ${msg}` });
     }
   });
 

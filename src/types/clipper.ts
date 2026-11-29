@@ -6,6 +6,48 @@ export interface SubtitleCue {
   _chunksFor?: string;
 }
 
+export interface HeatmapPoint {
+  s: number;
+  e: number;
+  v: number;
+}
+
+export interface ClipSegment {
+  s: number;
+  e: number;
+  note?: string;
+}
+
+export interface NormalizedCropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface GamingSplitConfig {
+  splitRatio: number;
+  facecam: NormalizedCropRect;
+  gameplay: NormalizedCropRect;
+}
+
+export interface HookOverlaySettings {
+  enabled: boolean;
+  durationSec: number;
+  style: 'banner' | 'bold_card';
+}
+
+export type WatermarkPosition = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+
+export interface WatermarkSettings {
+  enabled: boolean;
+  mode: 'text' | 'image';
+  text: string;
+  imageDataUrl?: string;
+  position: WatermarkPosition;
+  opacity: number;
+}
+
 export interface ClipCandidate {
   id: string;
   start: number;
@@ -16,6 +58,19 @@ export interface ClipCandidate {
   hook?: string;
   aiScored?: boolean;
   score: number;
+  hookScore?: number;
+  flowScore?: number;
+  valueScore?: number;
+  heatScore?: number;
+  peakSec?: number;
+  hookTeaserEnabled?: boolean;
+  isCompilation?: boolean;
+  segments?: ClipSegment[];
+  gamingCrop?: GamingSplitConfig;
+  playbackRate?: number;
+  audioGain?: number;
+  audioFade?: boolean;
+  mutedWords?: string[];
   selected: boolean;
 }
 
@@ -45,9 +100,26 @@ export type SubtitleStyleId =
 
 export type SubtitlePosition = 'bottom' | 'lower' | 'center' | 'top';
 
-export type FramingMode = 'fit' | 'motion' | 'manual';
+export type FramingMode =
+  | 'fit'
+  | 'motion'
+  | 'manual'
+  | 'blur_bg'
+  | 'center_black'
+  | 'vertical_live'
+  | 'gaming_split'
+  | 'dual_speaker';
 
 export type ExportFormat = 'webm' | 'mp4';
+
+export type ExportResolution = '720p' | '1080p' | '2k' | '4k';
+
+export interface CustomCaptionPreset {
+  id: string;
+  name: string;
+  settings: CaptionSettings;
+  createdAt: number;
+}
 
 export interface CaptionSettings {
   showCaptions: boolean;
@@ -56,6 +128,8 @@ export interface CaptionSettings {
   fontSize: number;
   position: SubtitlePosition;
   highlightColor: string;
+  dualSpeakerColors?: boolean;
+  speaker2HighlightColor?: string;
   caps: boolean;
   italic?: boolean;
   fontWeight?: '700' | '800' | '900';
@@ -67,6 +141,19 @@ export interface AudioEnvelopeData {
   n: number;
   thr: number;
   peaks: number[];
+}
+
+export interface AudioBurstSignal {
+  s: number;
+  e: number;
+  peakRatio: number;
+  isSilenceExplosion: boolean;
+}
+
+export interface YoutubeCookiesStatus {
+  configured: boolean;
+  lineCount: number;
+  updatedAt?: number;
 }
 
 export interface MotionState {
@@ -94,6 +181,8 @@ export interface ExportedClipRecord {
   sourceLabel: string;
   hook?: string;
   captionText?: string;
+  aspectRatio?: AiAspectRatio;
+  renderSpeedFactor?: number;
   createdAt: number;
 }
 
@@ -111,19 +200,40 @@ export interface BatchQueueItem {
   exportedCount: number;
 }
 
+import type { VideoLinkPlatformId } from '../utils/videoLinks';
+
 export interface YoutubePreviewInfo {
   id: string;
   url: string;
+  canonicalUrl?: string;
+  platform?: VideoLinkPlatformId;
+  platformLabel?: string;
   title: string;
   channel: string;
   thumbnail: string;
   duration: number;
+  width?: number;
+  height?: number;
+  aspectRatioHint?: AiAspectRatio;
+  subtitlesAvailable?: boolean;
+  directMedia?: boolean;
+  ytDlpReady?: boolean;
   canDownloadDirect: boolean;
+  heatmap?: HeatmapPoint[];
   state: 'idle' | 'loading' | 'ready' | 'error';
   error?: string;
 }
 
-export type AppView = 'home' | 'aivideo' | 'studio' | 'exports' | 'download' | 'updates';
+export interface LinkImportProgressState {
+  active: boolean;
+  pct: number;
+  stage: string;
+  speedText?: string;
+  etaText?: string;
+  jobId?: string;
+}
+
+export type AppView = 'home' | 'aivideo' | 'studio' | 'exports' | 'apikeys' | 'download' | 'updates';
 export type StudioTab = 'clips' | 'style' | 'export';
 
 export interface PaijoUpdateDownloadProgress {
@@ -158,6 +268,36 @@ declare global {
   }
 }
 
+export type AiSceneImageSource =
+  | 'studio_art'
+  | 'ai_vector'
+  | 'ai_raster'
+  | 'local_image'
+  | 'manual_upload';
+export type AiSceneImageStatus = 'idle' | 'generating' | 'ready' | 'error';
+export type AiImageEngineMode = 'auto' | 'studio_art' | 'ai_vector' | 'local_image';
+export type AiRenderEngineMode = 'auto' | 'desktop_ffmpeg' | 'webcodecs_turbo' | 'realtime_recorder';
+
+export type CloudAiProviderId =
+  | 'server_default'
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'openrouter'
+  | 'groq'
+  | 'deepseek'
+  | 'xai'
+  | 'custom';
+
+export interface ByokAiPrefs {
+  provider: CloudAiProviderId;
+  model: string;
+  imageModel: string;
+  ttsModel: string;
+  ttsVoice: string;
+  baseUrl: string;
+}
+
 export interface AiScene {
   index: number;
   visualTitle: string;
@@ -167,6 +307,9 @@ export interface AiScene {
   durationSec: number;
   timestampLabel: string;
   customImageUrl?: string;
+  imageSource?: AiSceneImageSource;
+  imageStatus?: AiSceneImageStatus;
+  imageError?: string;
 }
 
 export interface AiVoiceTrack {
@@ -194,3 +337,4 @@ export type AiTransitionStyle =
   | 'iris_circle'
   | 'none';
 export type AiTheme = 'cinematic' | 'editorial' | 'tech' | 'minimal';
+export type AiAspectRatio = '9:16' | '16:9' | '1:1' | '4:5';

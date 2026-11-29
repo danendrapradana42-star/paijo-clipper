@@ -1,4 +1,6 @@
 import type {
+  AiAspectRatio,
+  AiRenderEngineMode,
   AiScene,
   AiTheme,
   AiTransitionStyle,
@@ -6,9 +8,141 @@ import type {
   AiVoiceTrack,
   CaptionSettings,
   ExportFormat,
+  ExportResolution,
 } from '../types/clipper';
 import { drawCaption } from './canvasRenderer';
 import { supportedExportMime } from './videoExporter';
+import type { LocalAiTierId } from './localAiEngine';
+import {
+  audioBufferToWavBlob,
+  isWebCodecsRenderSupported,
+  mixTimelineAudioOffline,
+  renderAiVideoWebCodecs,
+} from './webcodecsRenderer';
+
+export interface AiAspectRatioSpec {
+  id: AiAspectRatio;
+  label: string;
+  shortDesc: string;
+  platformHint: string;
+  width: number;
+  height: number;
+  cssAspect: string;
+  fileTag: string;
+  previewW: number;
+  previewH: number;
+}
+
+export const AI_ASPECT_RATIOS: AiAspectRatioSpec[] = [
+  {
+    id: '9:16',
+    label: '9:16',
+    shortDesc: 'Vertikal',
+    platformHint: 'Shorts / TikTok / Reels',
+    width: 720,
+    height: 1280,
+    cssAspect: '9 / 16',
+    fileTag: '9x16',
+    previewW: 144,
+    previewH: 216,
+  },
+  {
+    id: '16:9',
+    label: '16:9',
+    shortDesc: 'Landscape',
+    platformHint: 'YouTube / Presentasi',
+    width: 1280,
+    height: 720,
+    cssAspect: '16 / 9',
+    fileTag: '16x9',
+    previewW: 224,
+    previewH: 126,
+  },
+  {
+    id: '1:1',
+    label: '1:1',
+    shortDesc: 'Persegi',
+    platformHint: 'Feed IG / Square',
+    width: 1080,
+    height: 1080,
+    cssAspect: '1 / 1',
+    fileTag: '1x1',
+    previewW: 168,
+    previewH: 168,
+  },
+  {
+    id: '4:5',
+    label: '4:5',
+    shortDesc: 'Potret Feed',
+    platformHint: 'IG / FB / LinkedIn',
+    width: 864,
+    height: 1080,
+    cssAspect: '4 / 5',
+    fileTag: '4x5',
+    previewW: 160,
+    previewH: 200,
+  },
+];
+
+export const EXPORT_RESOLUTIONS: Array<{
+  id: ExportResolution;
+  label: string;
+  tag: string;
+  shortEdge: number;
+  bitrate: number;
+}> = [
+  { id: '720p', label: '720p', tag: 'HD Cepat', shortEdge: 720, bitrate: 4_500_000 },
+  { id: '1080p', label: '1080p', tag: 'Full HD', shortEdge: 1080, bitrate: 7_500_000 },
+  { id: '2k', label: '2K', tag: 'QHD Tajam', shortEdge: 1440, bitrate: 12_000_000 },
+  { id: '4k', label: '4K', tag: 'Ultra HD', shortEdge: 2160, bitrate: 20_000_000 },
+];
+
+export function getAiAspectRatioSpec(ratio?: AiAspectRatio): AiAspectRatioSpec {
+  return AI_ASPECT_RATIOS.find((item) => item.id === ratio) || AI_ASPECT_RATIOS[0];
+}
+
+function evenDim(n: number): number {
+  const r = Math.round(n);
+  return r % 2 === 0 ? r : r + 1;
+}
+
+export function getExportDimensions(
+  ratio: AiAspectRatio = '9:16',
+  resolution: ExportResolution = '1080p'
+): { width: number; height: number; bitrate: number; label: string } {
+  const resMeta = EXPORT_RESOLUTIONS.find((r) => r.id === resolution) || EXPORT_RESOLUTIONS[1];
+  const short = resMeta.shortEdge;
+  if (ratio === '16:9') {
+    return {
+      width: evenDim((short * 16) / 9),
+      height: evenDim(short),
+      bitrate: resMeta.bitrate,
+      label: resMeta.label,
+    };
+  }
+  if (ratio === '1:1') {
+    return {
+      width: evenDim(short),
+      height: evenDim(short),
+      bitrate: resMeta.bitrate,
+      label: resMeta.label,
+    };
+  }
+  if (ratio === '4:5') {
+    return {
+      width: evenDim(short),
+      height: evenDim((short * 5) / 4),
+      bitrate: resMeta.bitrate,
+      label: resMeta.label,
+    };
+  }
+  return {
+    width: evenDim(short),
+    height: evenDim((short * 16) / 9),
+    bitrate: resMeta.bitrate,
+    label: resMeta.label,
+  };
+}
 
 export interface RenderedSceneFrame {
   canvas: HTMLCanvasElement;
@@ -64,29 +198,33 @@ export async function renderSceneFrame(
   scene: AiScene,
   index: number,
   total: number,
-  theme: AiTheme
+  theme: AiTheme,
+  aspectRatio: AiAspectRatio = '9:16'
 ): Promise<RenderedSceneFrame> {
+  const spec = getAiAspectRatioSpec(aspectRatio);
+  const W = spec.width;
+  const H = spec.height;
   const canvas = document.createElement('canvas');
-  canvas.width = 720;
-  canvas.height = 1280;
+  canvas.width = W;
+  canvas.height = H;
   const ctx = canvas.getContext('2d', { alpha: false })!;
 
   if (scene.customImageUrl) {
     try {
       const img = await loadImage(scene.customImageUrl);
-      const iw = img.naturalWidth || 720;
-      const ih = img.naturalHeight || 1280;
-      const coverScale = Math.max(720 / iw, 1280 / ih);
+      const iw = img.naturalWidth || W;
+      const ih = img.naturalHeight || H;
+      const coverScale = Math.max(W / iw, H / ih);
       const dw = iw * coverScale;
       const dh = ih * coverScale;
-      ctx.drawImage(img, (720 - dw) / 2, (1280 - dh) / 2, dw, dh);
+      ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
 
-      const scrim = ctx.createLinearGradient(0, 0, 0, 1280);
+      const scrim = ctx.createLinearGradient(0, 0, 0, H);
       scrim.addColorStop(0, 'rgba(8, 9, 12, 0.35)');
       scrim.addColorStop(0.5, 'rgba(8, 9, 12, 0.12)');
       scrim.addColorStop(1, 'rgba(8, 9, 12, 0.72)');
       ctx.fillStyle = scrim;
-      ctx.fillRect(0, 0, 720, 1280);
+      ctx.fillRect(0, 0, W, H);
 
       return { canvas, dataUrl: canvas.toDataURL('image/jpeg', 0.85), isCustom: true };
     } catch {
@@ -95,50 +233,78 @@ export async function renderSceneFrame(
   }
 
   const pal = THEME_PALETTES[theme] || THEME_PALETTES.cinematic;
-  const grad = ctx.createLinearGradient(0, 0, 720, 1280);
+  const grad = ctx.createLinearGradient(0, 0, W, H);
   grad.addColorStop(0, pal.bg1);
   grad.addColorStop(1, pal.bg2);
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 720, 1280);
+  ctx.fillRect(0, 0, W, H);
 
   // Subtle geometric editorial grid & focal glow
   ctx.save();
-  const radial = ctx.createRadialGradient(360, 420, 40, 360, 420, 460);
+  const radial = ctx.createRadialGradient(
+    W * 0.5,
+    H * 0.36,
+    Math.min(W, H) * 0.05,
+    W * 0.5,
+    H * 0.36,
+    Math.max(W, H) * 0.48
+  );
   radial.addColorStop(0, `${pal.accent}24`);
   radial.addColorStop(1, 'transparent');
   ctx.fillStyle = radial;
-  ctx.fillRect(0, 0, 720, 1280);
+  ctx.fillRect(0, 0, W, H);
+
+  const isLandscape = W > H;
+  const padX = Math.round(W * 0.078);
+  const maxTextW = W - padX * 2;
+  const gridStepY = Math.max(96, Math.round(H / 8));
 
   ctx.strokeStyle = 'rgba(255,255,255,0.05)';
   ctx.lineWidth = 1;
-  for (let y = 160; y < 1200; y += 160) {
+  for (let y = gridStepY; y < H - gridStepY * 0.5; y += gridStepY) {
     ctx.beginPath();
-    ctx.moveTo(48, y);
-    ctx.lineTo(672, y);
+    ctx.moveTo(padX * 0.85, y);
+    ctx.lineTo(W - padX * 0.85, y);
     ctx.stroke();
   }
 
+  const tagSize = Math.max(18, Math.round(Math.min(W, H) * 0.03));
+  const titleSize = isLandscape
+    ? Math.round(H * 0.068)
+    : Math.round(W * 0.068);
+  const titleLineH = Math.round(titleSize * 1.28);
+  const descSize = Math.max(20, Math.round(titleSize * 0.5));
+  const descLineH = Math.round(descSize * 1.44);
+  const tagY = Math.round(H * (isLandscape ? 0.16 : 0.12));
+  const titleStartY = Math.round(H * (isLandscape ? 0.28 : 0.2));
+  const maxTitleLines = isLandscape ? 3 : 4;
+  const maxDescLines = isLandscape ? 3 : 5;
+
   // Scene index & timestamp label
   ctx.fillStyle = pal.accent;
-  ctx.font = '700 22px "JetBrains Mono", monospace';
+  ctx.font = `700 ${tagSize}px "JetBrains Mono", monospace`;
   ctx.textAlign = 'left';
-  ctx.fillText(`ADEGAN ${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`, 56, 150);
+  ctx.fillText(
+    `ADEGAN ${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
+    padX,
+    tagY
+  );
 
   // Scene headline
   ctx.fillStyle = pal.ink;
-  ctx.font = '800 50px "Plus Jakarta Sans", sans-serif';
-  const headlineLines = wrapLines(ctx, scene.visualTitle, 608, 4);
+  ctx.font = `800 ${titleSize}px "Plus Jakarta Sans", sans-serif`;
+  const headlineLines = wrapLines(ctx, scene.visualTitle, maxTextW, maxTitleLines);
   headlineLines.forEach((ln, i) => {
-    ctx.fillText(ln, 56, 250 + i * 64);
+    ctx.fillText(ln, padX, titleStartY + i * titleLineH);
   });
 
   // Visual prompt summary block
   ctx.fillStyle = 'rgba(255,255,255,0.68)';
-  ctx.font = '500 25px "Plus Jakarta Sans", sans-serif';
-  const descLines = wrapLines(ctx, scene.imagePrompt || scene.narration, 608, 5);
-  const descStartY = 270 + headlineLines.length * 64 + 34;
+  ctx.font = `500 ${descSize}px "Plus Jakarta Sans", sans-serif`;
+  const descLines = wrapLines(ctx, scene.imagePrompt || scene.narration, maxTextW, maxDescLines);
+  const descStartY = titleStartY + headlineLines.length * titleLineH + Math.round(H * 0.035);
   descLines.forEach((ln, i) => {
-    ctx.fillText(ln, 56, descStartY + i * 36);
+    ctx.fillText(ln, padX, descStartY + i * descLineH);
   });
 
   ctx.restore();
@@ -201,7 +367,14 @@ function getVignetteSurface(W: number, H: number): HTMLCanvasElement | null {
     vignetteSurface.height = H;
     const vCtx = vignetteSurface.getContext('2d');
     if (vCtx) {
-      const vig = vCtx.createRadialGradient(W / 2, H / 2, W * 0.25, W / 2, H / 2, H * 0.65);
+      const vig = vCtx.createRadialGradient(
+        W / 2,
+        H / 2,
+        Math.min(W, H) * 0.26,
+        W / 2,
+        H / 2,
+        Math.max(W, H) * 0.64
+      );
       vig.addColorStop(0, 'transparent');
       vig.addColorStop(1, 'rgba(0,0,0,0.42)');
       vCtx.fillStyle = vig;
@@ -256,54 +429,93 @@ export function renderTimelineFrame(
     let fxOffsetY = offsetY;
     let tiltRad = 0;
 
+    const glitchGate = (sec % 1.2) < 0.36;
+    const beatPhase = (sec % 0.9) / 0.9;
+    const pulseAmt = Math.pow(Math.max(0, 1 - beatPhase * 1.45), 2);
+
     if (options.visualEffect === 'kenburns') {
-      scale *= 1 + progress * 0.08;
+      scale *= 1 + progress * 0.14;
+      fxOffsetX += (progress - 0.5) * -(W * 0.035);
+      fxOffsetY += (progress - 0.5) * -(H * 0.025);
+    } else if (options.visualEffect === 'cinematic') {
+      scale *= 1.03 + progress * 0.06;
     } else if (options.visualEffect === 'pulse') {
-      scale *= 1 + Math.sin(progress * Math.PI * 2) * 0.025;
+      scale *= 1 + pulseAmt * 0.075;
     } else if (options.visualEffect === 'pan_sweep') {
-      scale *= 1.12;
-      fxOffsetX += Math.sin(progress * Math.PI) * (W * 0.045);
+      scale *= 1.18;
+      fxOffsetX += Math.sin(progress * Math.PI * 2) * (W * 0.065);
     } else if (options.visualEffect === 'handheld') {
-      scale *= 1.07;
-      fxOffsetX += Math.sin(sec * 2.8) * (W * 0.014) + Math.cos(sec * 4.1) * (W * 0.008);
-      fxOffsetY += Math.cos(sec * 2.2) * (H * 0.008) + Math.sin(sec * 3.7) * (H * 0.005);
-      tiltRad = Math.sin(sec * 1.9) * 0.009;
+      scale *= 1.1;
+      fxOffsetX += Math.sin(sec * 3.1) * (W * 0.018) + Math.cos(sec * 4.5) * (W * 0.01);
+      fxOffsetY += Math.cos(sec * 2.4) * (H * 0.012) + Math.sin(sec * 3.9) * (H * 0.007);
+      tiltRad = Math.sin(sec * 2.1) * 0.018;
+    } else if (options.visualEffect === 'vhs_retro') {
+      const jitterSpike = (sec % 1.8) > 1.55 ? Math.sin(sec * 52) * (W * 0.012) : 0;
+      scale *= 1.03;
+      fxOffsetX += Math.sin(sec * 18) * (W * 0.003) + jitterSpike;
     } else if (options.visualEffect === 'glitch_rgb') {
-      const burst = Math.sin(sec * 7.2) > 0.72;
-      if (burst) {
-        scale *= 1.03;
-        fxOffsetX += Math.sin(sec * 47) * (W * 0.012);
+      if (glitchGate) {
+        scale *= 1.05;
+        fxOffsetX += Math.sin(sec * 47) * (W * 0.018);
+        fxOffsetY += Math.cos(sec * 37) * (H * 0.006);
       }
     }
 
     const dw = W * scale;
     const dh = H * scale;
+    const drawX = (W - dw) / 2 + fxOffsetX;
+    const drawY = (H - dh) / 2 + fxOffsetY;
     if (tiltRad !== 0) {
+      ctx.save();
       ctx.translate(W / 2 + fxOffsetX, H / 2 + fxOffsetY);
       ctx.rotate(tiltRad);
       ctx.drawImage(frameCanvas, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
     } else {
-      ctx.drawImage(frameCanvas, (W - dw) / 2 + fxOffsetX, (H - dh) / 2 + fxOffsetY, dw, dh);
+      ctx.drawImage(frameCanvas, drawX, drawY, dw, dh);
     }
 
-    if (options.visualEffect === 'vhs_retro') {
-      ctx.fillStyle = 'rgba(255, 168, 76, 0.08)';
+    if (options.visualEffect === 'cinematic') {
+      const sweepX = ((sec * 190) % (W + 360)) - 180;
+      const sheen = ctx.createLinearGradient(sweepX - 110, 0, sweepX + 110, H);
+      sheen.addColorStop(0, 'transparent');
+      sheen.addColorStop(0.5, 'rgba(255, 200, 115, 0.16)');
+      sheen.addColorStop(1, 'transparent');
+      ctx.fillStyle = sheen;
       ctx.fillRect(0, 0, W, H);
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+      const barH = Math.round(H * 0.055);
+      ctx.fillStyle = '#03050a';
+      ctx.fillRect(0, 0, W, barH);
+      ctx.fillRect(0, H - barH, W, barH);
+    } else if (options.visualEffect === 'vhs_retro') {
+      ctx.fillStyle = 'rgba(255, 168, 76, 0.09)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
       const step = Math.max(4, Math.round(H / 160));
       for (let sy = 0; sy < H; sy += step * 2) {
         ctx.fillRect(0, sy, W, Math.max(1, Math.floor(step * 0.5)));
       }
-      const scanY = ((sec * 190) % (H + 90)) - 45;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-      ctx.fillRect(0, scanY, W, Math.max(6, H * 0.015));
+      const scanY = ((sec * 210) % (H + 90)) - 45;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.fillRect(0, scanY, W, Math.max(8, H * 0.02));
     } else if (options.visualEffect === 'glitch_rgb') {
-      const burst = Math.sin(sec * 7.2) > 0.72;
-      if (burst) {
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
-        ctx.fillRect(0, H * 0.22, W, H * 0.06);
-        ctx.fillStyle = 'rgba(255, 59, 107, 0.18)';
-        ctx.fillRect(0, H * 0.58, W, H * 0.045);
+      if (glitchGate) {
+        const slices = [
+          { y: H * 0.18, h: H * 0.08, dx: -W * 0.028, tint: 'rgba(34, 211, 238, 0.24)' },
+          { y: H * 0.46, h: H * 0.09, dx: W * 0.032, tint: 'rgba(244, 63, 94, 0.26)' },
+          { y: H * 0.72, h: H * 0.06, dx: -W * 0.022, tint: 'rgba(34, 211, 238, 0.2)' },
+        ];
+        for (const sl of slices) {
+          const jitterDx = sl.dx * Math.sign(Math.sin(sec * 41 + sl.y));
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, sl.y, W, sl.h);
+          ctx.clip();
+          ctx.drawImage(frameCanvas, drawX + jitterDx, drawY, dw, dh);
+          ctx.fillStyle = sl.tint;
+          ctx.fillRect(0, sl.y, W, sl.h);
+          ctx.restore();
+        }
       }
     }
 
@@ -385,8 +597,246 @@ export function renderTimelineFrame(
   }
 }
 
-export async function renderAiVideo(params: {
+export interface RenderAiVideoResult {
+  blob: Blob;
+  url: string;
+  ext: string;
+  durationSec: number;
+  sizeBytes: number;
+  renderMs: number;
+  renderSpeedFactor: number;
+  engineUsed: Exclude<AiRenderEngineMode, 'auto'>;
+  codecLabel?: string;
+}
+
+function packJpegFramesBatch(chunks: Uint8Array[]): Uint8Array {
+  let totalLen = 0;
+  for (const c of chunks) totalLen += 4 + c.byteLength;
+  const out = new Uint8Array(totalLen);
+  const view = new DataView(out.buffer);
+  let offset = 0;
+  for (const c of chunks) {
+    view.setUint32(offset, c.byteLength, true);
+    offset += 4;
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.88): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          reject(new Error('Gagal mengonversi frame canvas ke JPEG.'));
+          return;
+        }
+        blob
+          .arrayBuffer()
+          .then((ab) => resolve(new Uint8Array(ab)))
+          .catch(reject);
+      },
+      'image/jpeg',
+      quality
+    );
+  });
+}
+
+export async function renderAiVideoDesktopFfmpeg(params: {
   timeline: TimelineSegment[];
+  aspectRatio?: AiAspectRatio;
+  visualEffect: AiVisualEffect;
+  transitionStyle: AiTransitionStyle;
+  includeCaptions: boolean;
+  captionSettings: CaptionSettings;
+  audioGain: number;
+  enhanceAudio: boolean;
+  exportFormat: ExportFormat;
+  localTierId?: LocalAiTierId;
+  signal: AbortSignal;
+  onProgress: (pct: number, sec: number, totalSec: number, speedFactor?: number) => void;
+}): Promise<RenderAiVideoResult> {
+  const {
+    timeline,
+    aspectRatio = '9:16',
+    visualEffect,
+    transitionStyle,
+    includeCaptions,
+    captionSettings,
+    audioGain,
+    enhanceAudio,
+    exportFormat,
+    localTierId,
+    signal,
+    onProgress,
+  } = params;
+
+  const jpegQuality =
+    localTierId === 'tier_pro_14b'
+      ? 0.96
+      : localTierId === 'tier_optimal_16g_4g'
+        ? 0.92
+        : localTierId === 'tier_compact_3b'
+          ? 0.88
+          : localTierId === 'tier_instant_builtin'
+            ? 0.84
+            : 0.9;
+
+  const totalSec = timeline[timeline.length - 1]?.endSec || 0;
+  if (!timeline.length || totalSec <= 0) {
+    throw new Error('Timeline video AI kosong.');
+  }
+
+  const fps = 30;
+  const spec = getAiAspectRatioSpec(aspectRatio);
+  const W = spec.width;
+  const H = spec.height;
+  const targetFormat = exportFormat === 'webm' ? 'webm' : 'mp4';
+
+  const startedAt = performance.now();
+  onProgress(2, 0, totalSec);
+
+  const mixedAudio = await mixTimelineAudioOffline({
+    timeline,
+    totalSec,
+    audioGain,
+    enhanceAudio,
+    sampleRate: 48000,
+  });
+  if (signal.aborted) throw new Error('Render video AI dibatalkan.');
+  const wavBlob = audioBufferToWavBlob(mixedAudio);
+
+  const sessRes = await fetch('/api/desktop/ffmpeg/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      width: W,
+      height: H,
+      fps,
+      format: targetFormat,
+      ...(localTierId ? { tierId: localTierId } : {}),
+    }),
+    signal,
+  });
+  const sessJson = (await sessRes.json().catch(() => ({}))) as {
+    sessionId?: string;
+    codecLabel?: string;
+    error?: string;
+  };
+  if (!sessRes.ok || !sessJson.sessionId) {
+    throw new Error(sessJson.error || 'Gagal memulai sesi render FFmpeg Desktop.');
+  }
+  const sessionId = sessJson.sessionId;
+  const codecLabel = sessJson.codecLabel || 'FFmpeg Desktop';
+
+  try {
+    const audioRes = await fetch(`/api/desktop/ffmpeg/session/${encodeURIComponent(sessionId)}/audio`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: wavBlob,
+      signal,
+    });
+    if (!audioRes.ok) {
+      const errBody = (await audioRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errBody.error || 'Gagal mengirim audio WAV ke FFmpeg.');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d', { alpha: false })!;
+
+    const totalFrames = Math.max(1, Math.ceil(totalSec * fps));
+    const batch: Uint8Array[] = [];
+    const BATCH_SIZE = 12;
+
+    const flushBatch = async () => {
+      if (!batch.length) return;
+      const packed = packJpegFramesBatch(batch.splice(0, batch.length));
+      const frameRes = await fetch(`/api/desktop/ffmpeg/session/${encodeURIComponent(sessionId)}/frames`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: packed as unknown as BodyInit,
+        signal,
+      });
+      if (!frameRes.ok) {
+        const errBody = (await frameRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || 'Gagal mengirim batch frame ke FFmpeg.');
+      }
+    };
+
+    for (let f = 0; f < totalFrames; f++) {
+      if (signal.aborted) throw new Error('Render video AI dibatalkan.');
+      const sec = Math.min(totalSec, f / fps);
+      renderTimelineFrame(ctx, W, H, timeline, sec, {
+        visualEffect,
+        transitionStyle,
+        includeCaptions,
+        captionSettings,
+      });
+
+      const jpeg = await canvasToJpegBytes(canvas, jpegQuality);
+      batch.push(jpeg);
+
+      if (batch.length >= BATCH_SIZE || f === totalFrames - 1) {
+        await flushBatch();
+        const elapsedWallSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        const speedFactor = sec / elapsedWallSec;
+        onProgress(Math.min(90, 5 + (f / totalFrames) * 85), sec, totalSec, speedFactor);
+      }
+    }
+
+    onProgress(93, totalSec, totalSec);
+    const finishRes = await fetch(`/api/desktop/ffmpeg/session/${encodeURIComponent(sessionId)}/finish`, {
+      method: 'POST',
+      signal,
+    });
+    const finishJson = (await finishRes.json().catch(() => ({}))) as {
+      ext?: string;
+      codecUsed?: string;
+      error?: string;
+    };
+    if (!finishRes.ok) {
+      throw new Error(finishJson.error || 'FFmpeg gagal menyelesaikan pengodean video.');
+    }
+
+    onProgress(97, totalSec, totalSec);
+    const resultRes = await fetch(`/api/desktop/ffmpeg/session/${encodeURIComponent(sessionId)}/result`, {
+      signal,
+    });
+    if (!resultRes.ok) {
+      throw new Error('Gagal mengunduh hasil render FFmpeg.');
+    }
+    const blob = await resultRes.blob();
+    if (!blob.size) throw new Error('Hasil render video FFmpeg kosong.');
+
+    const renderMs = performance.now() - startedAt;
+    const renderSpeedFactor = totalSec / Math.max(0.05, renderMs / 1000);
+    onProgress(100, totalSec, totalSec, renderSpeedFactor);
+
+    return {
+      blob,
+      url: URL.createObjectURL(blob),
+      ext: finishJson.ext || targetFormat,
+      durationSec: totalSec,
+      sizeBytes: blob.size,
+      renderMs,
+      renderSpeedFactor,
+      engineUsed: 'desktop_ffmpeg',
+      codecLabel: finishJson.codecUsed || codecLabel,
+    };
+  } catch (err) {
+    fetch(`/api/desktop/ffmpeg/session/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }).catch(() => {});
+    throw err;
+  }
+}
+
+async function renderAiVideoMediaRecorder(params: {
+  timeline: TimelineSegment[];
+  aspectRatio?: AiAspectRatio;
   visualEffect: AiVisualEffect;
   transitionStyle: AiTransitionStyle;
   includeCaptions: boolean;
@@ -395,10 +845,11 @@ export async function renderAiVideo(params: {
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
   signal: AbortSignal;
-  onProgress: (pct: number, sec: number, totalSec: number) => void;
-}): Promise<{ blob: Blob; url: string; ext: string; durationSec: number; sizeBytes: number; renderMs: number }> {
+  onProgress: (pct: number, sec: number, totalSec: number, speedFactor?: number) => void;
+}): Promise<RenderAiVideoResult> {
   const {
     timeline,
+    aspectRatio = '9:16',
     visualEffect,
     transitionStyle,
     includeCaptions,
@@ -417,9 +868,10 @@ export async function renderAiVideo(params: {
   const mime = supportedExportMime(exportFormat);
   if (!mime) throw new Error('Browser tidak mendukung perekaman MediaRecorder.');
 
+  const spec = getAiAspectRatioSpec(aspectRatio);
   const canvas = document.createElement('canvas');
-  canvas.width = 720;
-  canvas.height = 1280;
+  canvas.width = spec.width;
+  canvas.height = spec.height;
   const ctx = canvas.getContext('2d', { alpha: false })!;
 
   const AC =
@@ -518,13 +970,18 @@ export async function renderAiVideo(params: {
         reject(new Error('Hasil render video AI kosong.'));
         return;
       }
+      const renderMs = performance.now() - startedAt;
+      const renderSpeedFactor = totalSec / Math.max(0.05, renderMs / 1000);
       resolve({
         blob,
         url: URL.createObjectURL(blob),
         ext,
         durationSec: totalSec,
         sizeBytes: blob.size,
-        renderMs: performance.now() - startedAt,
+        renderMs,
+        renderSpeedFactor,
+        engineUsed: 'realtime_recorder',
+        codecLabel: 'MediaRecorder 1x',
       });
     };
 
@@ -537,7 +994,7 @@ export async function renderAiVideo(params: {
       const now = performance.now();
       const elapsed = (now - t0) / 1000;
       const sec = Math.min(totalSec, elapsed);
-      renderTimelineFrame(ctx, 720, 1280, timeline, sec, {
+      renderTimelineFrame(ctx, spec.width, spec.height, timeline, sec, {
         visualEffect,
         transitionStyle,
         includeCaptions,
@@ -545,12 +1002,13 @@ export async function renderAiVideo(params: {
       });
       if (now - lastProgressAt >= 200) {
         lastProgressAt = now;
-        onProgress(Math.min(99, (sec / totalSec) * 100), sec, totalSec);
+        const speedFactor = sec / Math.max(0.05, elapsed);
+        onProgress(Math.min(99, (sec / totalSec) * 100), sec, totalSec, speedFactor);
       }
       if (elapsed >= totalSec + 0.15) {
         active = false;
         clearInterval(intervalId);
-        onProgress(99, totalSec, totalSec);
+        onProgress(99, totalSec, totalSec, 1);
         if (recorder.state !== 'inactive') {
           try {
             recorder.stop();
@@ -559,4 +1017,43 @@ export async function renderAiVideo(params: {
       }
     }, 33);
   });
+}
+
+export async function renderAiVideo(params: {
+  timeline: TimelineSegment[];
+  aspectRatio?: AiAspectRatio;
+  visualEffect: AiVisualEffect;
+  transitionStyle: AiTransitionStyle;
+  includeCaptions: boolean;
+  captionSettings: CaptionSettings;
+  audioGain: number;
+  enhanceAudio: boolean;
+  exportFormat: ExportFormat;
+  renderEngineMode?: AiRenderEngineMode;
+  isDesktop?: boolean;
+  ffmpegAvailable?: boolean;
+  localTierId?: LocalAiTierId;
+  signal: AbortSignal;
+  onProgress: (pct: number, sec: number, totalSec: number, speedFactor?: number) => void;
+}): Promise<RenderAiVideoResult> {
+  const mode = params.renderEngineMode || 'auto';
+  const aspectRatio = params.aspectRatio || '9:16';
+
+  if (mode === 'desktop_ffmpeg' || (mode === 'auto' && params.isDesktop && params.ffmpegAvailable)) {
+    try {
+      return await renderAiVideoDesktopFfmpeg({ ...params, aspectRatio });
+    } catch (err) {
+      if (params.signal.aborted || mode === 'desktop_ffmpeg') throw err;
+    }
+  }
+
+  if (mode === 'webcodecs_turbo' || (mode === 'auto' && isWebCodecsRenderSupported())) {
+    try {
+      return await renderAiVideoWebCodecs({ ...params, aspectRatio });
+    } catch (err) {
+      if (params.signal.aborted || mode === 'webcodecs_turbo') throw err;
+    }
+  }
+
+  return renderAiVideoMediaRecorder({ ...params, aspectRatio });
 }

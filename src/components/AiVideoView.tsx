@@ -3,18 +3,24 @@ import {
   BookOpen,
   ChevronDown,
   ChevronUp,
-  Cpu,
+  Clapperboard,
   Download,
+  Film,
   ImagePlus,
   Mic,
   Pause,
   Play,
-  RefreshCw,
-  Sparkles,
+  RotateCcw,
+  SlidersHorizontal,
   Square,
   Volume2,
+  Wand2,
+  Zap,
 } from 'lucide-react';
 import type {
+  AiAspectRatio,
+  AiImageEngineMode,
+  AiRenderEngineMode,
   AiScene,
   AiTheme,
   AiTransitionStyle,
@@ -27,7 +33,9 @@ import type {
 import { useTranslation } from '../i18n/LanguageContext';
 import { APP_LANGUAGES, type AppLocale } from '../i18n/translations';
 import {
+  AI_ASPECT_RATIOS,
   buildTimeline,
+  getAiAspectRatioSpec,
   measureAudioDuration,
   renderAiVideo,
   renderSceneFrame,
@@ -36,28 +44,40 @@ import {
 } from '../utils/aiPipeline';
 import { buildSrtFromScenes, formatClock } from '../utils/subtitles';
 import { readApiJson } from '../utils/safeApiJson';
+import { getByokFetchHeaders, getProviderPreset, useByokAiConfig } from '../utils/byokStore';
 import {
-  clearLocalAiRuntimeCache,
+  DESKTOP_CLOUD_UPDATED_EVENT,
   detectLocalAiRuntime,
+  fetchDesktopCloudConfig,
   isDesktopRuntime,
   resolveVideoAiExecution,
+  type DesktopCloudConfigSummary,
   type LocalAiRuntimeReport,
+  type LocalAiTierId,
   type ScriptEngineId,
   type VoiceEngineId,
   type VoiceStudioProfileItem,
 } from '../utils/localAiEngine';
+import { AiApiKeyBox } from './AiApiKeyBox';
 import { CaptionStylePanel } from './CaptionStylePanel';
+import { DesktopAiControlPanel } from './DesktopAiControlPanel';
+import { HardwareMonitor, type AiPipelineStage } from './HardwareMonitor';
+import { LocalAiTierModal } from './LocalAiTierModal';
 import {
   TransitionPreviewGrid,
   VisualEffectPreviewGrid,
   VoiceSampleSpinner,
 } from './EffectPreviewCards';
+import { generateAutoSceneVisual } from '../utils/sceneArtGenerator';
+import { clearAiProjectDraft, loadAiProjectDraft, saveAiProjectDraft } from '../utils/aiProjectDb';
+import { isWebCodecsRenderSupported } from '../utils/webcodecsRenderer';
 
 interface AiVideoViewProps {
   captionSettings: CaptionSettings;
   onChangeCaptionSettings: (patch: Partial<CaptionSettings>) => void;
   onRegisterExport: (record: ExportedClipRecord) => void;
   onSendToStudio: (file: File, srtText: string, title: string) => void;
+  onOpenApiKeyMenu?: () => void;
 }
 
 const VOICE_PRESETS: Array<{
@@ -142,42 +162,49 @@ const VOICE_PRESETS: Array<{
     shortName: 'Kore',
     roleDesc: 'Natural & Clear',
     label: 'Kore · Natural & Clear',
+    previewUrl: '/assets/aistudio/voice_preview_kore.mp3',
   },
   {
     id: 'Puck',
     shortName: 'Puck',
     roleDesc: 'Bright & Energetic',
     label: 'Puck · Bright & Energetic',
+    previewUrl: '/assets/aistudio/voice_preview_puck.mp3',
   },
   {
     id: 'Charon',
     shortName: 'Charon',
     roleDesc: 'Deep & Authoritative',
     label: 'Charon · Deep & Authoritative',
+    previewUrl: '/assets/aistudio/voice_preview_charon.mp3',
   },
   {
     id: 'Fenrir',
     shortName: 'Fenrir',
     roleDesc: 'Assertive & Crisp',
     label: 'Fenrir · Assertive & Crisp',
+    previewUrl: '/assets/aistudio/voice_preview_fenrir.mp3',
   },
   {
     id: 'Zephyr',
     shortName: 'Zephyr',
     roleDesc: 'Calm & Warm',
     label: 'Zephyr · Calm & Warm',
+    previewUrl: '/assets/aistudio/voice_preview_zephyr.mp3',
   },
   {
     id: 'Aoede',
     shortName: 'Aoede',
     roleDesc: 'Expressive & Lyrical',
     label: 'Aoede · Expressive & Lyrical',
+    previewUrl: '/assets/aistudio/voice_preview_aoede.mp3',
   },
   {
     id: 'Orus',
     shortName: 'Orus',
     roleDesc: 'Firm & Confident',
     label: 'Orus · Firm & Confident',
+    previewUrl: '/assets/aistudio/voice_preview_orus.mp3',
   },
 ];
 
@@ -250,7 +277,7 @@ const SceneNarrationInput = memo(function SceneNarrationInput({
         }, 280);
       }}
       onBlur={(e) => flushCommit(e.target.value)}
-      className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg p-2 text-xs focus:outline-none focus:border-[#ff6b00]"
+      className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg p-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
     />
   );
 });
@@ -260,8 +287,10 @@ export function AiVideoView({
   onChangeCaptionSettings,
   onRegisterExport,
   onSendToStudio,
+  onOpenApiKeyMenu,
 }: AiVideoViewProps) {
   const { t, locale } = useTranslation();
+  const byokConfig = useByokAiConfig();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const micRecorderRef = useRef<{ recorder: MediaRecorder; chunks: BlobPart[]; stream: MediaStream } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -272,8 +301,20 @@ export function AiVideoView({
   const [language, setLanguage] = useState<AppLocale>(locale);
   const [theme, setTheme] = useState<AiTheme>('cinematic');
   const [videoType, setVideoType] = useState('general');
+  const [aspectRatio, setAspectRatio] = useState<AiAspectRatio>('9:16');
+  const [imageEngineMode, setImageEngineMode] = useState<AiImageEngineMode>('auto');
+  const [localImageEndpoint, setLocalImageEndpoint] = useState('http://127.0.0.1:7860');
+  const [renderEngineMode, setRenderEngineMode] = useState<AiRenderEngineMode>('auto');
+  const [mobilePreviewCollapsed, setMobilePreviewCollapsed] = useState(false);
   const [showGuide, setShowGuide] = useState(true);
   const [fontTick, setFontTick] = useState(0);
+  const draftHydratedRef = useRef(false);
+
+  const ratioSpec = getAiAspectRatioSpec(aspectRatio);
+  const trRatio = useCallback(
+    (key: Parameters<typeof t>[0]) => t(key).replace(/9:16/g, aspectRatio),
+    [t, aspectRatio]
+  );
 
   const selectedDuration =
     DURATION_OPTIONS.find((opt) => opt.minutes === durationMinutes) || DURATION_OPTIONS[0];
@@ -298,6 +339,10 @@ export function AiVideoView({
   const [localStatus, setLocalStatus] = useState<LocalAiRuntimeReport | null>(null);
   const [checkingLocal, setCheckingLocal] = useState(false);
   const [webApiReady, setWebApiReady] = useState<boolean | null>(null);
+  const [desktopCloudConfig, setDesktopCloudConfig] = useState<DesktopCloudConfigSummary | null>(null);
+  const [webTierModalOpen, setWebTierModalOpen] = useState(false);
+  const [desktopTierModalTick, setDesktopTierModalTick] = useState(0);
+  const [webPreviewTierId, setWebPreviewTierId] = useState<LocalAiTierId>('tier_optimal_16g_4g');
   const [vsProfiles, setVsProfiles] = useState<VoiceStudioProfileItem[]>([]);
   const [vsImportConsent, setVsImportConsent] = useState(false);
   const [vsImporting, setVsImporting] = useState(false);
@@ -331,6 +376,47 @@ export function AiVideoView({
     void probeLocalEngines();
   }, [probeLocalEngines]);
 
+  useEffect(() => {
+    if (!isRunningDesktop) return;
+    let active = true;
+    fetchDesktopCloudConfig()
+      .then((cfg) => {
+        if (active) setDesktopCloudConfig(cfg);
+      })
+      .catch(() => {});
+
+    const handleUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<DesktopCloudConfigSummary | undefined>).detail;
+      if (detail) {
+        setDesktopCloudConfig(detail);
+      } else {
+        fetchDesktopCloudConfig()
+          .then((cfg) => {
+            if (active) setDesktopCloudConfig(cfg);
+          })
+          .catch(() => {});
+      }
+    };
+    window.addEventListener(DESKTOP_CLOUD_UPDATED_EVENT, handleUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(DESKTOP_CLOUD_UPDATED_EVENT, handleUpdated);
+    };
+  }, [isRunningDesktop]);
+
+  const hasActiveByokKey = Boolean(
+    byokConfig.hasUserKey && byokConfig.prefs.provider !== 'server_default'
+  );
+  const hasActiveDesktopUserKey = Boolean(
+    desktopCloudConfig?.vaultConfigured || hasActiveByokKey
+  );
+  const activeCloudProviderId = hasActiveByokKey
+    ? byokConfig.prefs.provider
+    : desktopCloudConfig?.vaultConfigured
+      ? desktopCloudConfig.provider
+      : byokConfig.prefs.provider;
+  const activeCloudPreset = getProviderPreset(activeCloudProviderId);
+
   const allVoiceOptions = useMemo(() => {
     const base = VOICE_PRESETS.map((vp) => ({ ...vp, isVoiceStudioProfile: false }));
     if (!isRunningDesktop || !vsProfiles.length) return base;
@@ -362,6 +448,7 @@ export function AiVideoView({
   const [frames, setFrames] = useState<RenderedSceneFrame[]>([]);
   const [voices, setVoices] = useState<Array<AiVoiceTrack | null>>([]);
   const [busy, setBusy] = useState(false);
+  const [activePipelineStage, setActivePipelineStage] = useState<Exclude<AiPipelineStage, 'idle' | 'preview'> | null>(null);
   const [progressPct, setProgressPct] = useState(0);
   const [progressLabel, setProgressLabel] = useState('');
   const [statusText, setStatusText] = useState('');
@@ -377,7 +464,11 @@ export function AiVideoView({
     durationSec: number;
     sizeBytes: number;
     renderMs: number;
+    renderSpeedFactor?: number;
+    engineUsed?: string;
+    codecLabel?: string;
     srtText: string;
+    aspectRatio: AiAspectRatio;
   } | null>(null);
 
   const timeline = useMemo(
@@ -438,34 +529,38 @@ export function AiVideoView({
     });
   }, []);
 
-  // Draw preview frame when paused or timeline/style updates
+  // Draw preview frame when paused or timeline/style/ratio updates
   useEffect(() => {
     if (previewPlaying) return;
     const cvs = canvasRef.current;
     if (!cvs) return;
-    if (!canvasCtxRef.current) {
-      canvasCtxRef.current = cvs.getContext('2d', { alpha: false });
-    }
-    const ctx = canvasCtxRef.current;
+    const ctx = cvs.getContext('2d', { alpha: false });
+    canvasCtxRef.current = ctx;
     if (!ctx) return;
 
+    const W = ratioSpec.width;
+    const H = ratioSpec.height;
+
     if (!timeline.length) {
+      const pad = Math.round(Math.min(W, H) * 0.05);
+      const titlePx = Math.max(18, Math.round(Math.min(W, H) * 0.034));
+      const subPx = Math.max(14, Math.round(Math.min(W, H) * 0.025));
       ctx.fillStyle = '#070e20';
-      ctx.fillRect(0, 0, 720, 1280);
+      ctx.fillRect(0, 0, W, H);
       ctx.strokeStyle = '#1e3159';
       ctx.lineWidth = 2;
-      ctx.strokeRect(36, 36, 648, 1208);
+      ctx.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
       ctx.fillStyle = '#dce6f7';
-      ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+      ctx.font = `700 ${titlePx}px "Plus Jakarta Sans", sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(t('ai.previewEmptyCanvasTitle'), 360, 610);
-      ctx.fillStyle = '#6d83ad';
-      ctx.font = '500 18px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(t('ai.previewEmptyCanvasSub'), 360, 652);
+      ctx.fillText(trRatio('ai.previewEmptyCanvasTitle'), W / 2, H / 2 - Math.round(titlePx * 0.6));
+      ctx.fillStyle = '#8ca3cf';
+      ctx.font = `500 ${subPx}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(t('ai.previewEmptyCanvasSub'), W / 2, H / 2 + Math.round(subPx * 1.1));
       return;
     }
 
-    renderTimelineFrame(ctx, 720, 1280, timeline, Math.min(totalSec, previewSec), {
+    renderTimelineFrame(ctx, W, H, timeline, Math.min(totalSec, previewSec), {
       visualEffect,
       transitionStyle,
       includeCaptions,
@@ -481,6 +576,9 @@ export function AiVideoView({
     includeCaptions,
     captionSettings,
     fontTick,
+    ratioSpec.width,
+    ratioSpec.height,
+    trRatio,
     t,
   ]);
 
@@ -489,12 +587,12 @@ export function AiVideoView({
     if (!previewPlaying || totalSec <= 0) return;
     const cvs = canvasRef.current;
     if (!cvs) return;
-    if (!canvasCtxRef.current) {
-      canvasCtxRef.current = cvs.getContext('2d', { alpha: false });
-    }
-    const ctx = canvasCtxRef.current;
+    const ctx = cvs.getContext('2d', { alpha: false });
+    canvasCtxRef.current = ctx;
     if (!ctx) return;
 
+    const W = ratioSpec.width;
+    const H = ratioSpec.height;
     let rafId = 0;
     let active = true;
     const startAt = performance.now() - previewSecRef.current * 1000;
@@ -511,7 +609,7 @@ export function AiVideoView({
       }
       if (now - lastDrawAt >= 32) {
         lastDrawAt = now;
-        renderTimelineFrame(ctx, 720, 1280, timeline, elapsed, {
+        renderTimelineFrame(ctx, W, H, timeline, elapsed, {
           visualEffect,
           transitionStyle,
           includeCaptions,
@@ -530,7 +628,115 @@ export function AiVideoView({
       active = false;
       cancelAnimationFrame(rafId);
     };
-  }, [previewPlaying, totalSec, timeline, visualEffect, transitionStyle, includeCaptions, captionSettings]);
+  }, [
+    previewPlaying,
+    totalSec,
+    timeline,
+    visualEffect,
+    transitionStyle,
+    includeCaptions,
+    captionSettings,
+    ratioSpec.width,
+    ratioSpec.height,
+  ]);
+
+  // Restore persisted IndexedDB AI draft on mount (survives browser reloads & PWA restarts)
+  useEffect(() => {
+    let active = true;
+    loadAiProjectDraft()
+      .then(async (draft) => {
+        if (!active || !draft) return;
+        if (draft.prompt) setPrompt(draft.prompt);
+        if (draft.title) setTitle(draft.title);
+        if (draft.durationMinutes) setDurationMinutes(draft.durationMinutes);
+        if (draft.videoType) setVideoType(draft.videoType);
+        if (draft.theme) setTheme(draft.theme);
+        if (draft.aspectRatio) setAspectRatio(draft.aspectRatio);
+        if (draft.language) setLanguage(draft.language);
+        if (draft.voiceName) setVoiceName(draft.voiceName);
+        if (draft.voiceStyle) setVoiceStyle(draft.voiceStyle);
+        if (draft.visualEffect) setVisualEffect(draft.visualEffect);
+        if (draft.transitionStyle) setTransitionStyle(draft.transitionStyle);
+        if (draft.imageEngineMode) setImageEngineMode(draft.imageEngineMode);
+        if (typeof draft.audioGainPct === 'number') setAudioGainPct(draft.audioGainPct);
+        if (typeof draft.enhanceAudio === 'boolean') setEnhanceAudio(draft.enhanceAudio);
+        if (typeof draft.includeCaptions === 'boolean') setIncludeCaptions(draft.includeCaptions);
+        if (draft.exportFormat) setExportFormat(draft.exportFormat);
+        if (Array.isArray(draft.scenes) && draft.scenes.length > 0) {
+          setScenes(draft.scenes);
+          setVoices(new Array(draft.scenes.length).fill(null));
+          const rendered = await Promise.all(
+            draft.scenes.map((sc, i) =>
+              renderSceneFrame(
+                sc,
+                i,
+                draft.scenes.length,
+                draft.theme || 'cinematic',
+                draft.aspectRatio || '9:16'
+              )
+            )
+          );
+          if (active) {
+            setFrames(rendered);
+            setStatusText(
+              `Draft projek "${draft.title || 'Video AI'}" dipulihkan (${draft.scenes.length} adegan).`
+            );
+          }
+        }
+      })
+      .finally(() => {
+        if (active) draftHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Debounced auto-save AI Video draft to IndexedDB
+  useEffect(() => {
+    if (!draftHydratedRef.current) return;
+    if (!prompt.trim() && scenes.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void saveAiProjectDraft({
+        title,
+        prompt,
+        durationMinutes,
+        videoType,
+        theme,
+        aspectRatio,
+        language,
+        voiceName,
+        voiceStyle,
+        visualEffect,
+        transitionStyle,
+        imageEngineMode,
+        audioGainPct,
+        enhanceAudio,
+        includeCaptions,
+        exportFormat,
+        scenes,
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [
+    title,
+    prompt,
+    durationMinutes,
+    videoType,
+    theme,
+    aspectRatio,
+    language,
+    voiceName,
+    voiceStyle,
+    visualEffect,
+    transitionStyle,
+    imageEngineMode,
+    audioGainPct,
+    enhanceAudio,
+    includeCaptions,
+    exportFormat,
+    scenes,
+  ]);
 
   // Clean up audio, active renders, and temporary object URLs on unmount
   useEffect(() => {
@@ -555,7 +761,7 @@ export function AiVideoView({
         }
       });
       scenesRef.current.forEach((sc) => {
-        if (sc.customImageUrl) {
+        if (sc.customImageUrl && sc.customImageUrl.startsWith('blob:')) {
           try {
             URL.revokeObjectURL(sc.customImageUrl);
           } catch {}
@@ -579,15 +785,10 @@ export function AiVideoView({
       voiceSampleAudioRef.current.currentTime = 0;
       voiceSampleAudioRef.current = null;
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-    }
     setPlayingSampleId(null);
   };
 
-  const playAudioSource = (id: string, srcUrl: string) => {
+  const playAudioSource = (id: string, srcUrl: string, onLoadError?: () => void) => {
     stopVoiceSample();
     const audio = new Audio(srcUrl);
     voiceSampleAudioRef.current = audio;
@@ -602,10 +803,19 @@ export function AiVideoView({
       if (voiceSampleAudioRef.current === audio) {
         voiceSampleAudioRef.current = null;
         setPlayingSampleId(null);
+        onLoadError?.();
       }
     };
-    audio.play().catch(() => {
-      setPlayingSampleId(null);
+    audio.play().catch((err) => {
+      if (voiceSampleAudioRef.current === audio) {
+        voiceSampleAudioRef.current = null;
+        setPlayingSampleId(null);
+        if (onLoadError) {
+          onLoadError();
+        } else {
+          setStatusText(err instanceof Error ? err.message : 'Gagal memutar sampel suara.');
+        }
+      }
     });
   };
 
@@ -622,69 +832,65 @@ export function AiVideoView({
 
     stopVoiceSample();
 
-    if (targetOption.previewUrl) {
-      playAudioSource(targetId, targetOption.previewUrl);
-      return;
-    }
-
-    const route = resolveVideoAiExecution({
-      isRunningDesktop,
-      runtime: localStatus,
-      requestedScriptEngine: aiProvider,
-      requestedVoiceEngine: voiceProvider,
-    });
-    const cacheKey = `${targetId}|${language}|${route.voiceProvider}`;
-    const cachedUrl = voiceSampleCacheRef.current.get(cacheKey);
-    if (cachedUrl) {
-      playAudioSource(targetId, cachedUrl);
-      return;
-    }
-
-    const sampleText =
-      language === 'id'
-        ? `Halo, ini adalah contoh karakter suara ${targetOption.shortName} untuk narasi video Anda.`
-        : `Hello, this is a sample of the ${targetOption.shortName} narrator voice for your video.`;
-
-    setLoadingSampleId(targetId);
-    try {
-      const res = await fetch('/api/ai-video/voice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: sampleText,
-          voiceName: targetId,
-          style: voiceStyle,
-          language,
-          clientMode: route.clientMode,
-          voiceProvider: route.voiceProvider,
-        }),
+    const fetchAndPlayLiveSample = async () => {
+      const route = resolveVideoAiExecution({
+        isRunningDesktop,
+        runtime: localStatus,
+        requestedScriptEngine: aiProvider,
+        requestedVoiceEngine: voiceProvider,
+        hasActiveCloudKey: isRunningDesktop ? hasActiveDesktopUserKey : true,
+        cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
       });
-      const data = await readApiJson<{ audioDataUrl?: string }>(
-        res,
-        `Gagal memuat sampel suara ${targetOption.shortName}.`
-      );
-      if (!data.audioDataUrl) {
-        throw new Error(`Sampel suara ${targetOption.shortName} kosong.`);
+      const cacheKey = `${targetId}|${language}|${route.voiceProvider}`;
+      const cachedUrl = voiceSampleCacheRef.current.get(cacheKey);
+      if (cachedUrl) {
+        playAudioSource(targetId, cachedUrl);
+        return;
       }
-      voiceSampleCacheRef.current.set(cacheKey, data.audioDataUrl);
-      playAudioSource(targetId, data.audioDataUrl);
-    } catch (err) {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          const utter = new SpeechSynthesisUtterance(sampleText);
-          utter.lang = language === 'id' ? 'id-ID' : 'en-US';
-          utter.pitch = targetId === 'Charon' || targetId === 'Orus' ? 0.85 : targetId === 'Aoede' ? 1.12 : 1;
-          utter.onend = () => setPlayingSampleId((prev) => (prev === targetId ? null : prev));
-          utter.onerror = () => setPlayingSampleId((prev) => (prev === targetId ? null : prev));
-          setPlayingSampleId(targetId);
-          window.speechSynthesis.speak(utter);
-          return;
-        } catch {}
+
+      const sampleText =
+        language === 'id'
+          ? `Halo, ini adalah contoh karakter suara ${targetOption.shortName} untuk narasi video Anda.`
+          : `Hello, this is a sample of the ${targetOption.shortName} narrator voice for your video.`;
+
+      setLoadingSampleId(targetId);
+      try {
+        const res = await fetch('/api/ai-video/voice', {
+          method: 'POST',
+          headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            text: sampleText,
+            voiceName: targetId,
+            style: voiceStyle,
+            language,
+            clientMode: route.clientMode,
+            voiceProvider: route.voiceProvider,
+          }),
+        });
+        const data = await readApiJson<{ audioDataUrl?: string }>(
+          res,
+          `Gagal memuat sampel suara ${targetOption.shortName}.`
+        );
+        if (!data.audioDataUrl) {
+          throw new Error(`Sampel suara ${targetOption.shortName} kosong.`);
+        }
+        voiceSampleCacheRef.current.set(cacheKey, data.audioDataUrl);
+        playAudioSource(targetId, data.audioDataUrl);
+      } catch (err) {
+        setStatusText(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingSampleId((prev) => (prev === targetId ? null : prev));
       }
-      setStatusText(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingSampleId((prev) => (prev === targetId ? null : prev));
+    };
+
+    if (targetOption.previewUrl) {
+      playAudioSource(targetId, targetOption.previewUrl, () => {
+        void fetchAndPlayLiveSample();
+      });
+      return;
     }
+
+    await fetchAndPlayLiveSample();
   };
 
   const generateScript = async (): Promise<AiScene[] | null> => {
@@ -693,17 +899,26 @@ export function AiVideoView({
       return null;
     }
     setBusy(true);
+    setActivePipelineStage('script');
     setProgressPct(15);
     const route = resolveVideoAiExecution({
       isRunningDesktop,
       runtime: localStatus,
       requestedScriptEngine: aiProvider,
       requestedVoiceEngine: voiceProvider,
+      hasActiveCloudKey: isRunningDesktop ? hasActiveDesktopUserKey : true,
+      cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
     });
     const effectiveProvider = route.scriptProvider;
+    const cloudDisplayLabel =
+      isRunningDesktop && hasActiveDesktopUserKey
+        ? `AI Cloud (${activeCloudPreset.shortLabel})`
+        : hasActiveByokKey
+          ? `AI Cloud (${byokConfig.activePreset.shortLabel})`
+          : 'AI Cloud (Server)';
     const engineLabel =
       effectiveProvider === 'gemini'
-        ? 'Gemini Cloud API'
+        ? cloudDisplayLabel
         : effectiveProvider === 'local_ollama'
           ? 'Ollama Lokal'
           : effectiveProvider === 'local_openai'
@@ -714,7 +929,7 @@ export function AiVideoView({
     try {
       const res = await fetch('/api/ai-video/text', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           prompt: prompt.trim(),
           sceneCount,
@@ -722,10 +937,13 @@ export function AiVideoView({
           language,
           visualTheme: theme,
           videoType,
+          aspectRatio,
           clientMode: route.clientMode,
           aiProvider: effectiveProvider,
           localModel: isRunningDesktop ? localModel.trim() || undefined : undefined,
           localEndpoint: isRunningDesktop ? localEndpoint.trim() || undefined : undefined,
+          localTierId: isRunningDesktop ? localStatus?.resourcePolicy?.selectedTierId : undefined,
+          ramCapPct: isRunningDesktop ? localStatus?.resourcePolicy?.ramCapPct : undefined,
         }),
       });
       const data = await readApiJson<{
@@ -734,7 +952,13 @@ export function AiVideoView({
         totalDurationSec?: number;
         scenes?: AiScene[];
         engineUsed?: string;
+        resourceNotice?: string;
+        tokenUsage?: { totalTokens?: number };
       }>(res, 'Gagal menyusun naskah AI.');
+
+      if (isRunningDesktop && data.tokenUsage) {
+        fetchDesktopCloudConfig().then(setDesktopCloudConfig).catch(() => {});
+      }
 
       voices.forEach((v) => {
         if (v?.url) {
@@ -755,46 +979,259 @@ export function AiVideoView({
       setProgressPct(30);
       setProgressLabel(`1/4 · Naskah siap (${data.engineUsed || engineLabel})`);
       const totalDur = Number(data.totalDurationSec) || nextScenes.reduce((acc, s) => acc + (s.durationSec || 0), 0);
+      const noticeSuffix = data.resourceNotice ? ` · Catatan RAM: ${data.resourceNotice}` : '';
       setStatusText(
-        `Naskah "${data.title}" selesai via ${data.engineUsed || engineLabel} (${nextScenes.length} adegan · total ${formatClock(totalDur)}). Lanjutkan ke Tahap 2.`
+        `Naskah "${data.title}" selesai via ${data.engineUsed || engineLabel} (${nextScenes.length} adegan · total ${formatClock(totalDur)}). Lanjutkan ke Tahap 2.${noticeSuffix}`
       );
       return nextScenes;
     } catch (err) {
+      if (isRunningDesktop) {
+        void probeLocalEngines(undefined, true);
+      }
       setStatusText(err instanceof Error ? err.message : String(err));
       return null;
     } finally {
+      setActivePipelineStage(null);
       setBusy(false);
     }
   };
 
-  const generateFrames = async (targetScenes = scenes): Promise<RenderedSceneFrame[] | null> => {
+  const generateFrames = async (
+    targetScenes = scenes,
+    targetRatio: AiAspectRatio = aspectRatio
+  ): Promise<RenderedSceneFrame[] | null> => {
     const syncedScenes = flushPendingNarrations(targetScenes);
     if (!syncedScenes.length) {
       setStatusText('Buat naskah terlebih dahulu pada Tahap 1.');
       return null;
     }
     setBusy(true);
+    setActivePipelineStage('visuals');
     setProgressPct(38);
-    setProgressLabel('2/4 · Merender frame visual 9:16');
-    setStatusText('Menyiapkan frame visual untuk tiap adegan…');
+    setProgressLabel(`2/4 · Merender kartu visual ${targetRatio}`);
+    setStatusText(`Menyiapkan kartu visual ${targetRatio} untuk tiap adegan…`);
     try {
       const out: RenderedSceneFrame[] = [];
       for (let i = 0; i < syncedScenes.length; i++) {
-        const frame = await renderSceneFrame(syncedScenes[i], i, syncedScenes.length, theme);
+        const frame = await renderSceneFrame(syncedScenes[i], i, syncedScenes.length, theme, targetRatio);
         out.push(frame);
         setProgressPct(38 + ((i + 1) / syncedScenes.length) * 18);
       }
       setFrames(out);
       setProgressPct(56);
-      setProgressLabel('2/4 · Visual 9:16 siap');
-      setStatusText(`${out.length} frame visual 9:16 siap. Anda dapat mengunggah gambar kustom per adegan.`);
+      setProgressLabel(`2/4 · Visual ${targetRatio} siap`);
+      setStatusText(`${out.length} kartu visual ${targetRatio} siap. Gunakan "Generate Gambar AI" untuk ilustrasi adegan otomatis.`);
       return out;
     } catch (err) {
       setStatusText(err instanceof Error ? err.message : String(err));
       return null;
     } finally {
+      setActivePipelineStage(null);
       setBusy(false);
     }
+  };
+
+  const generateOneSceneImage = async (
+    idx: number,
+    targetScenes = scenesRef.current,
+    targetRatio: AiAspectRatio = aspectRatio,
+    signal?: AbortSignal
+  ): Promise<{ scene: AiScene; frame: RenderedSceneFrame }> => {
+    const sc = targetScenes[idx];
+    if (!sc) throw new Error(`Adegan ${idx + 1} tidak ditemukan.`);
+
+    setScenes((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, imageStatus: 'generating', imageError: undefined } : item))
+    );
+
+    const visual = await generateAutoSceneVisual({
+      scene: sc,
+      index: idx,
+      theme,
+      aspectRatio: targetRatio,
+      videoType,
+      imageEngineMode,
+      localImageEndpoint: isRunningDesktop ? localImageEndpoint : undefined,
+      clientMode: isRunningDesktop ? 'desktop' : 'web',
+      signal,
+    });
+
+    if (sc.customImageUrl && sc.customImageUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(sc.customImageUrl);
+      } catch {}
+    }
+
+    const updatedScene: AiScene = {
+      ...sc,
+      customImageUrl: visual.dataUrl,
+      imageSource: visual.source,
+      imageStatus: 'ready',
+      imageError: undefined,
+    };
+
+    const renderedFrame = await renderSceneFrame(
+      updatedScene,
+      idx,
+      targetScenes.length,
+      theme,
+      targetRatio
+    );
+
+    setScenes((prev) => prev.map((item, i) => (i === idx ? updatedScene : item)));
+    setFrames((prev) => {
+      const next = [...prev];
+      next[idx] = renderedFrame;
+      return next;
+    });
+
+    return { scene: updatedScene, frame: renderedFrame };
+  };
+
+  const generateAllSceneImages = async (
+    targetScenes = scenes,
+    targetRatio: AiAspectRatio = aspectRatio
+  ): Promise<{ scenes: AiScene[]; frames: RenderedSceneFrame[] } | null> => {
+    const syncedScenes = flushPendingNarrations(targetScenes);
+    if (!syncedScenes.length) {
+      setStatusText('Buat naskah terlebih dahulu pada Tahap 1.');
+      return null;
+    }
+
+    setBusy(true);
+    setActivePipelineStage('visuals');
+    const ctrl = new AbortController();
+    abortControllerRef.current = ctrl;
+    setProgressPct(32);
+    setProgressLabel(`2/4 · Menggambar adegan AI ${targetRatio} (0/${syncedScenes.length})`);
+    setStatusText(`Menghasilkan gambar adegan AI ${targetRatio} sesuai tema & naskah untuk dikonversi ke video…`);
+
+    const nextScenes: AiScene[] = syncedScenes.map((sc) => ({
+      ...sc,
+      imageStatus: 'generating',
+      imageError: undefined,
+    }));
+    setScenes(nextScenes);
+
+    const nextFrames: RenderedSceneFrame[] = new Array(syncedScenes.length);
+    let completed = 0;
+    let cursor = 0;
+
+    try {
+      const runWorker = async () => {
+        while (!ctrl.signal.aborted) {
+          const i = cursor++;
+          if (i >= syncedScenes.length) break;
+          try {
+            const res = await generateOneSceneImage(i, syncedScenes, targetRatio, ctrl.signal);
+            nextScenes[i] = res.scene;
+            nextFrames[i] = res.frame;
+          } catch (err) {
+            if ((err as { name?: string })?.name === 'AbortError' || ctrl.signal.aborted) {
+              return;
+            }
+            const errMsg = err instanceof Error ? err.message : String(err);
+            nextScenes[i] = { ...syncedScenes[i], imageStatus: 'error', imageError: errMsg };
+            nextFrames[i] = await renderSceneFrame(
+              nextScenes[i],
+              i,
+              syncedScenes.length,
+              theme,
+              targetRatio
+            );
+            setScenes((prev) => prev.map((it, idx2) => (idx2 === i ? nextScenes[i] : it)));
+            setFrames((prev) => {
+              const cp = [...prev];
+              cp[i] = nextFrames[i];
+              return cp;
+            });
+          } finally {
+            completed++;
+            setProgressPct(32 + (completed / syncedScenes.length) * 26);
+            setProgressLabel(`2/4 · Gambar adegan ${completed}/${syncedScenes.length}`);
+          }
+        }
+      };
+
+      await Promise.all([runWorker(), runWorker()]);
+
+      if (ctrl.signal.aborted) {
+        setStatusText('Pembuatan gambar adegan AI dibatalkan.');
+        return null;
+      }
+
+      setProgressPct(58);
+      setProgressLabel(`2/4 · ${syncedScenes.length} gambar adegan AI siap`);
+      setStatusText(
+        `${syncedScenes.length} gambar adegan AI ${targetRatio} siap dan langsung terhubung ke pratinjau & render video dengan tema serta voice pilihan Anda.`
+      );
+      return { scenes: nextScenes, frames: nextFrames };
+    } finally {
+      if (abortControllerRef.current === ctrl) {
+        abortControllerRef.current = null;
+      }
+      setActivePipelineStage(null);
+      setBusy(false);
+    }
+  };
+
+  const handleSelectAspectRatio = async (nextRatio: AiAspectRatio) => {
+    if (nextRatio === aspectRatio || busy) return;
+    setPreviewPlaying(false);
+    canvasCtxRef.current = null;
+    setAspectRatio(nextRatio);
+    const nextSpec = getAiAspectRatioSpec(nextRatio);
+    if (scenes.length > 0 && frames.length > 0) {
+      const syncedScenes = flushPendingNarrations(scenes);
+      const refreshed = await Promise.all(
+        syncedScenes.map((sc, i) => renderSceneFrame(sc, i, syncedScenes.length, theme, nextRatio))
+      );
+      setFrames(refreshed);
+      setStatusText(
+        `Rasio video diubah ke ${nextSpec.label} (${nextSpec.width}×${nextSpec.height}). Semua frame adegan diperbarui otomatis.`
+      );
+    } else {
+      setStatusText(`Rasio video diatur ke ${nextSpec.label} (${nextSpec.width}×${nextSpec.height} · ${nextSpec.shortDesc}).`);
+    }
+  };
+
+  const handleResetProject = async () => {
+    if (busy) return;
+    stopVoiceSample();
+    setPreviewPlaying(false);
+    setPreviewSec(0);
+    draftNarrationsRef.current = {};
+    voices.forEach((v) => {
+      if (v?.url) {
+        try {
+          URL.revokeObjectURL(v.url);
+        } catch {}
+      }
+    });
+    scenes.forEach((sc) => {
+      if (sc.customImageUrl && sc.customImageUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(sc.customImageUrl);
+        } catch {}
+      }
+    });
+    setTitle('');
+    setPrompt('');
+    setScenes([]);
+    setFrames([]);
+    setVoices([]);
+    setFinalVideo((prev) => {
+      if (prev?.url) {
+        try {
+          URL.revokeObjectURL(prev.url);
+        } catch {}
+      }
+      return null;
+    });
+    setProgressPct(0);
+    setProgressLabel('');
+    await clearAiProjectDraft();
+    setStatusText('Draft projek Video AI direset bersih.');
   };
 
   const synthesizeOneVoice = async (sc: AiScene, signal?: AbortSignal): Promise<AiVoiceTrack> => {
@@ -803,10 +1240,12 @@ export function AiVideoView({
       runtime: localStatus,
       requestedScriptEngine: aiProvider,
       requestedVoiceEngine: voiceProvider,
+      hasActiveCloudKey: isRunningDesktop ? hasActiveDesktopUserKey : true,
+      cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
     });
     const res = await fetch('/api/ai-video/voice', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         text: sc.narration || sc.visualTitle,
         voiceName,
@@ -817,12 +1256,18 @@ export function AiVideoView({
       }),
       signal,
     });
-    const data = await readApiJson<{ audioDataUrl?: string }>(
+    const data = await readApiJson<{
+      audioDataUrl?: string;
+      tokenUsage?: { totalTokens?: number };
+    }>(
       res,
       'Gagal membuat suara narasi AI.'
     );
     if (!data.audioDataUrl) {
       throw new Error('Gagal membuat suara narasi AI.');
+    }
+    if (isRunningDesktop && data.tokenUsage) {
+      fetchDesktopCloudConfig().then(setDesktopCloudConfig).catch(() => {});
     }
     const resp = await fetch(data.audioDataUrl, { signal });
     const blob = await resp.blob();
@@ -849,7 +1294,6 @@ export function AiVideoView({
         res,
         'Gagal mengimpor sampel ke VoiceStudio.'
       );
-      clearLocalAiRuntimeCache();
       await probeLocalEngines(undefined, true);
       if (data.id) {
         setVoiceName(data.id);
@@ -869,6 +1313,7 @@ export function AiVideoView({
     const syncedScenes = flushPendingNarrations(targetScenes);
     if (!syncedScenes.length) return null;
     setBusy(true);
+    setActivePipelineStage('voice');
     const ctrl = new AbortController();
     abortControllerRef.current = ctrl;
     const activePreset =
@@ -884,7 +1329,13 @@ export function AiVideoView({
         .fill(null)
         .map((_, idx) => voices[idx] ?? null);
 
-      const concurrency = 3;
+      const route = resolveVideoAiExecution({
+        isRunningDesktop,
+        runtime: localStatus,
+        requestedScriptEngine: aiProvider,
+        requestedVoiceEngine: voiceProvider,
+      });
+      const concurrency = route.voiceProvider === 'gemini' ? 1 : 3;
       let cursor = 0;
       const runWorker = async () => {
         while (!ctrl.signal.aborted) {
@@ -934,6 +1385,7 @@ export function AiVideoView({
       if (abortControllerRef.current === ctrl) {
         abortControllerRef.current = null;
       }
+      setActivePipelineStage(null);
       setBusy(false);
     }
   };
@@ -951,16 +1403,25 @@ export function AiVideoView({
     }
     setPreviewPlaying(false);
     setBusy(true);
+    setActivePipelineStage('render');
     window.paijoDesktop?.setRenderActive?.(true);
     const ctrl = new AbortController();
     abortControllerRef.current = ctrl;
     setProgressPct(80);
-    setProgressLabel('4/4 · Merangkai frame & audio');
-    setStatusText('Merender video AI 9:16 secara real-time…');
+    const ffmpegAvailable = Boolean(localStatus?.binaries?.ffmpeg?.available);
+    const modeDesc =
+      renderEngineMode === 'desktop_ffmpeg' || (renderEngineMode === 'auto' && isRunningDesktop && ffmpegAvailable)
+        ? 'FFmpeg Desktop Turbo'
+        : renderEngineMode === 'webcodecs_turbo' || (renderEngineMode === 'auto' && isWebCodecsRenderSupported())
+          ? 'WebCodecs Turbo'
+          : 'MediaRecorder';
+    setProgressLabel(`4/4 · Merangkai frame & audio (${modeDesc})`);
+    setStatusText(`Merender video AI ${aspectRatio} via ${modeDesc}…`);
 
     try {
       const result = await renderAiVideo({
         timeline: tl,
+        aspectRatio,
         visualEffect,
         transitionStyle,
         includeCaptions,
@@ -968,10 +1429,15 @@ export function AiVideoView({
         audioGain: audioGainPct / 100,
         enhanceAudio,
         exportFormat,
+        renderEngineMode,
+        isDesktop: isRunningDesktop,
+        ffmpegAvailable,
+        localTierId: isRunningDesktop ? localStatus?.resourcePolicy?.selectedTierId : undefined,
         signal: ctrl.signal,
-        onProgress: (pct, sec, tot) => {
+        onProgress: (pct, sec, tot, speedFactor) => {
           setProgressPct(80 + pct * 0.2);
-          setProgressLabel(`4/4 · Merender ${sec.toFixed(1)}s / ${tot.toFixed(1)}s`);
+          const speedTag = speedFactor && speedFactor > 0.2 ? ` (${speedFactor.toFixed(1)}x cepat)` : '';
+          setProgressLabel(`4/4 · Merender ${sec.toFixed(1)}s / ${tot.toFixed(1)}s${speedTag}`);
           setPreviewSec(sec);
         },
       });
@@ -984,7 +1450,7 @@ export function AiVideoView({
             URL.revokeObjectURL(prev.url);
           } catch {}
         }
-        return { ...result, srtText };
+        return { ...result, srtText, aspectRatio };
       });
 
       const slug =
@@ -993,7 +1459,7 @@ export function AiVideoView({
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '')
           .slice(0, 48) || 'ai-video';
-      const filename = `${slug}-9x16.${result.ext}`;
+      const filename = `${slug}-${ratioSpec.fileTag}.${result.ext}`;
 
       const projectTitle = title || 'Video AI Otomatis';
       onRegisterExport({
@@ -1003,23 +1469,30 @@ export function AiVideoView({
         url: result.url,
         filename,
         ext: result.ext,
-        rangeText: `0:00–${formatClock(result.durationSec)}`,
+        rangeText: `0:00-${formatClock(result.durationSec)}`,
         durationSec: result.durationSec,
         sizeBytes: result.sizeBytes,
         label: projectTitle,
         sourceLabel: 'Video AI Otomatis',
         captionText: syncedScenes.map((s) => s.narration).filter(Boolean).slice(0, 2).join(' '),
+        aspectRatio,
+        renderSpeedFactor: result.renderSpeedFactor,
         createdAt: Date.now(),
       });
 
+      const finalSpeedTag =
+        result.renderSpeedFactor >= 1.1
+          ? ` · ${result.renderSpeedFactor.toFixed(1)}x real-time (${result.codecLabel || result.engineUsed})`
+          : '';
       setProgressPct(100);
-      setProgressLabel('Selesai · Video AI siap diunduh');
-      setStatusText('Video AI berhasil dibuat dan masuk ke Galeri Hasil Ekspor!');
+      setProgressLabel(`Selesai${finalSpeedTag}`);
+      setStatusText(`Video AI berhasil dibuat${finalSpeedTag} dan masuk ke Galeri Hasil Ekspor!`);
     } catch (err) {
       setStatusText(err instanceof Error ? err.message : String(err));
     } finally {
       window.paijoDesktop?.setRenderActive?.(false);
       abortControllerRef.current = null;
+      setActivePipelineStage(null);
       setBusy(false);
     }
   };
@@ -1027,27 +1500,33 @@ export function AiVideoView({
   const handleRunAll = async () => {
     const sc = await generateScript();
     if (!sc) return;
-    const fr = await generateFrames(sc);
-    if (!fr) return;
-    const voiceRes = await generateAllVoices(sc);
+    const imgRes = await generateAllSceneImages(sc);
+    if (!imgRes) return;
+    const voiceRes = await generateAllVoices(imgRes.scenes);
     if (voiceRes?.aborted) return;
-    const vc = voiceRes?.tracks || new Array(sc.length).fill(null);
-    await renderFinalVideo(sc, fr, vc);
+    const vc = voiceRes?.tracks || new Array(imgRes.scenes.length).fill(null);
+    await renderFinalVideo(imgRes.scenes, imgRes.frames, vc);
   };
 
   const handleSceneImageUpload = async (idx: number, file: File) => {
     const url = URL.createObjectURL(file);
     const nextScenes = scenes.map((sc, i) => {
       if (i !== idx) return sc;
-      if (sc.customImageUrl) {
+      if (sc.customImageUrl && sc.customImageUrl.startsWith('blob:')) {
         try {
           URL.revokeObjectURL(sc.customImageUrl);
         } catch {}
       }
-      return { ...sc, customImageUrl: url };
+      return {
+        ...sc,
+        customImageUrl: url,
+        imageSource: 'manual_upload' as const,
+        imageStatus: 'ready' as const,
+        imageError: undefined,
+      };
     });
     setScenes(nextScenes);
-    const updatedFrame = await renderSceneFrame(nextScenes[idx], idx, nextScenes.length, theme);
+    const updatedFrame = await renderSceneFrame(nextScenes[idx], idx, nextScenes.length, theme, aspectRatio);
     setFrames((prev) => {
       const next = [...prev];
       next[idx] = updatedFrame;
@@ -1105,94 +1584,141 @@ export function AiVideoView({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[316px_minmax(0,1fr)] gap-6 items-start">
-      {/* Left Sticky 9:16 AI Video Preview */}
+      {/* Left Sticky AI Video Preview */}
       <aside className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-4 flex flex-col items-center gap-3 lg:sticky lg:top-20">
-        <div className="w-full text-center text-xs font-semibold truncate pb-2 border-b border-[#1e3159] text-[#c7ff55]">
-          {title || t('ai.previewHeader')}
+        <div className="w-full flex items-center justify-between gap-2 pb-2 border-b border-[#1e3159]">
+          <div className="text-xs font-semibold truncate text-[#c7ff55] flex-1">
+            {title || trRatio('ai.previewHeader')}
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobilePreviewCollapsed((v) => !v)}
+            className="lg:hidden px-2 py-1 rounded bg-[#16264d] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            {mobilePreviewCollapsed ? (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                Tampilkan
+              </>
+            ) : (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                Lipat
+              </>
+            )}
+          </button>
         </div>
 
-        <canvas
-          ref={canvasRef}
-          width={720}
-          height={1280}
-          className="w-full max-w-[264px] aspect-[9/16] bg-[#070e20] border border-[#2a4173] rounded-xl block"
-        />
-
-        <div className="w-full space-y-2">
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              disabled={!frames.length}
-              onClick={() => {
-                if (previewSec >= totalSec - 0.1) setPreviewSec(0);
-                setPreviewPlaying((p) => !p);
-              }}
-              className="py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
-            >
-              {previewPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {previewPlaying ? t('studio.pause') : t('ai.previewBtn')}
-            </button>
-            <button
-              type="button"
-              disabled={!frames.length}
-              onClick={() => {
-                setPreviewPlaying(false);
-                setPreviewSec(0);
-              }}
-              className="py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] disabled:opacity-40 cursor-pointer"
-            >
-              {t('ai.startBtn')}
-            </button>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={1000}
-            disabled={!frames.length || totalSec <= 0}
-            value={totalSec ? Math.round((previewSec / totalSec) * 1000) : 0}
-            onChange={(e) => {
-              schedulePreviewScrub((Number(e.target.value) / 1000) * totalSec);
-            }}
-            className="w-full cursor-pointer disabled:opacity-40"
+        <div className={`w-full flex flex-col items-center gap-3 ${mobilePreviewCollapsed ? 'hidden lg:flex' : ''}`}>
+          <canvas
+            ref={canvasRef}
+            width={ratioSpec.width}
+            height={ratioSpec.height}
+            style={{ aspectRatio: ratioSpec.cssAspect }}
+            className={`w-full bg-[#070e20] border border-[#2a4173] rounded-xl block ${
+              aspectRatio === '9:16'
+                ? 'max-w-[248px]'
+                : aspectRatio === '4:5'
+                  ? 'max-w-[276px]'
+                  : 'max-w-full'
+            }`}
           />
-          <div className="text-[11px] font-mono tabular-nums text-[#93a7cc] text-center">
-            {totalSec > 0
-              ? `${formatClock(previewSec)} / ${formatClock(totalSec)}`
-              : t('ai.previewHint')}
-          </div>
-        </div>
 
-        {finalVideo && (
-          <div className="w-full pt-3 border-t border-[#1e3159] space-y-2.5">
-            <div className="text-xs font-bold text-emerald-400">{t('ai.finalReady')}</div>
-            <video
-              src={finalVideo.url}
-              controls
-              playsInline
-              className="w-full aspect-[9/16] rounded-lg bg-[#040915]"
-            />
-            <a
-              href={finalVideo.url}
-              download={`video-ai.${finalVideo.ext}`}
-              className="w-full py-2 px-3 rounded-lg bg-[#c7ff55] hover:bg-[#d6ff7d] text-[#111507] text-xs font-bold inline-flex items-center justify-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {t('ai.downloadMb', { mb: (finalVideo.sizeBytes / (1024 * 1024)).toFixed(1) })}
-            </a>
-            <button
-              type="button"
-              onClick={() => {
-                const file = new File([finalVideo.blob], `video-ai.${finalVideo.ext}`, {
-                  type: finalVideo.blob.type || 'video/webm',
-                });
-                onSendToStudio(file, finalVideo.srtText, title || t('nav.aiVideo'));
-              }}
-              className="w-full py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white cursor-pointer"
-            >
-              {t('ai.sendToStudio')}
-            </button>
+          <div className="text-[11px] font-mono tabular-nums text-[#93a7cc]">
+            {ratioSpec.label} · {ratioSpec.width}×{ratioSpec.height} · {ratioSpec.shortDesc}
           </div>
-        )}
+
+          <div className="w-full space-y-2">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={!frames.length}
+                onClick={() => {
+                  if (previewSec >= totalSec - 0.1) setPreviewSec(0);
+                  setPreviewPlaying((p) => !p);
+                }}
+                className="min-h-[44px] sm:min-h-0 py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
+              >
+                {previewPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {previewPlaying ? t('studio.pause') : t('ai.previewBtn')}
+              </button>
+              <button
+                type="button"
+                disabled={!frames.length}
+                onClick={() => {
+                  setPreviewPlaying(false);
+                  setPreviewSec(0);
+                }}
+                className="min-h-[44px] sm:min-h-0 py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] disabled:opacity-40 cursor-pointer"
+              >
+                {t('ai.startBtn')}
+              </button>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1000}
+              disabled={!frames.length || totalSec <= 0}
+              value={totalSec ? Math.round((previewSec / totalSec) * 1000) : 0}
+              onChange={(e) => {
+                schedulePreviewScrub((Number(e.target.value) / 1000) * totalSec);
+              }}
+              className="w-full cursor-pointer disabled:opacity-40"
+            />
+            <div className="text-[11px] font-mono tabular-nums text-[#93a7cc] text-center">
+              {totalSec > 0
+                ? `${formatClock(previewSec)} / ${formatClock(totalSec)}`
+                : t('ai.previewHint')}
+            </div>
+          </div>
+
+          {finalVideo && (
+            <div className="w-full pt-3 border-t border-[#1e3159] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-bold text-emerald-400">
+                <span>
+                  {t('ai.finalReady')} ({finalVideo.aspectRatio})
+                </span>
+                {finalVideo.renderSpeedFactor && finalVideo.renderSpeedFactor >= 1.1 && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/60 text-[10px] font-mono tabular-nums">
+                    {finalVideo.renderSpeedFactor.toFixed(1)}x cepat
+                  </span>
+                )}
+              </div>
+              <video
+                src={finalVideo.url}
+                controls
+                playsInline
+                style={{ aspectRatio: getAiAspectRatioSpec(finalVideo.aspectRatio).cssAspect }}
+                className="w-full rounded-lg bg-[#040915]"
+              />
+              <a
+                href={finalVideo.url}
+                download={`video-ai-${getAiAspectRatioSpec(finalVideo.aspectRatio).fileTag}.${finalVideo.ext}`}
+                className="min-h-[44px] sm:min-h-0 w-full py-2 px-3 rounded-lg bg-[#c7ff55] hover:bg-[#d6ff7d] text-[#111507] text-xs font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {t('ai.downloadMb', { mb: (finalVideo.sizeBytes / (1024 * 1024)).toFixed(1) })}
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  const finalSpec = getAiAspectRatioSpec(finalVideo.aspectRatio);
+                  const file = new File(
+                    [finalVideo.blob],
+                    `video-ai-${finalSpec.fileTag}.${finalVideo.ext}`,
+                    {
+                      type: finalVideo.blob.type || 'video/webm',
+                    }
+                  );
+                  onSendToStudio(file, finalVideo.srtText, title || t('nav.aiVideo'));
+                }}
+                className="min-h-[44px] sm:min-h-0 w-full py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white cursor-pointer"
+              >
+                {t('ai.sendToStudio')}
+              </button>
+            </div>
+          )}
+        </div>
       </aside>
 
       {/* Right 4-Stage Pipeline */}
@@ -1234,7 +1760,7 @@ export function AiVideoView({
                 </div>
                 <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-1">
                   <div className="font-bold text-[#c7ff55]">{t('ai.step3Title')}</div>
-                  <p className="text-[#b8c7e3] leading-relaxed">{t('ai.step3Desc')}</p>
+                  <p className="text-[#b8c7e3] leading-relaxed">{trRatio('ai.step3Desc')}</p>
                 </div>
                 <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-1">
                   <div className="font-bold text-[#c7ff55]">{t('ai.step4Title')}</div>
@@ -1253,225 +1779,143 @@ export function AiVideoView({
               <h2 className="text-sm font-bold text-white">{t('ai.stage1Title')}</h2>
               <p className="text-xs text-[#93a7cc] mt-0.5">{t('ai.stage1Desc')}</p>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleRunAll}
-              className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {t('ai.runAllBtn')}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {(prompt.trim() || scenes.length > 0) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleResetProject()}
+                  className="min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] disabled:opacity-40 text-xs font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset Projek
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleRunAll}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Clapperboard className="w-3.5 h-3.5" />
+                {t('ai.runAllBtn')}
+              </button>
+            </div>
           </div>
 
-          {/* Desktop-only Local AI Panel vs Web API-Key Cloud Info */}
+          {/* Desktop-only Local AI Panel + Hardware Scanner + 80-90% RAM Cap vs Web API-Key Cloud Info */}
           {isRunningDesktop ? (
-            <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <DesktopAiControlPanel
+              localStatus={localStatus}
+              checkingLocal={checkingLocal}
+              aiProvider={aiProvider}
+              voiceProvider={voiceProvider}
+              localModel={localModel}
+              localEndpoint={localEndpoint}
+              onChangeAiProvider={setAiProvider}
+              onChangeVoiceProvider={setVoiceProvider}
+              onChangeLocalModel={setLocalModel}
+              onChangeLocalEndpoint={setLocalEndpoint}
+              onRefreshRuntime={(force) => probeLocalEngines(undefined, Boolean(force))}
+              onStatusMessage={setStatusText}
+              externalCloudConfig={desktopCloudConfig}
+              externalOpenTierTick={desktopTierModalTick}
+              onOpenApiKeyMenu={onOpenApiKeyMenu}
+            />
+          ) : (
+            <div className="space-y-3">
+              <AiApiKeyBox
+                defaultOpen
+                onStatusMessage={setStatusText}
+              />
+              <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Cpu className="w-4 h-4 text-[#c7ff55] shrink-0" />
-                  <span className="text-xs font-bold text-white truncate">
-                    {t('ai.localEngineTitle')}
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/60 text-[10.5px] font-semibold text-emerald-300 shrink-0">
-                    {t('ai.localReadyBadge')}
+                  <Film className="w-4 h-4 text-[#c7ff55] shrink-0" />
+                  <span className="text-[11px] text-[#93a7cc]">
+                    Status server default:{' '}
+                    <strong className={webApiReady ? 'text-emerald-300' : 'text-amber-200'}>
+                      {webApiReady ? 'Siap (Opsional)' : 'Gunakan API Key Pribadi di atas'}
+                    </strong>
+                    {' · '}Jelajahi profil AI lokal Desktop:
                   </span>
                 </div>
                 <button
                   type="button"
-                  disabled={checkingLocal}
-                  onClick={() => {
-                    clearLocalAiRuntimeCache();
-                    void probeLocalEngines(undefined, true);
-                  }}
-                  className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  onClick={() => setWebTierModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className={`w-3 h-3 ${checkingLocal ? 'animate-spin' : ''}`} />
-                  {t('ai.localRefreshBtn')}
+                  <SlidersHorizontal className="w-3 h-3" />
+                  Local AI Tier Selector
                 </button>
               </div>
-
-              <div className="flex flex-wrap gap-1.5 text-[11px]">
-                <span className="px-2 py-0.5 rounded border border-emerald-700/60 bg-emerald-950/40 text-emerald-300">
-                  ● {t('ai.statusBuiltinReady')}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded border ${
-                    localStatus?.ollama.available
-                      ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                      : 'border-[#2a4173] bg-[#070e20] text-[#93a7cc]'
-                  }`}
-                >
-                  ●{' '}
-                  {localStatus?.ollama.available
-                    ? t('ai.statusOllamaReady', { count: localStatus.ollama.models.length })
-                    : t('ai.statusOllamaOff')}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded border ${
-                    localStatus?.openaiLocal.available
-                      ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                      : 'border-[#2a4173] bg-[#070e20] text-[#93a7cc]'
-                  }`}
-                >
-                  ●{' '}
-                  {localStatus?.openaiLocal.available
-                    ? t('ai.statusOpenAiReady')
-                    : t('ai.statusOpenAiOff')}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded border ${
-                    localStatus?.localTts.voiceStudioAvailable
-                      ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                      : 'border-[#2a4173] bg-[#070e20] text-[#93a7cc]'
-                  }`}
-                >
-                  ●{' '}
-                  {localStatus?.localTts.voiceStudioAvailable
-                    ? t('ai.statusVoiceStudioReady', {
-                        count: localStatus.localTts.voiceStudioProfilesCount || 0,
-                      })
-                    : t('ai.statusVoiceStudioOff')}
-                </span>
-                {localStatus?.binaries && (
-                  <>
-                    <span
-                      className={`px-2 py-0.5 rounded border ${
-                        localStatus.binaries.ffmpeg.available
-                          ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                          : 'border-[#2a4173] bg-[#070e20] text-[#93a7cc]'
-                      }`}
-                    >
-                      ●{' '}
-                      {localStatus.binaries.ffmpeg.available
-                        ? `FFmpeg${localStatus.binaries.ffmpeg.optimized ? ' (Optimized)' : ''}`
-                        : 'FFmpeg (Browser WebCodecs)'}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded border ${
-                        localStatus.binaries.whisper.available
-                          ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                          : 'border-[#2a4173] bg-[#070e20] text-[#93a7cc]'
-                      }`}
-                    >
-                      ●{' '}
-                      {localStatus.binaries.whisper.available
-                        ? `Whisper (${localStatus.binaries.whisper.binaryName || 'CLI'})`
-                        : 'Whisper CLI (Opsional)'}
-                    </span>
-                  </>
-                )}
-                {localStatus?.localTts && (
-                  <span className="px-2 py-0.5 rounded border border-emerald-700/60 bg-emerald-950/40 text-emerald-300">
-                    ● {t('ai.statusSpeechReady', { engine: localStatus.localTts.osEngineName })}
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] text-[#b8c7e3] mb-1">
-                    {t('ai.scriptEngineLabel')}
-                  </label>
-                  <select
-                    value={aiProvider}
-                    onChange={(e) => setAiProvider(e.target.value as ScriptEngineId)}
-                    className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs"
-                  >
-                    <option value="local_auto">{t('ai.engineLocalAuto')}</option>
-                    <option value="local_builtin">{t('ai.engineLocalBuiltin')}</option>
-                    <option value="local_ollama">{t('ai.engineLocalOllama')}</option>
-                    <option value="local_openai">{t('ai.engineLocalOpenAi')}</option>
-                    <option value="gemini">{t('ai.engineGeminiCloud')}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-[#b8c7e3] mb-1">
-                    {t('ai.voiceEngineLabel')}
-                  </label>
-                  <select
-                    value={voiceProvider}
-                    onChange={(e) => setVoiceProvider(e.target.value as VoiceEngineId)}
-                    className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs"
-                  >
-                    <option value="local_auto">{t('ai.voiceLocalAuto')}</option>
-                    <option value="local_voicestudio">{t('ai.voiceLocalVoiceStudio')}</option>
-                    <option value="local_tts">{t('ai.voiceLocalTts')}</option>
-                    <option value="local_cadence">{t('ai.voiceLocalCadence')}</option>
-                    <option value="gemini">{t('ai.voiceGeminiCloud')}</option>
-                  </select>
-                </div>
-              </div>
-
-              {(aiProvider === 'local_ollama' || aiProvider === 'local_openai') && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
-                  <div>
-                    <label className="block text-[11px] text-[#b8c7e3] mb-1">
-                      {t('ai.localModelLabel')}
-                    </label>
-                    <input
-                      type="text"
-                      list="paijo-local-models"
-                      value={localModel}
-                      onChange={(e) => setLocalModel(e.target.value)}
-                      placeholder={
-                        aiProvider === 'local_ollama'
-                          ? localStatus?.ollama.models[0] || 'llama3.2 / qwen2.5'
-                          : localStatus?.openaiLocal.models[0] || 'local-model'
-                      }
-                      className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#ff6b00]"
-                    />
-                    <datalist id="paijo-local-models">
-                      {(aiProvider === 'local_ollama'
-                        ? localStatus?.ollama.models || []
-                        : localStatus?.openaiLocal.models || []
-                      ).map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#b8c7e3] mb-1">
-                      {t('ai.localEndpointLabel')}
-                    </label>
-                    <input
-                      type="text"
-                      value={localEndpoint}
-                      onChange={(e) => setLocalEndpoint(e.target.value)}
-                      placeholder={
-                        aiProvider === 'local_ollama'
-                          ? localStatus?.ollama.endpoint || 'http://127.0.0.1:11434'
-                          : localStatus?.openaiLocal.endpoint || 'http://127.0.0.1:1234/v1'
-                      }
-                      className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#ff6b00]"
-                    />
-                  </div>
-                </div>
-              )}
+              <LocalAiTierModal
+                open={webTierModalOpen}
+                onClose={() => setWebTierModalOpen(false)}
+                isDesktop={false}
+                tiers={[]}
+                ramCapPct={85}
+                activeTierId={webPreviewTierId}
+                activeModel=""
+                onApplyTier={(tier, selectedModel) => {
+                  setWebPreviewTierId(tier.id);
+                  setStatusText(
+                    `Pratinjau Tier AI Lokal: ${tier.shortTierLabel} (${selectedModel}), tersedia langsung di aplikasi Desktop Windows.`
+                  );
+                }}
+              />
             </div>
-          ) : (
-            <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3.5 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Sparkles className="w-4 h-4 text-[#c7ff55] shrink-0" />
-                  <span className="text-xs font-bold text-white truncate">
-                    {t('ai.webCloudTitle')}
-                  </span>
-                </div>
-                <span
-                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 ${
-                    webApiReady
-                      ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
-                      : 'bg-amber-950/50 border-amber-700/60 text-amber-200'
-                  }`}
-                >
-                  {webApiReady ? t('ai.webCloudReady') : t('ai.webCloudMissing')}
-                </span>
-              </div>
-              <p className="text-[11.5px] text-[#93a7cc] leading-relaxed">
-                {t('ai.webCloudDesc')}
-              </p>
-            </div>
+          )}
+
+          {/* Real-Time CPU / GPU / RAM Hardware Monitor (Desktop App Only) */}
+          {isRunningDesktop && (
+            <HardwareMonitor
+              pipelineStage={
+                activePipelineStage ?? (previewPlaying ? 'preview' : 'idle')
+              }
+                pipelineStageLabel={
+                activePipelineStage
+                  ? progressLabel || 'Memproses Video AI…'
+                  : previewPlaying
+                    ? `Pratinjau ${aspectRatio} 30 FPS`
+                    : 'Siaga'
+              }
+              pipelineBusy={busy || previewPlaying}
+              pipelineProgressPct={progressPct}
+              activeEngineLabel={(() => {
+                const resolved = resolveVideoAiExecution({
+                  isRunningDesktop: true,
+                  runtime: localStatus,
+                  requestedScriptEngine: aiProvider,
+                  requestedVoiceEngine: voiceProvider,
+                  hasActiveCloudKey: hasActiveDesktopUserKey,
+                  cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
+                });
+                if (resolved.scriptProvider === 'gemini') {
+                  return `AI Cloud (${activeCloudPreset.shortLabel})`;
+                }
+                if (resolved.scriptProvider === 'local_ollama') return 'Ollama Lokal';
+                if (resolved.scriptProvider === 'local_openai') return 'LM Studio Lokal';
+                if (resolved.scriptProvider === 'local_builtin') return 'AI Bawaan Desktop';
+                return 'Auto Lokal Desktop';
+              })()}
+              activeModelLabel={
+                hasActiveDesktopUserKey && aiProvider === 'local_auto'
+                  ? desktopCloudConfig?.model || byokConfig.prefs.model || activeCloudPreset.defaultModel
+                  : localModel || localStatus?.ollama.models[0] || ''
+              }
+              sceneCount={scenes.length}
+              totalDurationSec={totalSec}
+              visualEffect={visualEffect}
+              transitionStyle={transitionStyle}
+              exportFormat={exportFormat}
+              ramCapPct={localStatus?.resourcePolicy?.ramCapPct || 85}
+              activeTierId={
+                localStatus?.resourcePolicy?.selectedTierId || 'tier_optimal_16g_4g'
+              }
+              aspectRatio={aspectRatio}
+              isDesktop={true}
+              onOpenTierSelector={() => setDesktopTierModalTick((v) => v + 1)}
+            />
           )}
 
           <textarea
@@ -1479,8 +1923,74 @@ export function AiVideoView({
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
             placeholder={t('ai.promptPlaceholder')}
-            className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg p-3 text-xs leading-relaxed focus:outline-none focus:border-[#ff6b00]"
+            className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg p-3 text-xs leading-relaxed focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
           />
+
+          {/* Video Aspect Ratio Selector */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-[11px] font-semibold text-[#b8c7e3]">
+                Rasio &amp; Resolusi Video AI
+              </label>
+              <span className="text-[11px] font-mono tabular-nums text-[#93a7cc]">
+                {ratioSpec.width}×{ratioSpec.height} · {ratioSpec.platformHint}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Pilih rasio aspek video AI"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+            >
+              {AI_ASPECT_RATIOS.map((opt) => {
+                const selected = aspectRatio === opt.id;
+                const boxDims =
+                  opt.id === '16:9'
+                    ? 'w-5 h-3'
+                    : opt.id === '1:1'
+                      ? 'w-4 h-4'
+                      : opt.id === '4:5'
+                        ? 'w-3.5 h-4'
+                        : 'w-2.5 h-4';
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={selected}
+                    onClick={() => void handleSelectAspectRatio(opt.id)}
+                    className={`rounded-lg border px-2.5 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                      selected
+                        ? 'bg-[#142347] border-[#c7ff55]'
+                        : 'bg-[#0c1733] border-[#1e3159] hover:border-[#2a4173]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="w-6 h-5 flex items-center justify-center shrink-0"
+                    >
+                      <span
+                        className={`block rounded-[2px] border-2 ${boxDims} ${
+                          selected ? 'border-[#c7ff55] bg-[#c7ff55]/15' : 'border-[#8ca3cf]'
+                        }`}
+                      />
+                    </span>
+                    <span className="min-w-0">
+                      <span
+                        className={`block text-xs font-mono font-bold leading-tight ${
+                          selected ? 'text-[#c7ff55]' : 'text-[#f1f5fc]'
+                        }`}
+                      >
+                        {opt.label}
+                      </span>
+                      <span className="block text-[10.5px] text-[#93a7cc] truncate">
+                        {opt.shortDesc}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
@@ -1561,13 +2071,18 @@ export function AiVideoView({
         {/* Stage 2 & 3: Scene Cards + Visuals + Voice */}
         <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-bold text-white">{t('ai.stage23Title')}</h2>
+            <div>
+              <h2 className="text-sm font-bold text-white">{t('ai.stage23Title')}</h2>
+              <p className="text-[11px] text-[#93a7cc] mt-0.5">
+                Gambar adegan otomatis dikonversi ke video akhir sesuai tema, rasio, efek, dan voice pilihan Anda.
+              </p>
+            </div>
             <div className="flex flex-wrap gap-2">
               {busy && abortControllerRef.current && (
                 <button
                   type="button"
                   onClick={() => abortControllerRef.current?.abort()}
-                  className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-red-950/50 border border-[#2a4173] text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-red-950/50 border border-[#2a4173] text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   {t('ai.cancelBtn')}
@@ -1576,20 +2091,67 @@ export function AiVideoView({
               <button
                 type="button"
                 disabled={busy || scenes.length === 0}
-                onClick={() => generateFrames()}
-                className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+                onClick={() => void generateAllSceneImages()}
+                className="min-h-[44px] sm:min-h-0 px-3.5 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
               >
-                {t('ai.renderVisualBtn')}
+                <Wand2 className="w-3.5 h-3.5" />
+                Generate Gambar AI
+              </button>
+              <button
+                type="button"
+                disabled={busy || scenes.length === 0}
+                onClick={() => generateFrames()}
+                className="min-h-[44px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+              >
+                {trRatio('ai.renderVisualBtn')}
               </button>
               <button
                 type="button"
                 disabled={busy || scenes.length === 0}
                 onClick={() => generateAllVoices()}
-                className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
               >
                 {t('ai.genVoiceBtn')}
               </button>
             </div>
+          </div>
+
+          <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+            <div>
+              <label className="block text-[11px] text-[#b8c7e3] mb-1">
+                Mesin Pembuat Gambar Adegan AI
+              </label>
+              <select
+                value={imageEngineMode}
+                onChange={(e) => setImageEngineMode(e.target.value as AiImageEngineMode)}
+                className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs"
+              >
+                <option value="auto">Auto (AI Vektor + Studio Art Gratis)</option>
+                <option value="studio_art">Studio Art Kanvas (Instan &amp; Offline)</option>
+                <option value="ai_vector">AI Vektor Grafis (Gemini Teks)</option>
+                {isRunningDesktop && (
+                  <option value="local_image">Server Gambar Lokal (A1111 / Comfy / OpenAI)</option>
+                )}
+              </select>
+            </div>
+            {isRunningDesktop && imageEngineMode === 'local_image' ? (
+              <div>
+                <label className="block text-[11px] text-[#b8c7e3] mb-1">
+                  Endpoint Server Gambar Lokal
+                </label>
+                <input
+                  type="text"
+                  value={localImageEndpoint}
+                  onChange={(e) => setLocalImageEndpoint(e.target.value)}
+                  placeholder="http://127.0.0.1:7860"
+                  className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs font-mono"
+                />
+              </div>
+            ) : (
+              <div className="text-[11px] text-[#93a7cc] leading-relaxed">
+                Otomatis menyesuaikan motif visual naskah, palet tema <strong className="text-[#dce6f7]">{theme}</strong>, dan ukuran rasio <strong className="text-[#dce6f7]">{ratioSpec.width}×{ratioSpec.height}</strong>.
+              </div>
+            )}
           </div>
 
           <div className="space-y-3">
@@ -1757,24 +2319,56 @@ export function AiVideoView({
                 return (
                   <div
                     key={idx}
-                    className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3 grid grid-cols-[74px_minmax(0,1fr)] gap-3 items-start"
+                    className={`bg-[#0c1733] border border-[#1e3159] rounded-xl p-3 grid gap-3 items-start ${
+                      aspectRatio === '16:9'
+                        ? 'grid-cols-[124px_minmax(0,1fr)]'
+                        : aspectRatio === '1:1'
+                          ? 'grid-cols-[96px_minmax(0,1fr)]'
+                          : aspectRatio === '4:5'
+                            ? 'grid-cols-[84px_minmax(0,1fr)]'
+                            : 'grid-cols-[74px_minmax(0,1fr)]'
+                    }`}
                   >
-                    <div className="w-[74px] aspect-[9/16] rounded-lg bg-[#070e20] border border-[#2a4173] overflow-hidden flex items-center justify-center text-[10px] text-[#6d83ad] text-center p-1">
+                    <div
+                      style={{ aspectRatio: ratioSpec.cssAspect }}
+                      className="relative w-full rounded-lg bg-[#070e20] border border-[#2a4173] overflow-hidden flex items-center justify-center text-[10px] text-[#8ca3cf] text-center p-1"
+                    >
                       {frame ? (
                         <img src={frame.dataUrl} alt={sc.visualTitle} className="w-full h-full object-cover" />
                       ) : (
                         <span>{t('ai.notRendered')}</span>
                       )}
+                      {sc.imageStatus === 'generating' && (
+                        <span className="absolute inset-0 bg-[#070e20]/75 flex items-center justify-center text-[10px] font-bold text-[#c7ff55]">
+                          Membuat…
+                        </span>
+                      )}
                     </div>
 
                     <div className="space-y-2 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <strong className="text-white truncate">
-                          {String(idx + 1).padStart(2, '0')}. {sc.visualTitle}
-                        </strong>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <strong className="text-white truncate">
+                            {String(idx + 1).padStart(2, '0')}. {sc.visualTitle}
+                          </strong>
+                        </div>
                         <span className="font-mono tabular-nums text-[11px] text-[#93a7cc]">
                           {sc.timestampLabel} ·{' '}
                           {voice ? `${voice.durationSec.toFixed(1)}s (${voice.source === 'microphone' ? 'Mik' : 'TTS'})` : `${sc.durationSec}s`}
+                          {sc.imageSource && (
+                            <span className="text-[#c7ff55] font-semibold">
+                              {' '}·{' '}
+                              {sc.imageSource === 'studio_art'
+                                ? 'Studio Art'
+                                : sc.imageSource === 'ai_vector'
+                                  ? 'AI Vektor'
+                                  : sc.imageSource === 'ai_raster'
+                                    ? 'AI Gambar'
+                                    : sc.imageSource === 'local_image'
+                                      ? 'Lokal AI'
+                                      : 'Manual'}
+                            </span>
+                          )}
                         </span>
                       </div>
 
@@ -1786,7 +2380,16 @@ export function AiVideoView({
                       />
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <label className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#e4ecfa] inline-flex items-center gap-1 cursor-pointer">
+                        <button
+                          type="button"
+                          disabled={busy || sc.imageStatus === 'generating'}
+                          onClick={() => void generateOneSceneImage(idx, flushPendingNarrations(scenes))}
+                          className="min-h-[44px] sm:min-h-0 px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Wand2 className="w-3 h-3" />
+                          {sc.customImageUrl ? 'Buat Ulang Gambar' : 'Gambar AI'}
+                        </button>
+                        <label className="min-h-[44px] sm:min-h-0 px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#e4ecfa] inline-flex items-center gap-1 cursor-pointer">
                           <ImagePlus className="w-3 h-3" />
                           {frame?.isCustom ? t('ai.replaceImage') : t('ai.uploadImage')}
                           <input
@@ -1819,7 +2422,7 @@ export function AiVideoView({
                               setStatusText(err instanceof Error ? err.message : String(err));
                             }
                           }}
-                          className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#e4ecfa] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                          className="min-h-[38px] sm:min-h-0 px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#e4ecfa] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
                         >
                           <Volume2 className="w-3 h-3" />
                           {t('ai.sceneVoiceBtn')}
@@ -1827,7 +2430,7 @@ export function AiVideoView({
                         <button
                           type="button"
                           onClick={() => handleToggleMic(idx)}
-                          className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                          className={`min-h-[38px] sm:min-h-0 px-2.5 py-1 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
                             isMic
                               ? 'bg-red-950/50 border-red-500 text-red-200'
                               : 'bg-[#16264d] hover:bg-[#1e3363] border-[#2a4173] text-[#e4ecfa]'
@@ -1851,7 +2454,7 @@ export function AiVideoView({
         {/* Stage 4: Video Editing & Render */}
         <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-bold text-white">{t('ai.stage4Title')}</h2>
+            <h2 className="text-sm font-bold text-white">{trRatio('ai.stage4Title')}</h2>
             <div className="flex items-center gap-2">
               {busy && abortControllerRef.current && (
                 <button
@@ -1867,7 +2470,7 @@ export function AiVideoView({
                 type="button"
                 disabled={busy || frames.length === 0}
                 onClick={() => renderFinalVideo()}
-                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold cursor-pointer"
               >
                 {t('ai.renderFinalBtn')}
               </button>
@@ -1888,6 +2491,7 @@ export function AiVideoView({
                 value={visualEffect}
                 onChange={setVisualEffect}
                 theme={theme}
+                aspectRatio={aspectRatio}
                 customFrames={frames}
               />
             </div>
@@ -1905,11 +2509,12 @@ export function AiVideoView({
                 value={transitionStyle}
                 onChange={setTransitionStyle}
                 theme={theme}
+                aspectRatio={aspectRatio}
                 customFrames={frames}
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
               <div>
                 <label className="block text-[11px] text-[#b8c7e3] mb-1">
                   {t('ai.audioGain')} (<span className="font-mono">{audioGainPct}%</span>)
@@ -1932,6 +2537,28 @@ export function AiVideoView({
                 >
                   <option value="webm">{t('studio.formatWebm')}</option>
                   <option value="mp4">{t('studio.formatMp4')}</option>
+                </select>
+              </div>
+              <div>
+                <label className="flex items-center gap-1 text-[11px] text-[#b8c7e3] mb-1">
+                  <Zap className="w-3 h-3 text-[#c7ff55]" />
+                  Mesin Render Cepat
+                </label>
+                <select
+                  value={renderEngineMode}
+                  onChange={(e) => setRenderEngineMode(e.target.value as AiRenderEngineMode)}
+                  className="w-full bg-[#0c1733] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs"
+                >
+                  <option value="auto">
+                    Auto ({isRunningDesktop && localStatus?.binaries?.ffmpeg?.available ? 'FFmpeg Desktop' : isWebCodecsRenderSupported() ? 'WebCodecs Turbo' : 'MediaRecorder'})
+                  </option>
+                  {isRunningDesktop && localStatus?.binaries?.ffmpeg?.available && (
+                    <option value="desktop_ffmpeg">FFmpeg Desktop (GPU / x264)</option>
+                  )}
+                  {isWebCodecsRenderSupported() && (
+                    <option value="webcodecs_turbo">WebCodecs Turbo (Non Real-Time)</option>
+                  )}
+                  <option value="realtime_recorder">MediaRecorder (1x Real-Time)</option>
                 </select>
               </div>
             </div>
@@ -1994,7 +2621,7 @@ export function AiVideoView({
             </div>
           )}
 
-          <div className="text-xs text-[#b8c7e3]">{statusText || t('ai.statusInitial')}</div>
+          <div className="text-xs text-[#b8c7e3]">{statusText || trRatio('ai.statusInitial')}</div>
         </section>
       </div>
     </div>

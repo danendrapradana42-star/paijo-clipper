@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Film, Loader2 } from 'lucide-react';
 import type {
+  AiAspectRatio,
   AiTheme,
   AiTransitionStyle,
   AiVisualEffect,
@@ -8,7 +9,7 @@ import type {
   SubtitleCue,
   SubtitleStyleId,
 } from '../types/clipper';
-import type { RenderedSceneFrame } from '../utils/aiPipeline';
+import { getAiAspectRatioSpec, type RenderedSceneFrame } from '../utils/aiPipeline';
 import { drawCaption } from '../utils/canvasRenderer';
 import {
   STYLE_OPTIONS,
@@ -25,33 +26,43 @@ let sharedStartMs = 0;
 
 function startSharedLoopIfNeeded() {
   if (typeof window === 'undefined' || sharedRafId || tickListeners.size === 0) return;
-  const reducedMotion =
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!sharedStartMs) sharedStartMs = performance.now();
-
-  if (reducedMotion) {
-    tickListeners.forEach((cb) => cb(1.15));
-    return;
-  }
 
   const loop = (now: number) => {
     if (tickListeners.size === 0) {
       sharedRafId = 0;
       return;
     }
-    if (!document.hidden && now - sharedLastDrawMs >= 42) {
+    sharedRafId = window.requestAnimationFrame(loop);
+    if (!document.hidden && now - sharedLastDrawMs >= 38) {
       sharedLastDrawMs = now;
       const sec = (now - sharedStartMs) / 1000;
-      tickListeners.forEach((cb) => cb(sec));
+      tickListeners.forEach((cb) => {
+        try {
+          cb(sec);
+        } catch {
+          // Isolate a single canvas draw error so all other preview clocks keep running
+        }
+      });
     }
-    sharedRafId = window.requestAnimationFrame(loop);
   };
   sharedRafId = window.requestAnimationFrame(loop);
 }
 
 function subscribePreviewClock(cb: TickListener): () => void {
   tickListeners.add(cb);
+  if (!sharedStartMs && typeof performance !== 'undefined') {
+    sharedStartMs = performance.now();
+  }
+  try {
+    const initialSec =
+      typeof performance !== 'undefined' && sharedStartMs
+        ? (performance.now() - sharedStartMs) / 1000
+        : 0;
+    cb(initialSec);
+  } catch {
+    // ignore initial frame error
+  }
   startSharedLoopIfNeeded();
   return () => {
     tickListeners.delete(cb);
@@ -132,51 +143,81 @@ function createSampleScenePair(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
 
-    // Glow focal orb
-    const cx = variant === 'horizon' ? W * 0.52 : W * 0.48;
-    const cy = variant === 'horizon' ? H * 0.42 : H * 0.36;
-    const radial = ctx.createRadialGradient(cx, cy, 4, cx, cy, W * 0.65);
-    radial.addColorStop(0, `${accent}66`);
-    radial.addColorStop(0.55, `${accent}1e`);
+    // Glow focal orb so zoom, pan, shake, and transitions read clearly
+    const cx = variant === 'horizon' ? W * 0.54 : W * 0.46;
+    const cy = variant === 'horizon' ? H * 0.43 : H * 0.39;
+    const radial = ctx.createRadialGradient(cx, cy, 4, cx, cy, W * 0.72);
+    radial.addColorStop(0, `${accent}99`);
+    radial.addColorStop(0.5, `${accent}36`);
     radial.addColorStop(1, 'transparent');
     ctx.fillStyle = radial;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle geometric focal subject so zoom/slide/fade motion is crisp & unmistakable
+    // High-contrast geometric focal subject & grid lines so every camera motion is unmistakable
     ctx.save();
     if (variant === 'horizon') {
-      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillStyle = `${accent}44`;
+      ctx.strokeStyle = `${accent}cc`;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(W * 0.5, H * 0.44, W * 0.22, 0, Math.PI * 2);
+      ctx.arc(W * 0.5, H * 0.45, W * 0.21, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner crisp core
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.arc(W * 0.5, H * 0.45, W * 0.09, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = 'rgba(7, 10, 18, 0.72)';
+      ctx.fillStyle = 'rgba(7, 10, 18, 0.82)';
       ctx.beginPath();
       ctx.moveTo(0, H * 0.78);
-      ctx.lineTo(W * 0.34, H * 0.54);
-      ctx.lineTo(W * 0.62, H * 0.66);
-      ctx.lineTo(W, H * 0.48);
+      ctx.lineTo(W * 0.34, H * 0.55);
+      ctx.lineTo(W * 0.62, H * 0.67);
+      ctx.lineTo(W, H * 0.49);
       ctx.lineTo(W, H);
       ctx.lineTo(0, H);
       ctx.closePath();
       ctx.fill();
     } else {
-      const bars = [0.22, 0.36, 0.28, 0.44, 0.32];
+      ctx.strokeStyle = `${accent}bb`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(W * 0.5, H * 0.27);
+      ctx.lineTo(W * 0.68, H * 0.42);
+      ctx.lineTo(W * 0.5, H * 0.57);
+      ctx.lineTo(W * 0.32, H * 0.42);
+      ctx.closePath();
+      ctx.fillStyle = `${accent}33`;
+      ctx.fill();
+      ctx.stroke();
+
+      const bars = [0.24, 0.38, 0.3, 0.46, 0.34];
       bars.forEach((hRatio, idx) => {
         const bw = W / 6;
         const bx = idx * (W / 5) + 4;
         const bh = H * hRatio;
-        ctx.fillStyle = idx % 2 === 0 ? 'rgba(255,255,255,0.1)' : 'rgba(8,14,28,0.65)';
+        ctx.fillStyle = idx % 2 === 0 ? 'rgba(255,255,255,0.2)' : 'rgba(8,14,28,0.8)';
         ctx.fillRect(bx, H - bh, bw, bh);
+        ctx.fillStyle = `${accent}88`;
+        ctx.fillRect(bx + 3, H - bh + 5, bw - 6, 3);
       });
     }
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+    // Crisp perspective reference markers (top-left/right brackets & vertical rule lines)
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
     ctx.lineWidth = 1;
     for (let y = 36; y < H; y += 36) {
       ctx.beginPath();
       ctx.moveTo(10, y);
       ctx.lineTo(W - 10, y);
+      ctx.stroke();
+    }
+    for (let x = 24; x < W; x += 32) {
+      ctx.beginPath();
+      ctx.moveTo(x, 60);
+      ctx.lineTo(x, H - 16);
       ctx.stroke();
     }
 
@@ -211,13 +252,13 @@ const VISUAL_EFFECT_ITEMS: Array<{
   label: string;
   desc: string;
 }> = [
-  { id: 'kenburns', label: 'Ken Burns', desc: 'Zoom halus + vignette' },
-  { id: 'cinematic', label: 'Sinematik', desc: 'Vignette & tone kontras' },
-  { id: 'pulse', label: 'Pulse Ritmis', desc: 'Denyut tempo dinamis' },
-  { id: 'pan_sweep', label: 'Pan Geser', desc: 'Kamera menyapu horizontal' },
-  { id: 'handheld', label: 'Handheld Live', desc: 'Goyangan organik natural' },
-  { id: 'vhs_retro', label: 'VHS Retro', desc: 'Scanline analog & hangat' },
-  { id: 'glitch_rgb', label: 'RGB Glitch', desc: 'Kilatan split warna cepat' },
+  { id: 'kenburns', label: 'Ken Burns', desc: 'Zoom halus + geser perlahan' },
+  { id: 'cinematic', label: 'Sinematik', desc: 'Bar film, zoom & kilau cahaya' },
+  { id: 'pulse', label: 'Pulse Ritmis', desc: 'Denyut zoom mengikuti ketukan' },
+  { id: 'pan_sweep', label: 'Pan Geser', desc: 'Kamera menyapu kiri-kanan' },
+  { id: 'handheld', label: 'Handheld Live', desc: 'Goyangan kamera organik' },
+  { id: 'vhs_retro', label: 'VHS Retro', desc: 'Scanline analog & tracking pita' },
+  { id: 'glitch_rgb', label: 'RGB Glitch', desc: 'Distorsi geser & split RGB' },
   { id: 'none', label: 'Statis', desc: 'Tanpa gerak kamera' },
 ];
 
@@ -240,6 +281,7 @@ interface VisualEffectPreviewGridProps {
   value: AiVisualEffect;
   onChange: (fx: AiVisualEffect) => void;
   theme: AiTheme;
+  aspectRatio?: AiAspectRatio;
   customFrames?: RenderedSceneFrame[];
 }
 
@@ -247,9 +289,13 @@ export function VisualEffectPreviewGrid({
   value,
   onChange,
   theme,
+  aspectRatio = '9:16',
   customFrames,
 }: VisualEffectPreviewGridProps) {
   const canvasRefs = useRef<Partial<Record<AiVisualEffect, HTMLCanvasElement | null>>>({});
+  const spec = getAiAspectRatioSpec(aspectRatio);
+  const W = spec.previewW;
+  const H = spec.previewH;
 
   const samplePair = useMemo(() => {
     if (typeof document === 'undefined') return null;
@@ -259,17 +305,15 @@ export function VisualEffectPreviewGrid({
         HTMLCanvasElement,
       ];
     }
-    return createSampleScenePair(144, 216, theme);
-  }, [theme, customFrames]);
+    return createSampleScenePair(W, H, theme);
+  }, [theme, customFrames, W, H]);
 
   useEffect(() => {
     if (!samplePair) return;
-    const W = 144;
-    const H = 216;
     const baseFrame = samplePair[0];
 
     return subscribePreviewClock((sec) => {
-      const cycleT = (sec % 2.8) / 2.8;
+      const cycleT = (sec % 2.6) / 2.6;
       for (const item of VISUAL_EFFECT_ITEMS) {
         const cvs = canvasRefs.current[item.id];
         if (!cvs) continue;
@@ -285,79 +329,126 @@ export function VisualEffectPreviewGrid({
         let offsetY = 0;
         let tiltRad = 0;
 
+        const glitchGate = (sec % 1.15) < 0.42;
+        const beatPhase = (sec % 0.85) / 0.85;
+        const pulseAmt = Math.pow(Math.max(0, 1 - beatPhase * 1.45), 2);
+
         if (item.id === 'kenburns') {
           const ease = 0.5 - 0.5 * Math.cos(cycleT * Math.PI * 2);
-          scale = 1 + ease * 0.16;
-          offsetX = (ease - 0.5) * -10;
-          offsetY = (ease - 0.5) * -8;
+          scale = 1.02 + ease * 0.24;
+          offsetX = (ease - 0.5) * -14;
+          offsetY = (ease - 0.5) * -10;
         } else if (item.id === 'cinematic') {
-          scale = 1.03;
+          const ease = 0.5 - 0.5 * Math.cos(cycleT * Math.PI * 2);
+          scale = 1.04 + ease * 0.08;
         } else if (item.id === 'pulse') {
-          const beat = Math.pow(Math.abs(Math.sin(sec * Math.PI * 1.4)), 4);
-          scale = 1 + beat * 0.085;
+          scale = 1.01 + pulseAmt * 0.16;
         } else if (item.id === 'pan_sweep') {
-          scale = 1.18;
-          offsetX = Math.sin(cycleT * Math.PI * 2) * 10;
+          scale = 1.28;
+          offsetX = Math.sin(cycleT * Math.PI * 2) * 18;
         } else if (item.id === 'handheld') {
-          scale = 1.1;
-          offsetX = Math.sin(sec * 3.1) * 4 + Math.cos(sec * 4.5) * 2.5;
-          offsetY = Math.cos(sec * 2.4) * 3.5 + Math.sin(sec * 3.9) * 2;
-          tiltRad = Math.sin(sec * 2.1) * 0.018;
+          scale = 1.18;
+          offsetX = Math.sin(sec * 3.6) * 6.5 + Math.cos(sec * 5.2) * 3.5;
+          offsetY = Math.cos(sec * 2.8) * 5 + Math.sin(sec * 4.4) * 3;
+          tiltRad = Math.sin(sec * 2.4) * 0.042;
+        } else if (item.id === 'vhs_retro') {
+          const jitterSpike = (sec % 1.7) > 1.45 ? Math.sin(sec * 55) * 4.5 : 0;
+          scale = 1.04;
+          offsetX = Math.sin(sec * 18) * 0.8 + jitterSpike;
         } else if (item.id === 'glitch_rgb') {
-          const burst = Math.sin(sec * 6.5) > 0.68;
-          if (burst) {
-            scale = 1.04;
-            offsetX = Math.sin(sec * 43) * 4.5;
+          if (glitchGate) {
+            scale = 1.08;
+            offsetX = Math.sin(sec * 48) * 6;
+            offsetY = Math.cos(sec * 37) * 2.5;
           }
         }
 
-        const dw = W * scale;
-        const dh = H * scale;
+        const coverScale = Math.max(W / (baseFrame.width || W), H / (baseFrame.height || H));
+        const dw = (baseFrame.width || W) * coverScale * scale;
+        const dh = (baseFrame.height || H) * coverScale * scale;
+        const drawX = (W - dw) / 2 + offsetX;
+        const drawY = (H - dh) / 2 + offsetY;
+
         if (tiltRad !== 0) {
+          ctx.save();
           ctx.translate(W / 2 + offsetX, H / 2 + offsetY);
           ctx.rotate(tiltRad);
           ctx.drawImage(baseFrame, -dw / 2, -dh / 2, dw, dh);
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.restore();
         } else {
-          ctx.drawImage(baseFrame, (W - dw) / 2 + offsetX, (H - dh) / 2 + offsetY, dw, dh);
+          ctx.drawImage(baseFrame, drawX, drawY, dw, dh);
         }
 
         if (item.id === 'cinematic') {
-          drawVignetteOverlay(ctx, W, H, 0.58);
-          const sweepX = ((sec * 42) % (W + 120)) - 60;
-          const sheen = ctx.createLinearGradient(sweepX - 35, 0, sweepX + 35, H);
+          drawVignetteOverlay(ctx, W, H, 0.56);
+          const sweepX = ((sec * 64) % (W + 140)) - 70;
+          const sheen = ctx.createLinearGradient(sweepX - 38, 0, sweepX + 38, H);
           sheen.addColorStop(0, 'transparent');
-          sheen.addColorStop(0.5, 'rgba(255, 195, 110, 0.14)');
+          sheen.addColorStop(0.5, 'rgba(255, 200, 115, 0.28)');
           sheen.addColorStop(1, 'transparent');
           ctx.fillStyle = sheen;
           ctx.fillRect(0, 0, W, H);
+          // Classic cinema letterbox bars
+          ctx.fillStyle = '#03050a';
+          ctx.fillRect(0, 0, W, 16);
+          ctx.fillRect(0, H - 16, W, 16);
         } else if (item.id === 'kenburns') {
-          drawVignetteOverlay(ctx, W, H, 0.35);
-        } else if (item.id === 'vhs_retro') {
-          ctx.fillStyle = 'rgba(255, 168, 76, 0.09)';
-          ctx.fillRect(0, 0, W, H);
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-          for (let sy = 0; sy < H; sy += 4) {
-            ctx.fillRect(0, sy, W, 1);
+          drawVignetteOverlay(ctx, W, H, 0.36);
+        } else if (item.id === 'pulse') {
+          if (pulseAmt > 0.05) {
+            ctx.strokeStyle = `rgba(199, 255, 85, ${(pulseAmt * 0.55).toFixed(2)})`;
+            ctx.lineWidth = 3;
+            ctx.strokeRect(4, 4, W - 8, H - 8);
           }
-          const barY = ((sec * 52) % (H + 24)) - 12;
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-          ctx.fillRect(0, barY, W, 4);
+        } else if (item.id === 'vhs_retro') {
+          ctx.fillStyle = 'rgba(255, 165, 70, 0.12)';
+          ctx.fillRect(0, 0, W, H);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+          const scanShift = Math.floor(sec * 24) % 4;
+          for (let sy = scanShift; sy < H; sy += 4) {
+            ctx.fillRect(0, sy, W, 1.5);
+          }
+          const barY = ((sec * 78) % (H + 28)) - 14;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+          ctx.fillRect(0, barY, W, 7);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+          ctx.fillRect(0, barY + 7, W, 3);
           drawVignetteOverlay(ctx, W, H, 0.45);
+          if (Math.floor(sec * 2) % 2 === 0) {
+            ctx.fillStyle = '#ff4d4d';
+            ctx.beginPath();
+            ctx.arc(14, 14, 3, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(255,255,255,0.85)';
+            ctx.font = '700 8px "JetBrains Mono", monospace';
+            ctx.fillText('REC', 20, 17);
+          }
         } else if (item.id === 'glitch_rgb') {
-          const burst = Math.sin(sec * 6.5) > 0.68;
-          if (burst) {
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
-            ctx.fillRect(0, H * 0.24, W, 11);
-            ctx.fillStyle = 'rgba(255, 59, 107, 0.24)';
-            ctx.fillRect(0, H * 0.62, W, 9);
+          if (glitchGate) {
+            // Horizontal chromatic displaced slices directly from frame
+            const slices = [
+              { y: H * 0.18, h: 18, dx: -9, tint: 'rgba(34, 211, 238, 0.34)' },
+              { y: H * 0.46, h: 22, dx: 10, tint: 'rgba(244, 63, 94, 0.36)' },
+              { y: H * 0.72, h: 14, dx: -7, tint: 'rgba(34, 211, 238, 0.28)' },
+            ];
+            for (const sl of slices) {
+              const jitterDx = sl.dx * Math.sign(Math.sin(sec * 41 + sl.y));
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(0, sl.y, W, sl.h);
+              ctx.clip();
+              ctx.drawImage(baseFrame, drawX + jitterDx, drawY, dw, dh);
+              ctx.fillStyle = sl.tint;
+              ctx.fillRect(0, sl.y, W, sl.h);
+              ctx.restore();
+            }
           }
         }
 
         ctx.restore();
       }
     });
-  }, [samplePair]);
+  }, [samplePair, W, H]);
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -375,13 +466,16 @@ export function VisualEffectPreviewGrid({
                 : 'border-[#1e3159] hover:border-[#2a4173]'
             }`}
           >
-            <div className="relative w-full aspect-[2/3] max-h-[152px] rounded-lg overflow-hidden bg-[#070e20] border border-[#1e3159]">
+            <div
+              className="relative w-full max-h-[152px] mx-auto rounded-lg overflow-hidden bg-[#070e20] border border-[#1e3159]"
+              style={{ aspectRatio: spec.cssAspect }}
+            >
               <canvas
                 ref={(el) => {
                   canvasRefs.current[item.id] = el;
                 }}
-                width={144}
-                height={216}
+                width={W}
+                height={H}
                 className="w-full h-full object-cover block"
               />
               <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none" />
@@ -414,6 +508,7 @@ interface TransitionPreviewGridProps {
   value: AiTransitionStyle;
   onChange: (tr: AiTransitionStyle) => void;
   theme: AiTheme;
+  aspectRatio?: AiAspectRatio;
   customFrames?: RenderedSceneFrame[];
 }
 
@@ -421,9 +516,13 @@ export function TransitionPreviewGrid({
   value,
   onChange,
   theme,
+  aspectRatio = '9:16',
   customFrames,
 }: TransitionPreviewGridProps) {
   const canvasRefs = useRef<Partial<Record<AiTransitionStyle, HTMLCanvasElement | null>>>({});
+  const spec = getAiAspectRatioSpec(aspectRatio);
+  const W = spec.previewW;
+  const H = spec.previewH;
 
   const samplePair = useMemo(() => {
     if (typeof document === 'undefined') return null;
@@ -433,24 +532,22 @@ export function TransitionPreviewGrid({
         HTMLCanvasElement,
       ];
     }
-    return createSampleScenePair(144, 216, theme);
-  }, [theme, customFrames]);
+    return createSampleScenePair(W, H, theme);
+  }, [theme, customFrames, W, H]);
 
   useEffect(() => {
     if (!samplePair) return;
-    const W = 144;
-    const H = 216;
     const [sceneA, sceneB] = samplePair;
 
     return subscribePreviewClock((sec) => {
-      // 2.8s loop: 0..1.4s Scene A -> Scene B, 1.4..2.8s Scene B -> Scene A
-      const loop = sec % 2.8;
-      const half = loop % 1.4;
-      const forward = loop < 1.4;
+      // 2.2s loop: 0..1.1s Scene A -> Scene B, 1.1..2.2s Scene B -> Scene A
+      const loop = sec % 2.2;
+      const half = loop % 1.1;
+      const forward = loop < 1.1;
       const fromFrame = forward ? sceneA : sceneB;
       const toFrame = forward ? sceneB : sceneA;
-      const transStart = 0.72;
-      const transDur = 0.52;
+      const transStart = 0.34;
+      const transDur = 0.62;
       const inTransition = half >= transStart;
       const p = inTransition ? Math.min(1, (half - transStart) / transDur) : 0;
       const ease = 1 - Math.pow(1 - p, 3);
@@ -473,8 +570,11 @@ export function TransitionPreviewGrid({
         ) => {
           ctx.save();
           ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-          const dw = W * scale;
-          const dh = H * scale;
+          const fw = frame.width || W;
+          const fh = frame.height || H;
+          const coverScale = Math.max(W / fw, H / fh);
+          const dw = fw * coverScale * scale;
+          const dh = fh * coverScale * scale;
           ctx.drawImage(frame, (W - dw) / 2 + offsetX, (H - dh) / 2 + offsetY, dw, dh);
           ctx.restore();
         };
@@ -536,7 +636,7 @@ export function TransitionPreviewGrid({
         }
       }
     });
-  }, [samplePair]);
+  }, [samplePair, W, H]);
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -554,13 +654,16 @@ export function TransitionPreviewGrid({
                 : 'border-[#1e3159] hover:border-[#2a4173]'
             }`}
           >
-            <div className="relative w-full aspect-[2/3] max-h-[152px] rounded-lg overflow-hidden bg-[#070e20] border border-[#1e3159]">
+            <div
+              className="relative w-full max-h-[152px] mx-auto rounded-lg overflow-hidden bg-[#070e20] border border-[#1e3159]"
+              style={{ aspectRatio: spec.cssAspect }}
+            >
               <canvas
                 ref={(el) => {
                   canvasRefs.current[item.id] = el;
                 }}
-                width={144}
-                height={216}
+                width={W}
+                height={H}
                 className="w-full h-full object-cover block"
               />
               <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none" />

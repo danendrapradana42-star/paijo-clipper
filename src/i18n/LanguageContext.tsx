@@ -88,7 +88,7 @@ export function LanguageSelector({
         aria-label={t('nav.languageLabel')}
         value={locale}
         onChange={(e) => setLocale(e.target.value as AppLocale)}
-        className="w-full bg-transparent text-[#f1f5fc] font-semibold focus:outline-none cursor-pointer pr-1"
+        className="w-full bg-transparent text-[#f1f5fc] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224] rounded cursor-pointer pr-1"
       >
         {APP_LANGUAGES.map((lang) => (
           <option key={lang.code} value={lang.code} className="bg-[#0c1733] text-[#f1f5fc]">

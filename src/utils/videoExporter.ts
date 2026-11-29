@@ -1,12 +1,19 @@
 import type {
+  AiAspectRatio,
   AudioEnvelopeData,
   CaptionSettings,
   ClipCandidate,
   ExportFormat,
+  ExportResolution,
   FramingMode,
+  GamingSplitConfig,
+  HookOverlaySettings,
   SubtitleCue,
+  WatermarkSettings,
 } from '../types/clipper';
+import { getExportDimensions } from './aiPipeline';
 import { createMotionState, drawVideoFrame, updateMotionFocus } from './canvasRenderer';
+import { resolveClipTimelineSegments, totalTimelineDuration } from './clipTimeline';
 import { formatClock } from './subtitles';
 
 interface AudioGraph {
@@ -56,17 +63,57 @@ export async function syncPreviewAudio(videoEl: HTMLVideoElement, volume: number
   }
 }
 
-function scheduleAudioFade(graph: AudioGraph | null, dur: number) {
+function scheduleAudioFade(
+  graph: AudioGraph | null,
+  dur: number,
+  gainLevel = 1,
+  fadeEnabled = true
+) {
   if (!graph) return;
   const g = graph.gain.gain;
   const t0 = graph.actx.currentTime;
+  const safeGain = Math.max(0.25, Math.min(2.0, gainLevel));
   g.cancelScheduledValues(t0);
+  if (!fadeEnabled) {
+    g.setValueAtTime(safeGain, t0);
+    return;
+  }
   g.setValueAtTime(0, t0);
-  g.linearRampToValueAtTime(1, t0 + 0.04);
+  g.linearRampToValueAtTime(safeGain, t0 + 0.045);
   if (dur > 0.4) {
-    g.setValueAtTime(1, t0 + dur - 0.1);
+    g.setValueAtTime(safeGain, t0 + dur - 0.1);
     g.linearRampToValueAtTime(0, t0 + dur - 0.01);
   }
+}
+
+function shouldDuckAudioAtTime(
+  t: number,
+  cues: SubtitleCue[],
+  mutedWords: string[] | undefined
+): boolean {
+  if (!mutedWords || mutedWords.length === 0 || !cues.length) return false;
+  const cue = cues.find((c) => t >= c.start && t < c.end);
+  if (!cue) return false;
+  const words = cue.text.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  const loweredMuted = mutedWords.map((w) => w.trim().toLowerCase()).filter(Boolean);
+  if (!loweredMuted.length) return false;
+
+  const weights = words.map((w) => Math.max(1, w.replace(/[^\p{L}\p{N}]/gu, '').length));
+  const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+  const cueSpan = Math.max(0.2, cue.end - cue.start);
+  let cursor = cue.start;
+  for (let i = 0; i < words.length; i++) {
+    const wordDur = (weights[i] / totalW) * cueSpan;
+    const wStart = cursor - 0.04;
+    const wEnd = cursor + wordDur + 0.04;
+    const normWord = words[i].toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    if (loweredMuted.some((mw) => normWord === mw || normWord.includes(mw))) {
+      if (t >= wStart && t <= wEnd) return true;
+    }
+    cursor += wordDur;
+  }
+  return false;
 }
 
 export function supportedExportMime(preferred: ExportFormat): string {
@@ -126,11 +173,16 @@ export async function exportSingleClip(params: {
   videoEl: HTMLVideoElement;
   cut: ClipCandidate;
   mime: string;
+  aspectRatio?: AiAspectRatio;
+  exportResolution?: ExportResolution;
   framingMode: FramingMode;
   manualPanX: number;
   cues: SubtitleCue[];
   captionSettings: CaptionSettings;
   audioEnv: AudioEnvelopeData | null;
+  gamingCrop?: GamingSplitConfig;
+  hookOverlay?: HookOverlaySettings;
+  watermark?: WatermarkSettings;
   signal: AbortSignal;
   onProgress: (ratio: number, statusText: string) => void;
 }): Promise<ExportSingleClipResult> {
@@ -138,35 +190,50 @@ export async function exportSingleClip(params: {
     videoEl,
     cut,
     mime,
+    aspectRatio = '9:16',
+    exportResolution = '1080p',
     framingMode,
     manualPanX,
     cues,
     captionSettings,
     audioEnv,
+    gamingCrop,
+    hookOverlay,
+    watermark,
     signal,
     onProgress,
   } = params;
 
   if (signal.aborted) throw new Error('Ekspor dibatalkan.');
 
+  const dims = getExportDimensions(aspectRatio, exportResolution);
   const exportCanvas = document.createElement('canvas');
-  exportCanvas.width = 720;
-  exportCanvas.height = 1280;
+  exportCanvas.width = dims.width;
+  exportCanvas.height = dims.height;
   const exportCtx = exportCanvas.getContext('2d', { alpha: false });
   if (!exportCtx) throw new Error('Kanvas ekspor gagal diinisialisasi.');
 
-  const safeEnd = Math.min(
-    cut.end,
-    Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : cut.end
+  const segments = resolveClipTimelineSegments(
+    cut,
+    Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : undefined
   );
-  const clipDur = Math.max(0.5, safeEnd - cut.start);
+  if (!segments.length) {
+    throw new Error('Segmen klip tidak valid untuk diekspor.');
+  }
+  const rate = Math.max(0.75, Math.min(1.5, Number(cut.playbackRate) || 1));
+  const gainLevel = Math.max(0.25, Math.min(2.0, Number(cut.audioGain) || 1));
+  const fadeEnabled = cut.audioFade !== false;
+  const clipDur = Math.max(0.5, totalTimelineDuration(segments));
+  const outputDur = clipDur / rate;
   const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
   const motionState = createMotionState();
 
   const prevMuted = videoEl.muted;
   const prevVolume = videoEl.volume;
+  const prevPlaybackRate = videoEl.playbackRate;
   videoEl.muted = false;
   videoEl.volume = 1;
+  videoEl.playbackRate = rate;
 
   const audioGraph = ensureExportAudio(videoEl);
   if (audioGraph) {
@@ -177,17 +244,26 @@ export async function exportSingleClip(params: {
   }
 
   videoEl.pause();
-  await seekVideoSafe(videoEl, cut.start);
+  await seekVideoSafe(videoEl, segments[0].srcStart);
 
-  const renderOpts = {
-    framingMode,
-    manualPanX,
-    motionState,
-    cues,
-    captionSettings,
-    audioEnv,
-  };
-  drawVideoFrame(videoEl, exportCanvas, exportCtx, renderOpts);
+  const resolvedGamingCrop = cut.gamingCrop || gamingCrop;
+  const drawAtVirtualTime = (virtualTime: number) =>
+    drawVideoFrame(videoEl, exportCanvas, exportCtx, {
+      framingMode,
+      manualPanX,
+      motionState,
+      cues,
+      captionSettings,
+      audioEnv,
+      gamingCrop: resolvedGamingCrop,
+      hookOverlay,
+      clipTitle: cut.title,
+      clipVirtualTime: virtualTime,
+      watermark,
+      mutedWords: cut.mutedWords,
+    });
+
+  drawAtVirtualTime(0);
 
   const stream = exportCanvas.captureStream(30);
   const videoTrack = stream.getVideoTracks()[0] as (MediaStreamTrack & { requestFrame?: () => void }) | undefined;
@@ -213,11 +289,13 @@ export async function exportSingleClip(params: {
   const chunks: BlobPart[] = [];
   const recorder = new MediaRecorder(stream, {
     mimeType: mime,
-    videoBitsPerSecond: 5_000_000,
+    videoBitsPerSecond: dims.bitrate,
   });
 
   return new Promise<ExportSingleClipResult>((resolve, reject) => {
     let active = true;
+    let transitioningSegment = false;
+    let segIdx = 0;
     let rafId = 0;
     let intervalId = 0;
     let rvfcId = 0;
@@ -236,7 +314,7 @@ export async function exportSingleClip(params: {
         } catch {}
       }
       signal.removeEventListener('abort', handleAbort);
-      videoEl.removeEventListener('ended', finishCut);
+      videoEl.removeEventListener('ended', handleEnded);
       trackedStreams.forEach((t) => {
         try {
           t.stop();
@@ -244,7 +322,9 @@ export async function exportSingleClip(params: {
       });
       videoEl.muted = prevMuted;
       videoEl.volume = prevVolume;
+      videoEl.playbackRate = prevPlaybackRate;
       if (audioGraph) {
+        audioGraph.gain.gain.setValueAtTime(1, audioGraph.actx.currentTime);
         audioGraph.monitorGain.gain.setValueAtTime(
           prevMuted ? 0 : prevVolume,
           audioGraph.actx.currentTime
@@ -255,7 +335,7 @@ export async function exportSingleClip(params: {
     const finishCut = () => {
       if (!active) return;
       active = false;
-      drawVideoFrame(videoEl, exportCanvas, exportCtx, renderOpts);
+      drawAtVirtualTime(clipDur);
       if (videoTrack && typeof videoTrack.requestFrame === 'function') {
         try {
           videoTrack.requestFrame();
@@ -266,6 +346,43 @@ export async function exportSingleClip(params: {
         try {
           recorder.stop();
         } catch {}
+      }
+    };
+
+    const advanceToNextSegment = () => {
+      if (!active || transitioningSegment) return;
+      if (segIdx + 1 >= segments.length) {
+        finishCut();
+        return;
+      }
+      transitioningSegment = true;
+      segIdx += 1;
+      const nextSeg = segments[segIdx];
+      videoEl.pause();
+      seekVideoSafe(videoEl, nextSeg.srcStart)
+        .then(() => {
+          if (!active || signal.aborted) return;
+          drawAtVirtualTime(nextSeg.outStart);
+          return videoEl.play();
+        })
+        .then(() => {
+          if (!active) return;
+          const realSegDur = Math.max(0.2, (nextSeg.srcEnd - nextSeg.srcStart) / rate);
+          scheduleAudioFade(audioGraph, realSegDur, gainLevel, fadeEnabled);
+          transitioningSegment = false;
+        })
+        .catch(() => {
+          transitioningSegment = false;
+          finishCut();
+        });
+    };
+
+    const handleEnded = () => {
+      if (!active) return;
+      if (segIdx + 1 < segments.length) {
+        advanceToNextSegment();
+      } else {
+        finishCut();
       }
     };
 
@@ -281,7 +398,7 @@ export async function exportSingleClip(params: {
     };
 
     signal.addEventListener('abort', handleAbort, { once: true });
-    videoEl.addEventListener('ended', finishCut, { once: true });
+    videoEl.addEventListener('ended', handleEnded);
 
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) chunks.push(e.data);
@@ -304,16 +421,33 @@ export async function exportSingleClip(params: {
         return;
       }
       const url = URL.createObjectURL(blob);
-      resolve({ blob, url, ext, durationSec: clipDur });
+      resolve({ blob, url, ext, durationSec: outputDur });
     };
 
+    let currentlyDucked = false;
     const pump = (force = false) => {
-      if (!active) return;
+      if (!active || transitioningSegment) return;
+      const curSeg = segments[segIdx];
+      if (!curSeg) {
+        finishCut();
+        return;
+      }
+      const segElapsed = Math.max(0, Math.min(curSeg.srcEnd - curSeg.srcStart, videoEl.currentTime - curSeg.srcStart));
+      const virtualNow = curSeg.outStart + segElapsed;
+
+      if (audioGraph && cut.mutedWords && cut.mutedWords.length > 0) {
+        const duck = shouldDuckAudioAtTime(videoEl.currentTime, cues, cut.mutedWords);
+        if (duck !== currentlyDucked) {
+          currentlyDucked = duck;
+          audioGraph.gain.gain.setTargetAtTime(duck ? 0.02 : gainLevel, audioGraph.actx.currentTime, 0.015);
+        }
+      }
+
       const now = performance.now();
       if (videoEl.readyState >= 2 && (force || now - lastDrawAt >= 28)) {
         lastDrawAt = now;
         if (framingMode === 'motion') updateMotionFocus(videoEl, motionState);
-        if (drawVideoFrame(videoEl, exportCanvas, exportCtx, renderOpts)) {
+        if (drawAtVirtualTime(virtualNow)) {
           if (videoTrack && typeof videoTrack.requestFrame === 'function') {
             try {
               videoTrack.requestFrame();
@@ -321,10 +455,17 @@ export async function exportSingleClip(params: {
           }
         }
       }
-      const progress = Math.min(1, Math.max(0, (videoEl.currentTime - cut.start) / clipDur));
-      onProgress(progress, `${formatClock(videoEl.currentTime)} / ${formatClock(safeEnd)}`);
-      if (videoEl.ended || videoEl.currentTime >= safeEnd - 0.02) {
-        finishCut();
+
+      const progress = Math.min(1, Math.max(0, virtualNow / clipDur));
+      const segSuffix = segments.length > 1 ? ` · Bag ${segIdx + 1}/${segments.length}` : '';
+      onProgress(progress, `${formatClock(virtualNow)} / ${formatClock(clipDur)}${segSuffix}`);
+
+      if (videoEl.ended || videoEl.currentTime >= curSeg.srcEnd - 0.025) {
+        if (segIdx + 1 < segments.length) {
+          advanceToNextSegment();
+        } else {
+          finishCut();
+        }
       }
     };
 
@@ -333,7 +474,9 @@ export async function exportSingleClip(params: {
       .play()
       .then(() => {
         if (!active) return;
-        scheduleAudioFade(audioGraph, Math.max(0.2, safeEnd - videoEl.currentTime));
+        const firstSeg = segments[0];
+        const realFirstDur = Math.max(0.2, (firstSeg.srcEnd - videoEl.currentTime) / rate);
+        scheduleAudioFade(audioGraph, realFirstDur, gainLevel, fadeEnabled);
 
         const rafStep = () => {
           if (!active) return;
@@ -357,7 +500,7 @@ export async function exportSingleClip(params: {
           rvfcId = vidRvfc.requestVideoFrameCallback(vfcStep);
         }
 
-        watchdogTimer = window.setTimeout(() => finishCut(), Math.max(3000, (clipDur + 15) * 1000));
+        watchdogTimer = window.setTimeout(() => finishCut(), Math.max(4000, (outputDur + 22) * 1000));
       })
       .catch((err) => {
         cleanup();

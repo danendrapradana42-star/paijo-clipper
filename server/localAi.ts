@@ -1,8 +1,16 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AiTheme } from '../src/types/clipper';
+import {
+  computeResourceBudget,
+  getTierAddonProfile,
+  scanDesktopHardware,
+  type LocalAiTierId,
+} from './desktopHardware';
+import { getActiveDesktopGeminiKey, getDesktopResourcePolicy } from './desktopVault';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,9 +40,16 @@ export interface LocalBinaryStatus {
   accelerators?: string[];
 }
 
+export interface LocalWhisperModelStatus {
+  available: boolean;
+  path?: string;
+  name?: string;
+}
+
 export interface LocalSystemBinaries {
   ffmpeg: LocalBinaryStatus;
   whisper: LocalBinaryStatus;
+  whisperModel?: LocalWhisperModelStatus;
 }
 
 export interface LocalAiEngineStatus {
@@ -49,6 +64,7 @@ function buildBinaryCandidates(names: string[], customPath?: string): string[] {
   const dirs = [
     process.env.PAIJO_EXE_DIR || '',
     process.env.PAIJO_USER_DATA || '',
+    process.env.PAIJO_RESOURCES_DIR || '',
     process.env.PAIJO_APP_ROOT || '',
     process.cwd(),
   ].filter(Boolean);
@@ -68,7 +84,6 @@ function buildBinaryCandidates(names: string[], customPath?: string): string[] {
   const cleanCustom = String(customPath || '').trim().replace(/^["']|["']$/g, '');
   if (cleanCustom) {
     addCandidate(cleanCustom);
-    // Also support passing a directory containing the binary
     for (const name of names) {
       const exeName = process.platform === 'win32' && !name.endsWith('.exe') ? `${name}.exe` : name;
       addCandidate(path.join(cleanCustom, exeName));
@@ -83,6 +98,8 @@ function buildBinaryCandidates(names: string[], customPath?: string): string[] {
       const exeName = process.platform === 'win32' && !name.endsWith('.exe') ? `${name}.exe` : name;
       addCandidate(path.join(dir, exeName));
       addCandidate(path.join(dir, 'bin', exeName));
+      addCandidate(path.join(dir, 'bin', 'whisper', exeName));
+      addCandidate(path.join(dir, 'whisper', exeName));
     }
   }
   for (const name of names) {
@@ -92,6 +109,88 @@ function buildBinaryCandidates(names: string[], customPath?: string): string[] {
     addCandidate(name);
   }
   return out;
+}
+
+function getWhisperModelSearchDirs(): string[] {
+  return [
+    process.env.PAIJO_USER_DATA || '',
+    process.env.PAIJO_EXE_DIR || '',
+    process.env.PAIJO_RESOURCES_DIR || '',
+    process.env.PAIJO_APP_ROOT || '',
+    process.cwd(),
+  ].filter(Boolean);
+}
+
+const ALL_WHISPER_MODELS_ORDERED = [
+  'ggml-tiny.bin',
+  'ggml-base.bin',
+  'ggml-small.bin',
+  'ggml-medium.bin',
+];
+
+export function findExactWhisperCppModelPath(modelFileName: string): string | null {
+  const cleanName = path.basename(String(modelFileName || '').trim());
+  if (!cleanName) return null;
+  for (const dir of getWhisperModelSearchDirs()) {
+    for (const candidate of [
+      path.join(dir, 'bin', 'models', cleanName),
+      path.join(dir, 'models', cleanName),
+    ]) {
+      try {
+        if (
+          fs.existsSync(candidate) &&
+          fs.statSync(candidate).isFile() &&
+          fs.statSync(candidate).size > 1_000_000
+        ) {
+          return candidate;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return null;
+}
+
+export function listInstalledWhisperCppModels(): string[] {
+  const found: string[] = [];
+  for (const model of ALL_WHISPER_MODELS_ORDERED) {
+    if (findExactWhisperCppModelPath(model)) {
+      found.push(model);
+    }
+  }
+  return found;
+}
+
+export function findWhisperCppModelPath(preferredModelFile?: string): string | null {
+  const envPath = String(process.env.WHISPER_CPP_MODEL || '').trim();
+  if (!preferredModelFile && envPath && fs.existsSync(envPath)) {
+    try {
+      if (fs.statSync(envPath).size > 1_000_000) return envPath;
+    } catch {}
+  }
+
+  let searchOrder: string[];
+  if (preferredModelFile && ALL_WHISPER_MODELS_ORDERED.includes(preferredModelFile)) {
+    const idx = ALL_WHISPER_MODELS_ORDERED.indexOf(preferredModelFile);
+    const sameOrSmaller = ALL_WHISPER_MODELS_ORDERED.slice(0, idx + 1).reverse();
+    const larger = ALL_WHISPER_MODELS_ORDERED.slice(idx + 1);
+    searchOrder = [...sameOrSmaller, ...larger];
+  } else {
+    searchOrder = [...ALL_WHISPER_MODELS_ORDERED].reverse();
+  }
+
+  for (const model of searchOrder) {
+    const exact = findExactWhisperCppModelPath(model);
+    if (exact) return exact;
+  }
+
+  if (envPath && fs.existsSync(envPath)) {
+    try {
+      if (fs.statSync(envPath).size > 1_000_000) return envPath;
+    } catch {}
+  }
+  return null;
 }
 
 async function probeFfmpegBinary(customPath?: string): Promise<LocalBinaryStatus> {
@@ -188,6 +287,7 @@ export async function probeSystemAiBinaries(
     return {
       ffmpeg: { available: false, optimized: false, accelerators: [] },
       whisper: { available: false },
+      whisperModel: { available: false },
     };
   }
   const opts = typeof options === 'boolean' ? { forceRefresh: options } : options;
@@ -202,7 +302,11 @@ export async function probeSystemAiBinaries(
     probeFfmpegBinary(ffmpegPath || undefined),
     probeWhisperBinary(whisperPath || undefined),
   ]);
-  const data = { ffmpeg, whisper };
+  const modelPath = findWhisperCppModelPath();
+  const whisperModel: LocalWhisperModelStatus = modelPath
+    ? { available: true, path: modelPath, name: path.basename(modelPath) }
+    : { available: false };
+  const data = { ffmpeg, whisper, whisperModel };
   binariesCache = { key: cacheKey, expiresAt: Date.now() + 60_000, data };
   return data;
 }
@@ -286,7 +390,8 @@ export async function probeLocalAiEngines(
   ]);
 
   const cloudGemini = Boolean(
-    process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+    (!process.env.VERCEL && getActiveDesktopGeminiKey()) ||
+      (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY')
   );
 
   return {
@@ -613,7 +718,7 @@ function buildIndonesianStoryActs(
     },
     {
       title: 'Penutup & Langkah Selanjutnya',
-      narration: `Sekarang Anda sudah memiliki gambaran lengkap tentang ${topic}. Jangan tunggu waktu sempurna—ambil langkah pertama hari ini, simpan catatan ini sebagai panduan, dan buktikan progresnya dalam satu bulan ke depan.`,
+      narration: `Sekarang Anda sudah memiliki gambaran lengkap tentang ${topic}. Jangan tunggu waktu sempurna, ambil langkah pertama hari ini, simpan catatan ini sebagai panduan, dan buktikan progresnya dalam satu bulan ke depan.`,
       visualCue: `Ringkasan 3 poin utama dan ajakan aksi di layar penutup, ${moodCue}`,
     },
   ];
@@ -652,7 +757,7 @@ function buildEnglishStoryActs(
   return [
     {
       title: `The Truth About ${capitalizeTitle(shortTopic)}`,
-      narration: `Most people spend months consuming advice about ${topic} yet see almost zero real progress. The hidden bottleneck is rarely a lack of effort—it is starting in the wrong order without a clear ${roleNote}.`,
+      narration: `Most people spend months consuming advice about ${topic} yet see almost zero real progress. The hidden bottleneck is rarely a lack of effort; it is starting in the wrong order without a clear ${roleNote}.`,
       visualCue: `Sharp opening visual spotlighting the core challenge, ${moodCue}`,
     },
     {
@@ -707,7 +812,7 @@ function buildEnglishStoryActs(
     },
     {
       title: 'Closing & Next Step Today',
-      narration: `You now have the full blueprint for ${topic}. Do not let this stay another saved idea—take your first concrete step right after watching and watch consistency compound over the next month.`,
+      narration: `You now have the full blueprint for ${topic}. Do not let this stay another saved idea; take your first concrete step right after watching and watch consistency compound over the next month.`,
       visualCue: `Summary callout card with key takeaways, ${moodCue}`,
     },
   ];
@@ -789,6 +894,7 @@ export function generateBuiltinLocalScript(params: {
   language: string;
   visualTheme: AiTheme;
   videoType: string;
+  aspectRatio?: string;
 }): {
   title: string;
   summary: string;
@@ -800,6 +906,7 @@ export function generateBuiltinLocalScript(params: {
   const shortTopic = cleanPrompt.split(/[.,;:!?]/)[0].trim().slice(0, 64) || cleanPrompt.slice(0, 64);
   const kw = extractKeywords(cleanPrompt, 4);
   const lang = String(params.language || 'id').toLowerCase();
+  const ratioLabel = params.aspectRatio || '9:16';
 
   const baseActs =
     lang === 'id'
@@ -837,12 +944,12 @@ export function generateBuiltinLocalScript(params: {
 
   const title =
     lang === 'id'
-      ? `${capitalizeTitle(shortTopic)} — Panduan Lengkap`
-      : `${capitalizeTitle(shortTopic)} — Complete Guide`;
+      ? `${capitalizeTitle(shortTopic)}: Panduan Lengkap`
+      : `${capitalizeTitle(shortTopic)}: Complete Guide`;
   const summary =
     lang === 'id'
-      ? `Video vertikal ${scenes.length} adegan yang membahas ${shortTopic} secara terstruktur menggunakan Built-in Local AI.`
-      : `${scenes.length}-scene structured vertical video covering ${shortTopic} powered by Built-in Local AI.`;
+      ? `Video ${ratioLabel} berisi ${scenes.length} adegan yang membahas ${shortTopic} secara terstruktur menggunakan Built-in Local AI.`
+      : `${scenes.length}-scene structured ${ratioLabel} video covering ${shortTopic} powered by Built-in Local AI.`;
 
   return {
     title,
@@ -953,6 +1060,14 @@ function finalizeLocalLlmScenes(
   };
 }
 
+export interface LocalLlmResourceLimit {
+  numCtx?: number;
+  numThread?: number;
+  numGpu?: number;
+  maxTokens?: number;
+  keepAlive?: string;
+}
+
 export async function generateOllamaScript(params: {
   prompt: string;
   targetScenes: number;
@@ -962,8 +1077,10 @@ export async function generateOllamaScript(params: {
   langLabel: string;
   visualTheme: AiTheme;
   videoType: string;
+  aspectRatio?: string;
   endpoint?: string;
   model?: string;
+  resourceLimit?: LocalLlmResourceLimit;
 }) {
   const ep = (params.endpoint || process.env.OLLAMA_HOST || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   let model = (params.model || '').trim();
@@ -979,14 +1096,29 @@ export async function generateOllamaScript(params: {
     throw new Error('Tidak ada model Ollama lokal yang terpasang.');
   }
 
+  const ratioLabel = params.aspectRatio || '9:16';
+  const framingDesc =
+    ratioLabel === '16:9'
+      ? 'widescreen 16:9'
+      : ratioLabel === '1:1'
+        ? 'square 1:1'
+        : ratioLabel === '4:5'
+          ? 'portrait 4:5'
+          : 'vertical 9:16';
   const perSceneTarget = Math.max(12, Math.round(params.targetTotalSec / params.targetScenes));
   const systemPrompt =
-    'You are a vertical 9:16 documentary scriptwriter. Output strictly valid JSON matching { "title": string, "summary": string, "scenes": [{ "visualTitle": string, "narration": string, "imagePrompt": string, "durationSec": number }] }.';
-  const userPrompt = `Create a vertical 9:16 video script about: "${params.prompt}".
+    `You are a ${framingDesc} documentary scriptwriter. Output strictly valid JSON matching { "title": string, "summary": string, "scenes": [{ "visualTitle": string, "narration": string, "imagePrompt": string, "durationSec": number }] }.`;
+  const userPrompt = `Create a ${framingDesc} video script about: "${params.prompt}".
 Language: ${params.langLabel}. Style: ${params.videoType}, visual mood: ${params.visualTheme}.
 Target total duration: ${params.safeMinutes} minutes (${params.targetTotalSec} seconds).
 Generate ${params.targetScenes} sequential scenes (Hook -> Context -> Deep Dive -> Examples -> Conclusion).
-Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visualTitle (3-6 words), and descriptive imagePrompt. Return ONLY JSON.`;
+Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visualTitle (3-6 words), and descriptive imagePrompt composed for ${ratioLabel}. Return ONLY JSON.`;
+
+  const limit = params.resourceLimit;
+  const ollamaOptions: Record<string, number> = {};
+  if (limit?.numCtx && limit.numCtx > 0) ollamaOptions.num_ctx = Math.round(limit.numCtx);
+  if (limit?.numThread && limit.numThread > 0) ollamaOptions.num_thread = Math.round(limit.numThread);
+  if (limit?.numGpu !== undefined && limit.numGpu >= 0) ollamaOptions.num_gpu = Math.round(limit.numGpu);
 
   const data = await fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
     `${ep}/api/chat`,
@@ -997,6 +1129,8 @@ Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visua
         model,
         stream: false,
         format: 'json',
+        ...(limit?.keepAlive ? { keep_alive: limit.keepAlive } : { keep_alive: '90s' }),
+        ...(Object.keys(ollamaOptions).length > 0 ? { options: ollamaOptions } : {}),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
@@ -1029,8 +1163,10 @@ export async function generateOpenAiCompatScript(params: {
   langLabel: string;
   visualTheme: AiTheme;
   videoType: string;
+  aspectRatio?: string;
   endpoint?: string;
   model?: string;
+  resourceLimit?: LocalLlmResourceLimit;
 }) {
   const rawEp = (params.endpoint || process.env.LOCAL_OPENAI_URL || 'http://127.0.0.1:1234/v1').replace(/\/+$/, '');
   const ep = rawEp.endsWith('/v1') ? rawEp : `${rawEp}/v1`;
@@ -1050,14 +1186,23 @@ export async function generateOpenAiCompatScript(params: {
   }
   if (!model) model = 'local-model';
 
+  const ratioLabel = params.aspectRatio || '9:16';
+  const framingDesc =
+    ratioLabel === '16:9'
+      ? 'widescreen 16:9'
+      : ratioLabel === '1:1'
+        ? 'square 1:1'
+        : ratioLabel === '4:5'
+          ? 'portrait 4:5'
+          : 'vertical 9:16';
   const perSceneTarget = Math.max(12, Math.round(params.targetTotalSec / params.targetScenes));
   const systemPrompt =
-    'You are a vertical 9:16 documentary scriptwriter. Return ONLY valid JSON matching { "title": string, "summary": string, "scenes": [{ "visualTitle": string, "narration": string, "imagePrompt": string, "durationSec": number }] }.';
-  const userPrompt = `Create a vertical 9:16 video script about: "${params.prompt}".
+    `You are a ${framingDesc} documentary scriptwriter. Return ONLY valid JSON matching { "title": string, "summary": string, "scenes": [{ "visualTitle": string, "narration": string, "imagePrompt": string, "durationSec": number }] }.`;
+  const userPrompt = `Create a ${framingDesc} video script about: "${params.prompt}".
 Language: ${params.langLabel}. Style: ${params.videoType}, visual mood: ${params.visualTheme}.
 Target total duration: ${params.safeMinutes} minutes (${params.targetTotalSec} seconds).
 Generate ${params.targetScenes} sequential scenes (Hook -> Context -> Deep Dive -> Examples -> Conclusion).
-Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visualTitle (3-6 words), and descriptive imagePrompt. Output strictly valid JSON.`;
+Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visualTitle (3-6 words), and descriptive imagePrompt composed for ${ratioLabel}. Output strictly valid JSON.`;
 
   const data = await fetchJsonWithTimeout<{
     choices?: Array<{ message?: { content?: string } }>;
@@ -1069,6 +1214,9 @@ Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visua
       body: JSON.stringify({
         model,
         temperature: 0.7,
+        ...(params.resourceLimit?.maxTokens
+          ? { max_tokens: Math.round(params.resourceLimit.maxTokens) }
+          : { max_tokens: 2600 }),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
@@ -1091,3 +1239,1013 @@ Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visua
     `local-openai:${model}`
   );
 }
+
+export interface LocalHighlightCueInput {
+  idx: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface LocalHeatmapPoint {
+  s: number;
+  e: number;
+  v: number;
+}
+
+export interface LocalAudioSignal {
+  s: number;
+  e: number;
+  peakRatio: number;
+  isSilenceExplosion: boolean;
+}
+
+export function parseClockTokenToSec(token: string): number | null {
+  const parts = token.trim().split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  return null;
+}
+
+export function parseClockRangeFromPrompt(prompt: string): { startSec: number; endSec: number } | null {
+  const raw = String(prompt || '').trim();
+  if (!raw) return null;
+  const rx = /(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:-|–|to|sampai|hingga|sd)\s*(\d{1,2}:\d{2}(?::\d{2})?)/i;
+  const m = rx.exec(raw);
+  if (!m) return null;
+  const s = parseClockTokenToSec(m[1]);
+  const e = parseClockTokenToSec(m[2]);
+  if (s === null || e === null || e <= s + 1) return null;
+  return { startSec: s, endSec: e };
+}
+
+export interface LocalHighlightCandidate {
+  startCueIndex: number;
+  endCueIndex: number;
+  title: string;
+  hook: string;
+  score: number;
+  hookScore?: number;
+  flowScore?: number;
+  valueScore?: number;
+  heatScore?: number;
+  peakCueIndex?: number;
+  peakSec?: number;
+  isCompilation?: boolean;
+  segments?: Array<{ s: number; e: number; note?: string }>;
+  reason: string;
+}
+
+function maxHeatInRange(heatmap: LocalHeatmapPoint[] | undefined, s: number, e: number): number {
+  if (!heatmap || !heatmap.length) return 0;
+  let best = 0;
+  for (const h of heatmap) {
+    if (h.e > s && h.s < e && h.v > best) best = h.v;
+  }
+  return best;
+}
+
+function maxAudioBurstInRange(
+  audioSignals: LocalAudioSignal[] | undefined,
+  s: number,
+  e: number
+): { peakRatio: number; hasSilenceExplosion: boolean } {
+  if (!audioSignals || !audioSignals.length) return { peakRatio: 0, hasSilenceExplosion: false };
+  let peakRatio = 0;
+  let hasSilenceExplosion = false;
+  for (const sig of audioSignals) {
+    if (sig.e > s && sig.s < e) {
+      if (sig.peakRatio > peakRatio) peakRatio = sig.peakRatio;
+      if (sig.isSilenceExplosion) hasSilenceExplosion = true;
+    }
+  }
+  return { peakRatio, hasSilenceExplosion };
+}
+
+function peakHeatSecInRange(heatmap: LocalHeatmapPoint[] | undefined, s: number, e: number): number | undefined {
+  if (!heatmap || !heatmap.length) return undefined;
+  let bestPt: LocalHeatmapPoint | null = null;
+  for (const h of heatmap) {
+    if (h.e > s && h.s < e && (!bestPt || h.v > bestPt.v)) {
+      bestPt = h;
+    }
+  }
+  if (!bestPt || bestPt.v < 0.5) return undefined;
+  return Math.round(Math.max(s, Math.min(Math.max(s, e - 5), bestPt.s)) * 100) / 100;
+}
+
+export function buildExactClockRangeCandidate(
+  cues: LocalHighlightCueInput[],
+  range: { startSec: number; endSec: number },
+  focusPrompt: string,
+  heatmap?: LocalHeatmapPoint[],
+  audioSignals?: LocalAudioSignal[]
+): LocalHighlightCandidate | null {
+  if (!cues.length) return null;
+  let startCueIndex = cues.findIndex((c) => c.end > range.startSec);
+  if (startCueIndex < 0) startCueIndex = Math.max(0, cues.length - 1);
+  let endCueIndex = startCueIndex;
+  for (let i = startCueIndex; i < cues.length; i++) {
+    if (cues[i].start < range.endSec) {
+      endCueIndex = i;
+    } else {
+      break;
+    }
+  }
+  if (endCueIndex < startCueIndex) endCueIndex = startCueIndex;
+  const sCue = cues[startCueIndex];
+  const eCue = cues[endCueIndex];
+  const heat = sCue && eCue ? maxHeatInRange(heatmap, range.startSec, range.endSec) : 0;
+  const burst = maxAudioBurstInRange(audioSignals, range.startSec, range.endSec);
+  const openingText = sCue?.text || `Segmen ${formatClock(range.startSec)}`;
+  const cleanedTopic = focusPrompt
+    .replace(/\d{1,2}:\d{2}(?::\d{2})?\s*(?:-|–|to|sampai|hingga|sd)\s*\d{1,2}:\d{2}(?::\d{2})?/gi, '')
+    .trim();
+
+  return {
+    startCueIndex,
+    endCueIndex,
+    title: (cleanedTopic || openingText).slice(0, 68),
+    hook: openingText.slice(0, 130),
+    score: Math.min(99, 92 + (heat >= 0.6 ? 4 : 0) + (burst.hasSilenceExplosion ? 3 : 0)),
+    hookScore: 92,
+    flowScore: 90,
+    valueScore: 92,
+    heatScore: Math.round(heat * 100),
+    peakSec:
+      peakHeatSecInRange(heatmap, range.startSec, range.endSec) ??
+      Math.round((range.startSec + (range.endSec - range.startSec) * 0.5) * 100) / 100,
+    reason: `Dipilih persis sesuai rentang waktu fokus (${formatClock(range.startSec)} - ${formatClock(range.endSec)}), tanpa dibatasi aturan durasi default.`,
+  };
+}
+
+function normalizeHighlightSubScores(
+  raw: {
+    score?: unknown;
+    hookScore?: unknown;
+    flowScore?: unknown;
+    valueScore?: unknown;
+    peakCueIndex?: unknown;
+    startCueIndex: number;
+    endCueIndex: number;
+  },
+  cues: LocalHighlightCueInput[],
+  heatmap?: LocalHeatmapPoint[]
+) {
+  const sCue = cues[raw.startCueIndex];
+  const eCue = cues[raw.endCueIndex];
+  const fallbackBase = Math.max(45, Math.min(98, Math.round(Number(raw.score) || 74)));
+  const hookScore = Math.max(40, Math.min(100, Math.round(Number(raw.hookScore) || fallbackBase)));
+  const flowScore = Math.max(40, Math.min(100, Math.round(Number(raw.flowScore) || Math.round(fallbackBase * 0.96))));
+  const valueScore = Math.max(40, Math.min(100, Math.round(Number(raw.valueScore) || fallbackBase)));
+  const weighted = hookScore * 0.4 + flowScore * 0.3 + valueScore * 0.3;
+  const heat = sCue && eCue ? maxHeatInRange(heatmap, sCue.start, eCue.end) : 0;
+  const score =
+    heat >= 0.6
+      ? Math.min(100, Math.round(weighted * 0.8 + heat * 100 * 0.2))
+      : Math.round(weighted);
+
+  let peakSec = sCue && eCue ? peakHeatSecInRange(heatmap, sCue.start, eCue.end) : undefined;
+  const pkIdx = Number(raw.peakCueIndex);
+  if (peakSec === undefined && Number.isFinite(pkIdx) && pkIdx >= raw.startCueIndex && pkIdx <= raw.endCueIndex && cues[pkIdx]) {
+    const startSec = sCue?.start ?? 0;
+    const endSec = eCue?.end ?? startSec + 10;
+    peakSec = Math.round(Math.max(startSec, Math.min(Math.max(startSec, endSec - 5), cues[pkIdx].start)) * 100) / 100;
+  }
+  if (peakSec === undefined && sCue && eCue) {
+    const span = eCue.end - sCue.start;
+    peakSec = Math.round(Math.max(sCue.start, Math.min(Math.max(sCue.start, eCue.end - 5), sCue.start + span * 0.62)) * 100) / 100;
+  }
+
+  return {
+    hookScore,
+    flowScore,
+    valueScore,
+    heatScore: Math.round(heat * 100),
+    score,
+    peakSec,
+  };
+}
+
+function buildCompilationHighlight(
+  candidates: LocalHighlightCandidate[],
+  cues: LocalHighlightCueInput[],
+  targetDur: number,
+  focusPrompt?: string
+): LocalHighlightCandidate | null {
+  if (!candidates.length) return null;
+  const sorted = [...candidates].sort((a, b) => b.score - a.score);
+  const picked: Array<{
+    s: number;
+    e: number;
+    startCueIndex: number;
+    endCueIndex: number;
+    score: number;
+    heatScore: number;
+    note: string;
+    peakSec?: number;
+  }> = [];
+
+  let accDur = 0;
+  const maxTotal = targetDur * 1.15;
+  for (const cand of sorted) {
+    const sc = cues[cand.startCueIndex];
+    const ec = cues[cand.endCueIndex];
+    if (!sc || !ec) continue;
+    const s = Math.max(0, sc.start - 0.15);
+    const e = Math.max(s + 2, Math.min(ec.end + 0.25, s + 22));
+    if (picked.some((p) => !(e <= p.s || s >= p.e))) continue;
+    const d = e - s;
+    if (picked.length > 0 && accDur >= targetDur && accDur + d > maxTotal) continue;
+    picked.push({
+      s: Math.round(s * 100) / 100,
+      e: Math.round(e * 100) / 100,
+      startCueIndex: cand.startCueIndex,
+      endCueIndex: cand.endCueIndex,
+      score: cand.score,
+      heatScore: cand.heatScore || 0,
+      note: cand.title.slice(0, 64),
+      peakSec: cand.peakSec,
+    });
+    accDur += d;
+    if (picked.length >= 10 || accDur >= targetDur) break;
+  }
+
+  if (!picked.length) return null;
+  picked.sort((a, b) => a.s - b.s);
+
+  const merged: typeof picked = [];
+  for (const item of picked) {
+    const prev = merged[merged.length - 1];
+    if (prev && item.s - prev.e < 1.2 && item.e - prev.s <= 20) {
+      prev.e = item.e;
+      prev.endCueIndex = item.endCueIndex;
+      prev.score = Math.max(prev.score, item.score);
+      prev.heatScore = Math.max(prev.heatScore, item.heatScore);
+    } else {
+      merged.push({ ...item });
+    }
+  }
+
+  const best = merged.reduce((a, b) => (b.score > a.score ? b : a), merged[0]);
+  const avgScore = Math.max(55, Math.min(100, Math.round(merged.reduce((acc, m) => acc + m.score, 0) / merged.length)));
+  const maxHeat = Math.max(...merged.map((m) => m.heatScore));
+  const totalSec = Math.round(merged.reduce((acc, m) => acc + (m.e - m.s), 0));
+
+  return {
+    startCueIndex: merged[0].startCueIndex,
+    endCueIndex: merged[merged.length - 1].endCueIndex,
+    title: focusPrompt ? `Kompilasi: ${focusPrompt.slice(0, 52)}` : `Kompilasi ${merged.length} Momen Terbaik`,
+    hook: cues[merged[0].startCueIndex]?.text.slice(0, 130) || '',
+    score: avgScore,
+    hookScore: avgScore,
+    flowScore: avgScore,
+    valueScore: avgScore,
+    heatScore: maxHeat,
+    peakSec: best.peakSec ?? best.s,
+    isCompilation: true,
+    segments: merged.map((m) => ({ s: m.s, e: m.e, note: m.note })),
+    reason: `Kompilasi ${merged.length} potongan terbaik (~${totalSec} dtk)${focusPrompt ? ` · Fokus: ${focusPrompt}` : ''}.`,
+  };
+}
+
+export async function findLocalAiHighlights(params: {
+  cues: LocalHighlightCueInput[];
+  minDur: number;
+  maxDur: number;
+  limit: number;
+  preferredLang: string;
+  outputLanguage?: string;
+  focusPrompt?: string;
+  compilationMode?: boolean;
+  heatmap?: LocalHeatmapPoint[];
+  audioSignals?: LocalAudioSignal[];
+}): Promise<{ clips: LocalHighlightCandidate[]; engineUsed: string }> {
+  const safeCues = params.cues;
+  const minDur = Math.max(10, Number(params.minDur) || 30);
+  const maxDur = Math.max(minDur + 5, Number(params.maxDur) || 90);
+  const limit = Math.max(1, Math.min(15, Number(params.limit) || 8));
+  const focusPrompt = String(params.focusPrompt || '').trim().slice(0, 240);
+  const compilationMode = Boolean(params.compilationMode);
+  const heatmap = Array.isArray(params.heatmap) ? params.heatmap : undefined;
+  const audioSignals = Array.isArray(params.audioSignals) ? params.audioSignals : undefined;
+  const effectiveOutLang =
+    params.outputLanguage && params.outputLanguage !== 'auto'
+      ? params.outputLanguage
+      : params.preferredLang;
+
+  const exactClockRange = !compilationMode ? parseClockRangeFromPrompt(focusPrompt) : null;
+  if (exactClockRange) {
+    const exactCandidate = buildExactClockRangeCandidate(
+      safeCues,
+      exactClockRange,
+      focusPrompt,
+      heatmap,
+      audioSignals
+    );
+    if (exactCandidate) {
+      return { clips: [exactCandidate], engineUsed: 'exact-clock-range' };
+    }
+  }
+
+  const engines = await probeLocalAiEngines();
+  const indexedTranscript = safeCues
+    .slice(0, 260)
+    .map((c) => {
+      const hv = maxHeatInRange(heatmap, c.start, c.end);
+      const ab = maxAudioBurstInRange(audioSignals, c.start, c.end);
+      const heatTag = hv >= 0.65 ? ` [MOST REPLAYED ${Math.round(hv * 100)}%]` : '';
+      const burstTag = ab.hasSilenceExplosion
+        ? ' [SILENCE->EXPLOSION]'
+        : ab.peakRatio >= 1.8
+          ? ` [AUDIO BURST ${Math.round(ab.peakRatio * 100)}%]`
+          : '';
+      return `[${c.idx} | ${formatClock(c.start)}-${formatClock(c.end)}]${heatTag}${burstTag} ${c.text}`;
+    })
+    .join('\n');
+
+  const focusClause = focusPrompt
+    ? `\nUSER MOMENT FOCUS: "${focusPrompt}". Prioritize moments that directly match this topic or emotion.`
+    : '';
+  const compileTarget = Math.round((minDur + maxDur) / 2);
+  const effectiveMin = compilationMode ? 5 : minDur;
+  const effectiveMax = compilationMode ? 22 : maxDur;
+  const effectiveLimit = compilationMode ? Math.min(12, Math.max(4, limit)) : limit;
+
+  const prompt = `Pick up to ${effectiveLimit} best standalone short-form viral video clips from this transcript.
+Duration per clip: ${effectiveMin}-${effectiveMax}s. Prefer strong opening hooks, clear insight/reversal, [SILENCE->EXPLOSION] reactions, [AUDIO BURST] spikes, and clean endings.${focusClause}
+Score each dimension 0-100: hookScore (first 3s curiosity), flowScore (clean start/end pacing), valueScore (payoff/quotability). Also pick peakCueIndex where the climax starts.
+Language for title & reason: ${effectiveOutLang}. "hook" must be the opening words at startCueIndex. Avoid em dashes.
+Return ONLY valid JSON: { "clips": [{ "startCueIndex": number, "endCueIndex": number, "peakCueIndex": number, "title": string, "hook": string, "hookScore": number, "flowScore": number, "valueScore": number, "score": number, "reason": string }] }.
+
+Transcript:
+${indexedTranscript}`;
+
+  const mapLlmClips = (rawList: LocalHighlightCandidate[]): LocalHighlightCandidate[] => {
+    return rawList
+      .map((c) => {
+        const startCueIndex = Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.startCueIndex) || 0)));
+        const endCueIndex = Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.endCueIndex) || 0)));
+        const norm = normalizeHighlightSubScores(
+          {
+            score: c.score,
+            hookScore: c.hookScore,
+            flowScore: c.flowScore,
+            valueScore: c.valueScore,
+            peakCueIndex: c.peakCueIndex,
+            startCueIndex,
+            endCueIndex,
+          },
+          safeCues,
+          heatmap
+        );
+        return {
+          startCueIndex,
+          endCueIndex,
+          title: String(c.title || '').trim().slice(0, 80),
+          hook: String(c.hook || '').trim().slice(0, 140),
+          reason: String(c.reason || '').trim().slice(0, 240),
+          ...norm,
+        };
+      })
+      .filter((c) => c.endCueIndex >= c.startCueIndex && c.title);
+  };
+
+  if (engines.ollama.available && engines.ollama.models.length > 0) {
+    try {
+      const model = engines.ollama.models[0];
+      const data = await fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
+        `${engines.ollama.endpoint}/api/chat`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            stream: false,
+            format: 'json',
+            messages: [
+              { role: 'system', content: 'Output strictly valid JSON matching the clips schema.' },
+              { role: 'user', content: prompt },
+            ],
+          }),
+        },
+        45_000
+      );
+      const parsed = JSON.parse(
+        String(data.message?.content || data.response || '{}')
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/```\s*$/i, '')
+          .trim()
+      ) as { clips?: LocalHighlightCandidate[] };
+      const valid = mapLlmClips(Array.isArray(parsed.clips) ? parsed.clips : []);
+      if (valid.length > 0) {
+        if (compilationMode) {
+          const compiled = buildCompilationHighlight(valid, safeCues, compileTarget, focusPrompt);
+          if (compiled) return { clips: [compiled], engineUsed: `ollama:${model}` };
+        }
+        return { clips: valid.slice(0, limit), engineUsed: `ollama:${model}` };
+      }
+    } catch {
+      // Fall through cleanly to next local engine
+    }
+  }
+
+  if (engines.openaiLocal.available) {
+    try {
+      const model = engines.openaiLocal.models[0] || 'local-model';
+      const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+        `${engines.openaiLocal.endpoint}/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            temperature: 0.4,
+            max_tokens: 1800,
+            messages: [
+              { role: 'system', content: 'Return strictly valid JSON.' },
+              { role: 'user', content: prompt },
+            ],
+          }),
+        },
+        45_000
+      );
+      const raw = String(data.choices?.[0]?.message?.content || '{}');
+      const sIdx = raw.indexOf('{');
+      const eIdx = raw.lastIndexOf('}');
+      const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? raw.slice(sIdx, eIdx + 1) : raw) as {
+        clips?: LocalHighlightCandidate[];
+      };
+      const valid = mapLlmClips(Array.isArray(parsed.clips) ? parsed.clips : []);
+      if (valid.length > 0) {
+        if (compilationMode) {
+          const compiled = buildCompilationHighlight(valid, safeCues, compileTarget, focusPrompt);
+          if (compiled) return { clips: [compiled], engineUsed: `local-openai:${model}` };
+        }
+        return { clips: valid.slice(0, limit), engineUsed: `local-openai:${model}` };
+      }
+    } catch {
+      // Fall through cleanly to offline heuristic analyzer
+    }
+  }
+
+  // Deterministic offline hook + flow + value + focus + heatmap analyzer (0 token, runs on any Desktop hardware)
+  const hookPattern = /\b(kenapa|mengapa|rahasia|ternyata|jangan|fakta|cara|tips|why|how|secret|never|mistake|truth|stop|actually|tapi|padahal|however|kaget|parah|gila|lucu|ngakak)\b|\?/i;
+  const payoffPattern = /\b(kuncinya|intinya|artinya|solusinya|hasilnya|kesimpulannya|terbukti|therefore|result|key|lesson|takeaway|akhirnya|berhasil)\b/i;
+  const focusKeywords = focusPrompt ? extractKeywords(focusPrompt, 8) : [];
+
+  const scored: Array<LocalHighlightCandidate & { startSec: number; endSec: number }> = [];
+  for (let i = 0; i < safeCues.length; i++) {
+    const startSec = safeCues[i].start;
+    let endIdx = i;
+    while (endIdx + 1 < safeCues.length && safeCues[endIdx + 1].end - startSec <= effectiveMax) {
+      endIdx++;
+      if (safeCues[endIdx].end - startSec >= effectiveMin && /[.!?]$/.test(safeCues[endIdx].text)) {
+        break;
+      }
+    }
+    const dur = safeCues[endIdx].end - startSec;
+    if (dur < Math.min(effectiveMin * 0.7, compilationMode ? 5 : 14)) continue;
+
+    const firstText = safeCues[i].text;
+    const windowText = safeCues
+      .slice(i, endIdx + 1)
+      .map((c) => c.text)
+      .join(' ');
+    const windowLower = windowText.toLowerCase();
+
+    let hookScore = 60;
+    if (hookPattern.test(firstText)) hookScore += 22;
+    if (/\d/.test(firstText)) hookScore += 8;
+    hookScore = Math.min(98, hookScore);
+
+    let flowScore = 65;
+    if (/[.!?]$/.test(safeCues[endIdx].text)) flowScore += 14;
+    if (dur >= effectiveMin && dur <= effectiveMax) flowScore += 12;
+    flowScore = Math.min(98, flowScore);
+
+    let valueScore = 60;
+    if (payoffPattern.test(windowText)) valueScore += 20;
+    if (windowText.length > 90) valueScore += 8;
+
+    let focusHits = 0;
+    if (focusKeywords.length > 0) {
+      for (const kw of focusKeywords) {
+        if (windowLower.includes(kw)) focusHits += 1;
+      }
+      if (focusHits > 0) {
+        valueScore = Math.min(99, valueScore + focusHits * 10);
+        hookScore = Math.min(99, hookScore + focusHits * 6);
+      } else {
+        valueScore = Math.max(42, valueScore - 18);
+      }
+    }
+    valueScore = Math.min(98, valueScore);
+
+    const baseScore = Math.round(hookScore * 0.4 + flowScore * 0.3 + valueScore * 0.3);
+    const heat = maxHeatInRange(heatmap, startSec, safeCues[endIdx].end);
+    const burst = maxAudioBurstInRange(audioSignals, startSec, safeCues[endIdx].end);
+    const burstBoost = burst.hasSilenceExplosion ? 10 : burst.peakRatio >= 1.85 ? 6 : 0;
+    const totalScore = Math.min(
+      99,
+      (heat >= 0.6 ? Math.round(baseScore * 0.8 + heat * 100 * 0.2) : baseScore) + burstBoost
+    );
+    const peakSec =
+      peakHeatSecInRange(heatmap, startSec, safeCues[endIdx].end) ??
+      Math.round(Math.max(startSec, Math.min(Math.max(startSec, safeCues[endIdx].end - 5), startSec + dur * 0.62)) * 100) / 100;
+
+    const reasons: string[] = [];
+    if (focusHits > 0) reasons.push(`Sesuai fokus "${focusPrompt}".`);
+    if (heat >= 0.6) reasons.push(`Bagian paling sering diputar ulang (${Math.round(heat * 100)}%).`);
+    if (burst.hasSilenceExplosion) reasons.push('Lonjakan emosi dramatis dari hening ke klimaks suara.');
+    else if (burst.peakRatio >= 1.85) reasons.push('Lonjakan energi audio/vokal tinggi.');
+    if (hookPattern.test(firstText)) reasons.push('Memiliki hook pembuka kuat & alur utuh.');
+    if (!reasons.length) reasons.push('Segmen padat dengan penutup kalimat bersih (AI Lokal).');
+
+    scored.push({
+      startCueIndex: i,
+      endCueIndex: endIdx,
+      startSec,
+      endSec: safeCues[endIdx].end,
+      title: firstText.slice(0, 68),
+      hook: firstText.slice(0, 130),
+      score: totalScore,
+      hookScore,
+      flowScore,
+      valueScore,
+      heatScore: Math.round(heat * 100),
+      peakSec,
+      reason: reasons.join(' '),
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const picked: LocalHighlightCandidate[] = [];
+  const usedRanges: Array<{ s: number; e: number }> = [];
+  for (const cand of scored) {
+    if (picked.length >= effectiveLimit) break;
+    const overlaps = usedRanges.some(
+      (r) => Math.max(r.s, cand.startSec) < Math.min(r.e, cand.endSec) - 4
+    );
+    if (overlaps) continue;
+    usedRanges.push({ s: cand.startSec, e: cand.endSec });
+    picked.push({
+      startCueIndex: cand.startCueIndex,
+      endCueIndex: cand.endCueIndex,
+      title: cand.title,
+      hook: cand.hook,
+      score: cand.score,
+      hookScore: cand.hookScore,
+      flowScore: cand.flowScore,
+      valueScore: cand.valueScore,
+      heatScore: cand.heatScore,
+      peakSec: cand.peakSec,
+      reason: cand.reason,
+    });
+  }
+
+  if (compilationMode && picked.length > 0) {
+    const compiled = buildCompilationHighlight(picked, safeCues, compileTarget, focusPrompt);
+    if (compiled) {
+      return { clips: [compiled], engineUsed: 'builtin-local-highlights' };
+    }
+  }
+
+  return { clips: picked, engineUsed: 'builtin-local-highlights' };
+}
+
+export async function transcribeLocalWhisperWav(params: {
+  audioBase64: string;
+  language: string;
+  customWhisperPath?: string;
+  tierId?: LocalAiTierId;
+}): Promise<{ cues: Array<{ start: number; end: number; text: string }>; engineUsed: string } | null> {
+  if (process.env.VERCEL) return null;
+  const engines = await probeLocalAiEngines(undefined, {
+    whisperPath: params.customWhisperPath,
+  });
+  const cmd = engines.binaries.whisper.command;
+  if (!engines.binaries.whisper.available || !cmd) {
+    return null;
+  }
+
+  const policy = getDesktopResourcePolicy();
+  const activeTier = params.tierId || policy.selectedTierId;
+  const addonProfile = getTierAddonProfile(activeTier);
+  const hw = await scanDesktopHardware(false);
+  const budget = computeResourceBudget(hw, policy.ramCapPct, activeTier);
+  const safeThreads = Math.max(
+    1,
+    activeTier === 'tier_instant_builtin' ? Math.min(4, budget.maxSafeThreads) : budget.maxSafeThreads
+  );
+
+  const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'paijo-whisper-'));
+  const wavPath = path.join(workDir, 'chunk.wav');
+  const outJsonPath = path.join(workDir, 'chunk.json');
+  try {
+    await fs.promises.writeFile(wavPath, Buffer.from(params.audioBase64, 'base64'));
+    const isWhisperCpp = /whisper-cli|whisper-cpp/i.test(engines.binaries.whisper.binaryName || cmd);
+    const modelPath = findWhisperCppModelPath(addonProfile.whisperModelFile);
+
+    const runWhisperCpp = async () => {
+      if (!modelPath) return null;
+      await execFileAsync(
+        cmd,
+        [
+          '-m',
+          modelPath,
+          '-t',
+          String(safeThreads),
+          '-bs',
+          String(addonProfile.whisperBeamSize),
+          '-bo',
+          String(addonProfile.whisperBestOf),
+          '-f',
+          wavPath,
+          '-oj',
+          '-of',
+          path.join(workDir, 'chunk'),
+          ...(params.language && params.language !== 'auto' ? ['-l', params.language] : []),
+        ],
+        { timeout: 120_000 }
+      );
+      if (fs.existsSync(outJsonPath)) {
+        const parsed = JSON.parse(await fs.promises.readFile(outJsonPath, 'utf8')) as {
+          transcription?: Array<{ offsets?: { from?: number; to?: number }; text?: string }>;
+        };
+        const cues = (parsed.transcription || [])
+          .map((t) => ({
+            start: Math.max(0, (Number(t.offsets?.from) || 0) / 1000),
+            end: Math.max(0.2, (Number(t.offsets?.to) || 0) / 1000),
+            text: String(t.text || '').trim(),
+          }))
+          .filter((c) => c.text && c.end > c.start);
+        if (cues.length > 0) {
+          return {
+            cues,
+            engineUsed: `local-whisper-cpp:${path.basename(modelPath)}`,
+          };
+        }
+      }
+      return null;
+    };
+
+    if (isWhisperCpp && modelPath) {
+      try {
+        const resCpp = await runWhisperCpp();
+        if (resCpp) return resCpp;
+      } catch {
+        // fall through to standard CLI attempt
+      }
+    }
+
+    // Try standard Python whisper / faster-whisper CLI JSON output
+    const langArgs =
+      params.language && params.language !== 'auto' ? ['--language', params.language] : [];
+    try {
+      await execFileAsync(
+        cmd,
+        [wavPath, '--output_dir', workDir, '--output_format', 'json', '--fp16', 'False', ...langArgs],
+        { timeout: 120_000 }
+      );
+      if (fs.existsSync(outJsonPath)) {
+        const parsed = JSON.parse(await fs.promises.readFile(outJsonPath, 'utf8')) as {
+          segments?: Array<{ start?: number; end?: number; text?: string }>;
+        };
+        const cues = (parsed.segments || [])
+          .map((s) => ({
+            start: Math.max(0, Number(s.start) || 0),
+            end: Math.max(0.2, Number(s.end) || 0),
+            text: String(s.text || '').trim(),
+          }))
+          .filter((c) => c.text && c.end > c.start);
+        if (cues.length > 0) {
+          return { cues, engineUsed: `local-whisper:${engines.binaries.whisper.binaryName || 'whisper'}` };
+        }
+      }
+    } catch {
+      try {
+        const resCpp = await runWhisperCpp();
+        if (resCpp) return resCpp;
+      } catch {
+        // ignore whisper.cpp fallback failure
+      }
+    }
+    return null;
+  } finally {
+    await fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function rewriteLocalClipHook(params: {
+  transcriptText: string;
+  currentTitle?: string;
+  focusPrompt?: string;
+  preferredLang?: string;
+  variationIndex?: number;
+}): Promise<{ title: string; hook: string; engineUsed: string }> {
+  const transcript = String(params.transcriptText || '').trim().slice(0, 1200);
+  const currentTitle = String(params.currentTitle || '').trim();
+  const focus = String(params.focusPrompt || '').trim();
+  const lang = params.preferredLang || 'Indonesian';
+  const variation = Math.max(0, Number(params.variationIndex) || 0);
+
+  if (!process.env.VERCEL) {
+    const engines = await probeLocalAiEngines();
+    const prompt = `Rewrite a viral short-form video hook title & spoken opening teaser in ${lang}.
+Avoid em dashes. Return strict JSON: {"title": "max 58 chars", "hook": "max 110 chars"}
+Variation style #${variation + 1}: ${['Curiosity Question', 'Shocking Fact', 'Direct Actionable Payoff', 'Contrarian Warning'][variation % 4]}
+${focus ? `Creator focus: ${focus}` : ''}
+Current title: ${currentTitle || '(none)'}
+Transcript snippet:
+${transcript || currentTitle}`;
+
+    try {
+      if (engines.ollama.available && engines.ollama.models.length > 0) {
+        const model = engines.ollama.models[0];
+        const resp = await fetch(`${engines.ollama.endpoint}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            stream: false,
+            format: 'json',
+            messages: [{ role: 'user', content: prompt }],
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { message?: { content?: string } };
+          const parsed = JSON.parse(data.message?.content || '{}') as { title?: string; hook?: string };
+          if (parsed.title) {
+            return {
+              title: String(parsed.title).replace(/—/g, '-').trim().slice(0, 68),
+              hook: String(parsed.hook || parsed.title).replace(/—/g, '-').trim().slice(0, 130),
+              engineUsed: `ollama:${model}`,
+            };
+          }
+        }
+      }
+      if (engines.openaiLocal.available) {
+        const model = engines.openaiLocal.models[0] || 'local-model';
+        const resp = await fetch(`${engines.openaiLocal.endpoint}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: prompt }],
+            temperature: 0.7,
+            max_tokens: 180,
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const raw = data.choices?.[0]?.message?.content || '';
+          const match = raw.match(/\{[\s\S]*\}/);
+          if (match) {
+            const parsed = JSON.parse(match[0]) as { title?: string; hook?: string };
+            if (parsed.title) {
+              return {
+                title: String(parsed.title).replace(/—/g, '-').trim().slice(0, 68),
+                hook: String(parsed.hook || parsed.title).replace(/—/g, '-').trim().slice(0, 130),
+                engineUsed: `local-openai:${model}`,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall back deterministically below
+    }
+  }
+
+  const baseCore = (transcript || currentTitle || 'Momen Penting Ini')
+    .replace(/[.!?]+$/g, '')
+    .split(/[.!?]/)[0]
+    .trim()
+    .slice(0, 44);
+  const isIndo = /indones/i.test(lang);
+  const templates = isIndo
+    ? [
+        { title: `Kenapa ${baseCore}?`, hook: `Tunggu sampai bagian akhir: ${baseCore}` },
+        { title: `Fakta di balik ${baseCore}`, hook: `Banyak yang belum sadar soal ${baseCore}` },
+        { title: `Jangan lewatkan: ${baseCore}`, hook: `Ini alasan utama kenapa ${baseCore}` },
+        { title: `Rahasia ${baseCore}!`, hook: `Simak momen paling pecah saat ${baseCore}` },
+      ]
+    : [
+        { title: `Why ${baseCore}?`, hook: `Watch closely right here: ${baseCore}` },
+        { title: `The truth about ${baseCore}`, hook: `Most people miss this detail: ${baseCore}` },
+        { title: `Don't skip: ${baseCore}`, hook: `Here is why ${baseCore} changes everything` },
+        { title: `Unlocking ${baseCore}!`, hook: `Catch the exact moment ${baseCore} happens` },
+      ];
+  const pick = templates[variation % templates.length];
+  return {
+    title: pick.title.slice(0, 68),
+    hook: pick.hook.slice(0, 130),
+    engineUsed: 'builtin-local-hook-rewriter',
+  };
+}
+
+export function maskProtectedGlossaryTerms(
+  text: string,
+  glossary: string[]
+): { maskedText: string; tokens: Array<{ placeholder: string; original: string }> } {
+  let masked = String(text || '');
+  const tokens: Array<{ placeholder: string; original: string }> = [];
+  const sorted = [...glossary]
+    .map((g) => g.trim())
+    .filter((g) => g.length >= 2)
+    .sort((a, b) => b.length - a.length);
+
+  sorted.forEach((term, idx) => {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = new RegExp(`\\b${escaped}\\b`, 'gi');
+    if (rx.test(masked)) {
+      const placeholder = `__GLOSSARY_${idx}__`;
+      tokens.push({ placeholder, original: term });
+      masked = masked.replace(rx, placeholder);
+    }
+  });
+  return { maskedText: masked, tokens };
+}
+
+export function restoreProtectedGlossaryTerms(
+  text: string,
+  tokens: Array<{ placeholder: string; original: string }>
+): string {
+  let out = String(text || '');
+  for (const tk of tokens) {
+    out = out.split(tk.placeholder).join(tk.original);
+  }
+  return out.replace(/—/g, '-');
+}
+
+export async function translateLocalSubtitles(params: {
+  cues: Array<{ start: number; end: number; text: string }>;
+  targetLanguage: string;
+  glossary: string[];
+}): Promise<{
+  cues: Array<{ start: number; end: number; text: string }>;
+  engineUsed: string;
+}> {
+  if (process.env.VERCEL) {
+    throw new Error('Penerjemahan offline hanya berjalan di Desktop atau memerlukan API Key AI di Web.');
+  }
+  const engines = await probeLocalAiEngines();
+  if (!engines.ollama.available && !engines.openaiLocal.available) {
+    throw new Error(
+      'Ollama/LM Studio tidak aktif dan API Key AI belum diisi. Aktifkan Ollama lokal atau isi API Key di Pengaturan AI.'
+    );
+  }
+
+  const protectedCues = params.cues.map((c, idx) => {
+    const res = maskProtectedGlossaryTerms(c.text, params.glossary);
+    return { idx, start: c.start, end: c.end, ...res };
+  });
+
+  const payloadLines = protectedCues.map((c) => `[${c.idx}] ${c.maskedText}`).join('\n');
+  const prompt = `Translate each numbered subtitle line naturally into ${params.targetLanguage} suitable for short-form video captions.
+CRITICAL RULES:
+- Keep every placeholder token matching __GLOSSARY_N__ completely untouched and in natural order.
+- Never use em dashes.
+- Return strictly valid JSON: { "translations": [{ "idx": number, "text": string }] }.
+
+Lines:
+${payloadLines}`;
+
+  let translations: Array<{ idx: number; text: string }> = [];
+  let engineUsed = 'local-llm';
+
+  if (engines.ollama.available && engines.ollama.models.length > 0) {
+    const model = engines.ollama.models[0];
+    const data = await fetchJsonWithTimeout<{ message?: { content?: string } }>(
+      `${engines.ollama.endpoint}/api/chat`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          format: 'json',
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      },
+      60_000
+    );
+    const parsed = JSON.parse(data.message?.content || '{}') as {
+      translations?: Array<{ idx: number; text: string }>;
+    };
+    translations = Array.isArray(parsed.translations) ? parsed.translations : [];
+    engineUsed = `ollama:${model}`;
+  } else if (engines.openaiLocal.available) {
+    const model = engines.openaiLocal.models[0] || 'local-model';
+    const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+      `${engines.openaiLocal.endpoint}/chat/completions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          temperature: 0.25,
+          max_tokens: 3000,
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      },
+      60_000
+    );
+    const raw = data.choices?.[0]?.message?.content || '{}';
+    const sIdx = raw.indexOf('{');
+    const eIdx = raw.lastIndexOf('}');
+    const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? raw.slice(sIdx, eIdx + 1) : raw) as {
+      translations?: Array<{ idx: number; text: string }>;
+    };
+    translations = Array.isArray(parsed.translations) ? parsed.translations : [];
+    engineUsed = `local-openai:${model}`;
+  }
+
+  const byIdx = new Map(translations.map((tr) => [Number(tr.idx), String(tr.text || '')]));
+  const finalCues = protectedCues.map((orig) => {
+    const translated = byIdx.get(orig.idx) || orig.maskedText;
+    return {
+      start: orig.start,
+      end: orig.end,
+      text: restoreProtectedGlossaryTerms(translated, orig.tokens).trim() || orig.maskedText,
+    };
+  });
+  return { cues: finalCues, engineUsed };
+}
+
+export async function interpretLocalAiEditCommand(params: {
+  commandText: string;
+  activeClipTitle?: string;
+}): Promise<{
+  action: string;
+  summary: string;
+  params: Record<string, unknown>;
+  engineUsed: string;
+} | null> {
+  if (process.env.VERCEL) return null;
+  const engines = await probeLocalAiEngines();
+  if (!engines.ollama.available && !engines.openaiLocal.available) return null;
+
+  const prompt = `Convert this short-form editor instruction into ONE JSON action for the active clip.
+Allowed actions & params:
+- "nudge": {"edge":"start"|"end", "deltaSec": number}
+- "set_speed": {"playbackRate": number (0.75 to 1.5)}
+- "set_gain": {"audioGain": number (0.5 to 2.0)}
+- "toggle_fade": {"enabled": boolean}
+- "toggle_hook_teaser": {"enabled": boolean}
+- "remove_dead_air": {}
+- "mute_words": {"words": string[]}
+- "replace_word": {"from": string, "to": string}
+- "set_framing": {"framingMode": "fit"|"motion"|"manual"|"blur_bg"|"center_black"|"vertical_live"|"gaming_split"|"dual_speaker"}
+- "set_title": {"title": string}
+
+Active clip title: "${String(params.activeClipTitle || '').slice(0, 90)}"
+User instruction: "${String(params.commandText || '').slice(0, 200)}"
+Return strict JSON: {"action": string, "summary": string, "params": object}`;
+
+  try {
+    if (engines.ollama.available && engines.ollama.models.length > 0) {
+      const model = engines.ollama.models[0];
+      const data = await fetchJsonWithTimeout<{ message?: { content?: string } }>(
+        `${engines.ollama.endpoint}/api/chat`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            stream: false,
+            format: 'json',
+            messages: [{ role: 'user', content: prompt }],
+          }),
+        },
+        20_000
+      );
+      const parsed = JSON.parse(data.message?.content || '{}') as {
+        action?: string;
+        summary?: string;
+        params?: Record<string, unknown>;
+      };
+      if (parsed.action) {
+        return {
+          action: parsed.action,
+          summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
+          params: parsed.params || {},
+          engineUsed: `ollama:${model}`,
+        };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+

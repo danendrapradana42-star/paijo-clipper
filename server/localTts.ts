@@ -8,7 +8,7 @@ import {
   probeVoiceStudioLocal,
   resolveVoiceStudioAsset,
   synthesizeWithVoiceStudio,
-} from './voiceStudio.ts';
+} from './voiceStudio';
 
 const execFileAsync = promisify(execFile);
 
@@ -145,7 +145,7 @@ export function generateLocalCadenceWav(text: string, voiceName = 'ricky'): {
 
   const isFemale =
     asset?.gender === 'Female' ||
-    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda']).has(voiceName);
+    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe']).has(voiceName);
   const baseFreq = isFemale ? 220 : 146.83;
   const fifthFreq = baseFreq * 1.5;
 
@@ -186,7 +186,7 @@ async function synthesizeWindowsSapiWav(params: {
   const asset = resolveVoiceStudioAsset(params.voiceName);
   const wantFemale =
     asset?.gender === 'Female' ||
-    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda']).has(params.voiceName);
+    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe']).has(params.voiceName);
   const baseRateOffset = asset?.sapiRateOffset ?? 0;
   const styleRate = /energetic|fast/i.test(params.style)
     ? 1
@@ -269,7 +269,7 @@ async function synthesizeLinuxEspeakWav(
   const asset = resolveVoiceStudioAsset(voiceName);
   const isFemale =
     asset?.gender === 'Female' ||
-    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda']).has(voiceName);
+    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe']).has(voiceName);
   const lang = String(language || (asset?.language.startsWith('en') ? 'en' : 'id')).slice(0, 2);
   const voiceCode = `${lang === 'en' ? 'en' : 'id'}+${isFemale ? 'f3' : 'm3'}`;
   try {
