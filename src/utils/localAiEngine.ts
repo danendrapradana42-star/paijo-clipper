@@ -35,7 +35,7 @@ export interface VoiceStudioProfileItem {
   language?: string;
 }
 
-export type RamCapPercent = 80 | 85 | 90;
+export type RamCapPercent = 80 | 85 | 90 | 100;
 
 export type LocalAiTierId =
   | 'tier_instant_builtin'
@@ -695,4 +695,326 @@ export async function fetchLiveHardwareTelemetry(options?: {
   const res = await fetch(`/api/hardware/live${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
   return readApiJson<LiveHardwareTelemetry>(res, 'Gagal membaca telemetri hardware real-time.');
 }
+
+// ---------- Fallback Addon Registry & Multi-Source Mirror Lookup ----------
+
+export type AddonBinaryKey =
+  | 'whisper_cli'
+  | 'ffmpeg'
+  | 'ytdlp'
+  | 'whisper_model'
+  | 'llm_engine'
+  | 'gguf_model';
+
+export interface AddonMirrorSource {
+  provider: string;
+  url: string;
+  tag?: string;
+  priority: number;
+}
+
+export interface AddonMirrorEntry {
+  id: AddonBinaryKey;
+  targetArtifact: string;
+  minBytes: number;
+  urls: string[];
+  notes?: string;
+}
+
+export type DesktopAddonMirrorRegistryResponse = {
+  resolvedAt: number;
+  platform: string;
+  arch: string;
+  tierId: LocalAiTierId;
+  whisperPinnedTags: string[];
+  sources: AddonMirrorEntry[];
+};
+
+export const WHISPER_CLI_PINNED_BUILD_TAGS = ['b5907', 'b5454', 'b5130', 'v1.9.2'] as const;
+
+export const LOCAL_ADDON_MIRROR_REGISTRY: Record<
+  AddonBinaryKey,
+  {
+    githubRepo?: string;
+    skipEmptyAssetReleases?: boolean;
+    windowsX64Asset?: string;
+    windowsArm64Asset?: string;
+    linuxX64Asset?: string;
+    linuxArm64Asset?: string;
+    minBytes: number;
+    mirrors: AddonMirrorSource[];
+  }
+> = {
+  whisper_cli: {
+    githubRepo: 'ggml-org/whisper.cpp',
+    skipEmptyAssetReleases: true,
+    windowsX64Asset: 'whisper-bin-x64.zip',
+    windowsArm64Asset: 'whisper-bin-win-cpu-arm64.zip',
+    linuxX64Asset: 'whisper-bin-ubuntu-x64.tar.gz',
+    linuxArm64Asset: 'whisper-bin-ubuntu-arm64.tar.gz',
+    minBytes: 500_000,
+    mirrors: [
+      {
+        provider: 'github-pinned-b5907',
+        tag: 'b5907',
+        url: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip',
+        priority: 1,
+      },
+      {
+        provider: 'github-pinned-b5907-blas',
+        tag: 'b5907',
+        url: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-blas-bin-x64.zip',
+        priority: 2,
+      },
+      {
+        provider: 'github-pinned-b5454',
+        tag: 'b5454',
+        url: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip',
+        priority: 3,
+      },
+      {
+        provider: 'github-pinned-b5130',
+        tag: 'b5130',
+        url: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5130/whisper-bin-x64.zip',
+        priority: 4,
+      },
+      {
+        provider: 'github-pinned-v1.9.2',
+        tag: 'v1.9.2',
+        url: 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip',
+        priority: 5,
+      },
+    ],
+  },
+  ffmpeg: {
+    minBytes: 15_000_000,
+    mirrors: [
+      {
+        provider: 'gyan-dev',
+        url: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+        priority: 1,
+      },
+      {
+        provider: 'github-btbn',
+        url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
+        priority: 2,
+      },
+    ],
+  },
+  ytdlp: {
+    githubRepo: 'yt-dlp/yt-dlp',
+    minBytes: 2_000_000,
+    mirrors: [
+      {
+        provider: 'github-latest',
+        url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe',
+        priority: 1,
+      },
+    ],
+  },
+  whisper_model: {
+    minBytes: 65_000_000,
+    mirrors: [
+      {
+        provider: 'huggingface',
+        url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin',
+        priority: 1,
+      },
+      {
+        provider: 'hf-mirror',
+        url: 'https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin',
+        priority: 2,
+      },
+    ],
+  },
+  llm_engine: {
+    githubRepo: 'ggml-org/llama.cpp',
+    skipEmptyAssetReleases: true,
+    minBytes: 2_000_000,
+    mirrors: [
+      {
+        provider: 'github-pinned-b12843',
+        tag: 'b12843',
+        url: 'https://github.com/ggml-org/llama.cpp/releases/download/b12843/llama-b12843-bin-win-cpu-x64.zip',
+        priority: 1,
+      },
+      {
+        provider: 'github-pinned-b12842',
+        tag: 'b12842',
+        url: 'https://github.com/ggml-org/llama.cpp/releases/download/b12842/llama-b12842-bin-win-cpu-x64.zip',
+        priority: 2,
+      },
+    ],
+  },
+  gguf_model: {
+    minBytes: 1_750_000_000,
+    mirrors: [
+      {
+        provider: 'huggingface-bartowski',
+        url: 'https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf',
+        priority: 1,
+      },
+      {
+        provider: 'hf-mirror-bartowski',
+        url: 'https://hf-mirror.com/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf',
+        priority: 2,
+      },
+    ],
+  },
+};
+
+export function lookupAddonMirrorSources(
+  key: AddonBinaryKey,
+  platform: string = typeof window !== 'undefined' && window.paijoDesktop?.platform
+    ? window.paijoDesktop.platform
+    : 'win32'
+): string[] {
+  if (key === 'whisper_cli') {
+    const assetNames =
+      platform === 'linux'
+        ? ['whisper-bin-ubuntu-x64.tar.gz']
+        : platform === 'win32'
+          ? ['whisper-bin-x64.zip', 'whisper-blas-bin-x64.zip']
+          : [];
+    const urls: string[] = [];
+    for (const tag of WHISPER_CLI_PINNED_BUILD_TAGS) {
+      for (const asset of assetNames) {
+        urls.push(`https://github.com/ggml-org/whisper.cpp/releases/download/${tag}/${asset}`);
+      }
+    }
+    return urls;
+  }
+
+  const entry = LOCAL_ADDON_MIRROR_REGISTRY[key];
+  if (!entry) return [];
+  return [...entry.mirrors]
+    .sort((a, b) => a.priority - b.priority)
+    .map((m) => m.url);
+}
+
+export async function resolveWhisperCliMirrorCandidates(options?: {
+  platform?: string;
+  includeLiveGithubLookup?: boolean;
+  timeoutMs?: number;
+}): Promise<string[]> {
+  const platform =
+    options?.platform ||
+    (typeof window !== 'undefined' && window.paijoDesktop?.platform) ||
+    'win32';
+  const fallbackUrls = lookupAddonMirrorSources('whisper_cli', platform);
+  if (fallbackUrls.length === 0) return [];
+
+  if (options?.includeLiveGithubLookup === false) {
+    return fallbackUrls;
+  }
+
+  const targetAsset =
+    platform === 'linux' ? 'whisper-bin-ubuntu-x64.tar.gz' : 'whisper-bin-x64.zip';
+  const altAsset = platform === 'win32' ? 'whisper-blas-bin-x64.zip' : '';
+  const liveUrls: string[] = [];
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), options?.timeoutMs ?? 4500);
+    try {
+      const res = await fetch(
+        'https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=12',
+        {
+          headers: { Accept: 'application/vnd.github+json' },
+          signal: ctrl.signal,
+        }
+      );
+      if (res.ok) {
+        const list = (await res.json()) as Array<{
+          draft?: boolean;
+          assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+        }>;
+        for (const rel of Array.isArray(list) ? list : []) {
+          if (rel.draft || !Array.isArray(rel.assets) || rel.assets.length === 0) continue;
+          const primary = rel.assets.find(
+            (a) => a.name === targetAsset && a.browser_download_url && (a.size || 0) > 200_000
+          );
+          if (primary?.browser_download_url) liveUrls.push(primary.browser_download_url);
+          if (altAsset) {
+            const blas = rel.assets.find(
+              (a) => a.name === altAsset && a.browser_download_url && (a.size || 0) > 200_000
+            );
+            if (blas?.browser_download_url) liveUrls.push(blas.browser_download_url);
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Offline or GitHub rate-limit: seamlessly fall back to pinned release tags
+  }
+
+  return Array.from(new Set([...liveUrls, ...fallbackUrls]));
+}
+
+export async function fetchAddonMirrorRegistry(
+  tierId?: LocalAiTierId
+): Promise<DesktopAddonMirrorRegistryResponse | null> {
+  if (!isDesktopRuntime()) return null;
+  const qs = new URLSearchParams({ mode: 'desktop' });
+  if (tierId) qs.set('tierId', tierId);
+  const res = await fetch(`/api/desktop/addons/mirrors?${qs.toString()}`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) return null;
+  return readApiJson<DesktopAddonMirrorRegistryResponse>(
+    res,
+    'Gagal memuat daftar mirror addon desktop.'
+  );
+}
+
+export function inspectWindowPaijoDesktopBridge(): {
+  available: boolean;
+  platform: string | null;
+  missingMethods: string[];
+  otaReady: boolean;
+} {
+  if (typeof window === 'undefined' || !window.paijoDesktop?.isDesktop) {
+    return {
+      available: false,
+      platform: null,
+      missingMethods: [],
+      otaReady: false,
+    };
+  }
+  const bridge = window.paijoDesktop;
+  const requiredMethods = [
+    'setRenderActive',
+    'downloadUpdate',
+    'cancelUpdateDownload',
+    'onUpdateDownloadProgress',
+    'openDownloadedUpdate',
+    'showItemInFolder',
+    'getOtaState',
+    'setOtaSourceOrigin',
+    'checkDirectAppUpdate',
+    'applyDirectAppUpdate',
+    'cancelDirectAppUpdate',
+    'onOtaUpdateProgress',
+    'rollbackDirectAppUpdate',
+    'reloadApp',
+  ] as const;
+
+  const missingMethods = requiredMethods.filter(
+    (name) => typeof bridge[name] !== 'function'
+  );
+  const otaReady =
+    typeof bridge.getOtaState === 'function' &&
+    typeof bridge.checkDirectAppUpdate === 'function' &&
+    typeof bridge.applyDirectAppUpdate === 'function';
+
+  return {
+    available: true,
+    platform: bridge.platform || null,
+    missingMethods: [...missingMethods],
+    otaReady,
+  };
+}
+
 

@@ -306,7 +306,10 @@ export function AiVideoView({
   const [localImageEndpoint, setLocalImageEndpoint] = useState('http://127.0.0.1:7860');
   const [renderEngineMode, setRenderEngineMode] = useState<AiRenderEngineMode>('auto');
   const [mobilePreviewCollapsed, setMobilePreviewCollapsed] = useState(false);
-  const [showGuide, setShowGuide] = useState(true);
+  const [showGuide, setShowGuide] = useState(false);
+  const [showAiEngineSettings, setShowAiEngineSettings] = useState(false);
+  const [showAllVoices, setShowAllVoices] = useState(false);
+  const [showCaptionCustomization, setShowCaptionCustomization] = useState(false);
   const [fontTick, setFontTick] = useState(0);
   const draftHydratedRef = useRef(false);
 
@@ -1803,118 +1806,147 @@ export function AiVideoView({
             </div>
           </div>
 
-          {/* Desktop-only Local AI Panel + Hardware Scanner + 80-90% RAM Cap vs Web API-Key Cloud Info */}
-          {isRunningDesktop ? (
-            <DesktopAiControlPanel
-              localStatus={localStatus}
-              checkingLocal={checkingLocal}
-              aiProvider={aiProvider}
-              voiceProvider={voiceProvider}
-              localModel={localModel}
-              localEndpoint={localEndpoint}
-              onChangeAiProvider={setAiProvider}
-              onChangeVoiceProvider={setVoiceProvider}
-              onChangeLocalModel={setLocalModel}
-              onChangeLocalEndpoint={setLocalEndpoint}
-              onRefreshRuntime={(force) => probeLocalEngines(undefined, Boolean(force))}
-              onStatusMessage={setStatusText}
-              externalCloudConfig={desktopCloudConfig}
-              externalOpenTierTick={desktopTierModalTick}
-              onOpenApiKeyMenu={onOpenApiKeyMenu}
-            />
-          ) : (
-            <div className="space-y-3">
-              <AiApiKeyBox
-                defaultOpen
-                onStatusMessage={setStatusText}
-              />
-              <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Film className="w-4 h-4 text-[#c7ff55] shrink-0" />
-                  <span className="text-[11px] text-[#93a7cc]">
-                    Status server default:{' '}
-                    <strong className={webApiReady ? 'text-emerald-300' : 'text-amber-200'}>
-                      {webApiReady ? 'Siap (Opsional)' : 'Gunakan API Key Pribadi di atas'}
-                    </strong>
-                    {' · '}Jelajahi profil AI lokal Desktop:
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setWebTierModalOpen(true)}
-                  className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <SlidersHorizontal className="w-3 h-3" />
-                  Local AI Tier Selector
-                </button>
+          {/* Compact Collapsible AI Engine & Hardware Controls */}
+          <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl px-3.5 py-2.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#c7ff55] shrink-0" />
+                <span className="font-semibold text-white truncate">
+                  {isRunningDesktop
+                    ? hasActiveDesktopUserKey
+                      ? `Mesin AI: Cloud (${activeCloudPreset.shortLabel})`
+                      : `Mesin AI: Lokal Optimal`
+                    : hasActiveByokKey
+                      ? `Mesin AI: Cloud (${byokConfig.activePreset.shortLabel})`
+                      : webApiReady
+                        ? 'Mesin AI: Default Server Siap'
+                        : 'Mesin AI: Butuh API Key'}
+                </span>
               </div>
-              <LocalAiTierModal
-                open={webTierModalOpen}
-                onClose={() => setWebTierModalOpen(false)}
-                isDesktop={false}
-                tiers={[]}
-                ramCapPct={85}
-                activeTierId={webPreviewTierId}
-                activeModel=""
-                onApplyTier={(tier, selectedModel) => {
-                  setWebPreviewTierId(tier.id);
-                  setStatusText(
-                    `Pratinjau Tier AI Lokal: ${tier.shortTierLabel} (${selectedModel}), tersedia langsung di aplikasi Desktop Windows.`
-                  );
-                }}
-              />
+              <button
+                type="button"
+                onClick={() => setShowAiEngineSettings((v) => !v)}
+                className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <span>{showAiEngineSettings ? 'Sembunyikan' : 'Atur Mesin & Hardware'}</span>
+                {showAiEngineSettings ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
             </div>
-          )}
 
-          {/* Real-Time CPU / GPU / RAM Hardware Monitor (Desktop App Only) */}
-          {isRunningDesktop && (
-            <HardwareMonitor
-              pipelineStage={
-                activePipelineStage ?? (previewPlaying ? 'preview' : 'idle')
-              }
-                pipelineStageLabel={
-                activePipelineStage
-                  ? progressLabel || 'Memproses Video AI…'
-                  : previewPlaying
-                    ? `Pratinjau ${aspectRatio} 30 FPS`
-                    : 'Siaga'
-              }
-              pipelineBusy={busy || previewPlaying}
-              pipelineProgressPct={progressPct}
-              activeEngineLabel={(() => {
-                const resolved = resolveVideoAiExecution({
-                  isRunningDesktop: true,
-                  runtime: localStatus,
-                  requestedScriptEngine: aiProvider,
-                  requestedVoiceEngine: voiceProvider,
-                  hasActiveCloudKey: hasActiveDesktopUserKey,
-                  cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
-                });
-                if (resolved.scriptProvider === 'gemini') {
-                  return `AI Cloud (${activeCloudPreset.shortLabel})`;
-                }
-                if (resolved.scriptProvider === 'local_ollama') return 'Ollama Lokal';
-                if (resolved.scriptProvider === 'local_openai') return 'LM Studio Lokal';
-                if (resolved.scriptProvider === 'local_builtin') return 'AI Bawaan Desktop';
-                return 'Auto Lokal Desktop';
-              })()}
-              activeModelLabel={
-                hasActiveDesktopUserKey && aiProvider === 'local_auto'
-                  ? desktopCloudConfig?.model || byokConfig.prefs.model || activeCloudPreset.defaultModel
-                  : localModel || localStatus?.ollama.models[0] || ''
-              }
-              sceneCount={scenes.length}
-              totalDurationSec={totalSec}
-              visualEffect={visualEffect}
-              transitionStyle={transitionStyle}
-              exportFormat={exportFormat}
-              ramCapPct={localStatus?.resourcePolicy?.ramCapPct || 85}
-              activeTierId={
-                localStatus?.resourcePolicy?.selectedTierId || 'tier_optimal_16g_4g'
-              }
-              aspectRatio={aspectRatio}
-              isDesktop={true}
-              onOpenTierSelector={() => setDesktopTierModalTick((v) => v + 1)}
+            {showAiEngineSettings && (
+              <div className="pt-2.5 border-t border-[#1e3159] space-y-3">
+                {isRunningDesktop ? (
+                  <DesktopAiControlPanel
+                    localStatus={localStatus}
+                    checkingLocal={checkingLocal}
+                    aiProvider={aiProvider}
+                    voiceProvider={voiceProvider}
+                    localModel={localModel}
+                    localEndpoint={localEndpoint}
+                    onChangeAiProvider={setAiProvider}
+                    onChangeVoiceProvider={setVoiceProvider}
+                    onChangeLocalModel={setLocalModel}
+                    onChangeLocalEndpoint={setLocalEndpoint}
+                    onRefreshRuntime={(force) => probeLocalEngines(undefined, Boolean(force))}
+                    onStatusMessage={setStatusText}
+                    externalCloudConfig={desktopCloudConfig}
+                    externalOpenTierTick={desktopTierModalTick}
+                    onOpenApiKeyMenu={onOpenApiKeyMenu}
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    <AiApiKeyBox
+                      defaultOpen
+                      onStatusMessage={setStatusText}
+                    />
+                    <div className="bg-[#070e20] border border-[#1e3159] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Film className="w-4 h-4 text-[#c7ff55] shrink-0" />
+                        <span className="text-[11px] text-[#93a7cc]">
+                          Profil AI Lokal Desktop:{' '}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setWebTierModalOpen(true)}
+                        className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <SlidersHorizontal className="w-3 h-3" />
+                        Local AI Tier Selector
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {isRunningDesktop && (
+                  <HardwareMonitor
+                    pipelineStage={
+                      activePipelineStage ?? (previewPlaying ? 'preview' : 'idle')
+                    }
+                    pipelineStageLabel={
+                      activePipelineStage
+                        ? progressLabel || 'Memproses Video AI…'
+                        : previewPlaying
+                          ? `Pratinjau ${aspectRatio} 30 FPS`
+                          : 'Siaga'
+                    }
+                    pipelineBusy={busy || previewPlaying}
+                    pipelineProgressPct={progressPct}
+                    activeEngineLabel={(() => {
+                      const resolved = resolveVideoAiExecution({
+                        isRunningDesktop: true,
+                        runtime: localStatus,
+                        requestedScriptEngine: aiProvider,
+                        requestedVoiceEngine: voiceProvider,
+                        hasActiveCloudKey: hasActiveDesktopUserKey,
+                        cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
+                      });
+                      if (resolved.scriptProvider === 'gemini') {
+                        return `AI Cloud (${activeCloudPreset.shortLabel})`;
+                      }
+                      if (resolved.scriptProvider === 'local_ollama') return 'Ollama Lokal';
+                      if (resolved.scriptProvider === 'local_openai') return 'LM Studio Lokal';
+                      if (resolved.scriptProvider === 'local_builtin') return 'AI Bawaan Desktop';
+                      return 'Auto Lokal Desktop';
+                    })()}
+                    activeModelLabel={
+                      hasActiveDesktopUserKey && aiProvider === 'local_auto'
+                        ? desktopCloudConfig?.model || byokConfig.prefs.model || activeCloudPreset.defaultModel
+                        : localModel || localStatus?.ollama.models[0] || ''
+                    }
+                    sceneCount={scenes.length}
+                    totalDurationSec={totalSec}
+                    visualEffect={visualEffect}
+                    transitionStyle={transitionStyle}
+                    exportFormat={exportFormat}
+                    ramCapPct={localStatus?.resourcePolicy?.ramCapPct || 85}
+                    activeTierId={
+                      localStatus?.resourcePolicy?.selectedTierId || 'tier_optimal_16g_4g'
+                    }
+                    aspectRatio={aspectRatio}
+                    isDesktop={true}
+                    onOpenTierSelector={() => setDesktopTierModalTick((v) => v + 1)}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          {!isRunningDesktop && (
+            <LocalAiTierModal
+              open={webTierModalOpen}
+              onClose={() => setWebTierModalOpen(false)}
+              isDesktop={false}
+              tiers={[]}
+              ramCapPct={85}
+              activeTierId={webPreviewTierId}
+              activeModel=""
+              onApplyTier={(tier, selectedModel) => {
+                setWebPreviewTierId(tier.id);
+                setStatusText(
+                  `Pratinjau Tier AI Lokal: ${tier.shortTierLabel} (${selectedModel}), tersedia langsung di aplikasi Desktop Windows.`
+                );
+              }}
             />
           )}
 
@@ -2218,69 +2250,86 @@ export function AiVideoView({
               </div>
             </div>
 
-            {/* Per-voice character cards with instant audio sample buttons for all voices */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {allVoiceOptions.map((vp) => {
-                const isSelected = voiceName === vp.id;
-                const isPlaying = playingSampleId === vp.id;
-                const isLoading = loadingSampleId === vp.id;
-                return (
-                  <div
-                    key={vp.id}
-                    className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
-                      isSelected
-                        ? 'bg-[#142347] border-[#c7ff55]'
-                        : 'bg-[#0c1733] border-[#1e3159] hover:border-[#2a4173]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (voiceName !== vp.id) {
-                          stopVoiceSample();
-                          setVoiceName(vp.id);
-                        }
-                      }}
-                      className="min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <div
-                        className={`text-xs font-bold truncate ${
-                          isSelected ? 'text-[#c7ff55]' : 'text-white'
-                        }`}
-                      >
-                        {vp.shortName}
-                      </div>
-                      <div className="text-[11px] text-[#93a7cc] truncate">{vp.roleDesc}</div>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isLoading}
-                      onClick={() => {
-                        setVoiceName(vp.id);
-                        void handleToggleVoiceSample(vp.id);
-                      }}
-                      aria-label={`${isPlaying ? t('ai.stopSample') : t('ai.sampleBtn')} ${vp.shortName}`}
-                      className={`px-2 py-1.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60 ${
-                        isPlaying
-                          ? 'bg-[#c7ff55] text-[#111507] border-[#c7ff55]'
-                          : 'bg-[#16264d] hover:bg-[#1e3363] border-[#2a4173] text-[#e4ecfa]'
+            {/* Toggleable Gallery of All Voice Characters */}
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAllVoices((v) => !v)}
+                className="text-[11.5px] font-semibold text-[#c7ff55] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>
+                  {showAllVoices
+                    ? 'Tutup Daftar Suara'
+                    : `Lihat Semua Karakter Suara (${allVoiceOptions.length})`}
+                </span>
+                {showAllVoices ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+
+            {showAllVoices && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {allVoiceOptions.map((vp) => {
+                  const isSelected = voiceName === vp.id;
+                  const isPlaying = playingSampleId === vp.id;
+                  const isLoading = loadingSampleId === vp.id;
+                  return (
+                    <div
+                      key={vp.id}
+                      className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                        isSelected
+                          ? 'bg-[#142347] border-[#c7ff55]'
+                          : 'bg-[#0c1733] border-[#1e3159] hover:border-[#2a4173]'
                       }`}
                     >
-                      {isLoading ? (
-                        <VoiceSampleSpinner />
-                      ) : isPlaying ? (
-                        <Square className="w-3 h-3 fill-current" />
-                      ) : (
-                        <Volume2 className="w-3 h-3" />
-                      )}
-                      <span>
-                        {isLoading ? '…' : isPlaying ? t('ai.stopSample') : t('ai.sampleBtn')}
-                      </span>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (voiceName !== vp.id) {
+                            stopVoiceSample();
+                            setVoiceName(vp.id);
+                          }
+                        }}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div
+                          className={`text-xs font-bold truncate ${
+                            isSelected ? 'text-[#c7ff55]' : 'text-white'
+                          }`}
+                        >
+                          {vp.shortName}
+                        </div>
+                        <div className="text-[11px] text-[#93a7cc] truncate">{vp.roleDesc}</div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => {
+                          setVoiceName(vp.id);
+                          void handleToggleVoiceSample(vp.id);
+                        }}
+                        aria-label={`${isPlaying ? t('ai.stopSample') : t('ai.sampleBtn')} ${vp.shortName}`}
+                        className={`px-2 py-1.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60 ${
+                          isPlaying
+                            ? 'bg-[#c7ff55] text-[#111507] border-[#c7ff55]'
+                            : 'bg-[#16264d] hover:bg-[#1e3363] border-[#2a4173] text-[#e4ecfa]'
+                        }`}
+                      >
+                        {isLoading ? (
+                          <VoiceSampleSpinner />
+                        ) : isPlaying ? (
+                          <Square className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" />
+                        )}
+                        <span>
+                          {isLoading ? '…' : isPlaying ? t('ai.stopSample') : t('ai.sampleBtn')}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {isRunningDesktop &&
@@ -2564,26 +2613,38 @@ export function AiVideoView({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-5 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs text-[#dce6f7] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enhanceAudio}
-                onChange={(e) => setEnhanceAudio(e.target.checked)}
-              />
-              <span>{t('ai.enhanceAudio')}</span>
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs text-[#dce6f7] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeCaptions}
-                onChange={(e) => setIncludeCaptions(e.target.checked)}
-              />
-              <span>{t('ai.includeCaptions')}</span>
-            </label>
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+            <div className="flex flex-wrap gap-5">
+              <label className="inline-flex items-center gap-2 text-xs text-[#dce6f7] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enhanceAudio}
+                  onChange={(e) => setEnhanceAudio(e.target.checked)}
+                />
+                <span>{t('ai.enhanceAudio')}</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-[#dce6f7] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeCaptions}
+                  onChange={(e) => setIncludeCaptions(e.target.checked)}
+                />
+                <span>{t('ai.includeCaptions')}</span>
+              </label>
+            </div>
+            {includeCaptions && (
+              <button
+                type="button"
+                onClick={() => setShowCaptionCustomization((v) => !v)}
+                className="text-xs font-semibold text-[#c7ff55] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>{showCaptionCustomization ? 'Tutup Gaya Subtitle' : 'Sesuaikan Font & Gaya Subtitle'}</span>
+                {showCaptionCustomization ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            )}
           </div>
 
-          {includeCaptions && (
+          {includeCaptions && showCaptionCustomization && (
             <CaptionStylePanel
               compact
               settings={captionSettings}

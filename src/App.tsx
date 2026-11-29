@@ -10,8 +10,6 @@ import {
   MonitorDown,
   RefreshCw,
   Sliders,
-  Type as TypeIcon,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { AiApiKeyModal } from './components/AiApiKeyBox';
@@ -341,7 +339,33 @@ export default function App() {
       } else {
         setAvailableUpdateVer(null);
       }
+      if (isRunningDesktop && latest?.packageUrl && /^https?:\/\//i.test(latest.packageUrl)) {
+        try {
+          const u = new URL(latest.packageUrl);
+          if (!/github\.com$/i.test(u.hostname) && !/\.exe(\?|$)/i.test(latest.packageUrl)) {
+            window.paijoDesktop
+              ?.checkDirectAppUpdate?.({ origin: u.origin })
+              .then((otaRes) => {
+                if (otaRes?.ok && otaRes.updateAvailable && otaRes.latestVersion) {
+                  setAvailableUpdateVer(otaRes.latestVersion);
+                }
+              })
+              .catch(() => {});
+          }
+        } catch {}
+      }
     });
+
+    if (isRunningDesktop) {
+      window.paijoDesktop
+        ?.checkDirectAppUpdate?.()
+        .then((otaRes) => {
+          if (otaRes?.ok && otaRes.updateAvailable && otaRes.latestVersion) {
+            setAvailableUpdateVer(otaRes.latestVersion);
+          }
+        })
+        .catch(() => {});
+    }
 
     const savedRepo = (() => {
       try {
@@ -361,7 +385,7 @@ export default function App() {
       cache: 'no-store',
       body: JSON.stringify({
         clientVersion: CLIENT_APP_VERSION,
-        githubRepo: autoRepo || undefined,
+        githubRepo: isRunningDesktop ? undefined : autoRepo || undefined,
       }),
     })
       .then((res) => (res.ok ? res.json() : null))
@@ -2163,7 +2187,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#070e20] text-[#f1f5fc] grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)]">
+      <div className="min-h-screen bg-[#070e20] text-[#f1f5fc] grid grid-cols-1 lg:grid-cols-[236px_minmax(0,1fr)]">
         {/* Hidden shared media element for preview & export */}
         <video
           ref={videoRef}
@@ -2182,11 +2206,11 @@ export default function App() {
 
         {/* Sidebar Navigation */}
         <aside
-          className={`fixed lg:sticky top-0 left-0 h-screen w-[248px] bg-[#0a1329] border-r border-[#1e3159] flex flex-col p-4 z-50 transition-transform duration-200 ${
+          className={`fixed lg:sticky top-0 left-0 h-screen w-[236px] bg-[#0a1329] border-r border-[#1e3159] flex flex-col p-3.5 z-50 transition-transform duration-200 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           }`}
         >
-          <div className="flex items-center justify-between px-2 pb-5">
+          <div className="flex items-center justify-between px-2 pb-4">
             <div className="flex items-center gap-2.5 font-extrabold text-base tracking-tight text-white whitespace-nowrap">
               <img
                 src="/assets/aistudio/paijoclip-icon_f8577a46.png"
@@ -2206,21 +2230,18 @@ export default function App() {
             </button>
           </div>
 
-          <nav aria-label="Studio Navigation" className="flex-1 overflow-y-auto pr-0.5 space-y-5">
+          <nav aria-label="Studio Navigation" className="flex-1 overflow-y-auto pr-0.5 space-y-3">
             <div className="space-y-1">
-              <div className="px-3 pb-1 text-[11px] font-semibold text-[#8ca3cf] tracking-wide">
-                Produksi
-              </div>
               <button
                 type="button"
                 onClick={() => {
                   setView('home');
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
                   view === 'home'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                    ? 'bg-[#16264d] text-white'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
                 }`}
               >
                 <LayoutGrid className={`w-4 h-4 shrink-0 ${view === 'home' ? 'text-[#ff6b00]' : ''}`} />
@@ -2233,10 +2254,10 @@ export default function App() {
                   setView('aivideo');
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
                   view === 'aivideo'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                    ? 'bg-[#16264d] text-white'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
                 }`}
               >
                 <Clapperboard className={`w-4 h-4 shrink-0 ${view === 'aivideo' ? 'text-[#ff6b00]' : ''}`} />
@@ -2245,47 +2266,20 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => navigateStudio('clips')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
-                  view === 'studio' && studioTab === 'clips'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                onClick={() => navigateStudio(studioTab)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
+                  view === 'studio'
+                    ? 'bg-[#16264d] text-white'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
                 }`}
               >
-                <Sliders
-                  className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'clips' ? 'text-[#ff6b00]' : ''}`}
-                />
+                <Sliders className={`w-4 h-4 shrink-0 ${view === 'studio' ? 'text-[#ff6b00]' : ''}`} />
                 <span className="truncate">{t('nav.studio')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateStudio('style')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
-                  view === 'studio' && studioTab === 'style'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
-                }`}
-              >
-                <TypeIcon
-                  className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'style' ? 'text-[#ff6b00]' : ''}`}
-                />
-                <span className="truncate">{t('nav.style')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateStudio('export')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
-                  view === 'studio' && studioTab === 'export'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
-                }`}
-              >
-                <UserCheck
-                  className={`w-4 h-4 shrink-0 ${view === 'studio' && studioTab === 'export' ? 'text-[#ff6b00]' : ''}`}
-                />
-                <span className="truncate">{t('nav.export')}</span>
+                {clips.length > 0 && (
+                  <span className="ml-auto font-mono tabular-nums text-[11px] text-[#c7ff55]">
+                    {clips.length}
+                  </span>
+                )}
               </button>
 
               <button
@@ -2294,41 +2288,40 @@ export default function App() {
                   setView('exports');
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
                   view === 'exports'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                    ? 'bg-[#16264d] text-white'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
                 }`}
               >
                 <Download className={`w-4 h-4 shrink-0 ${view === 'exports' ? 'text-[#ff6b00]' : ''}`} />
                 <span className="truncate">{t('nav.exports')}</span>
-                <span className="ml-auto font-mono tabular-nums text-[11px] text-[#93a7cc]">
-                  {exportedRecords.length}
-                </span>
+                {exportedRecords.length > 0 && (
+                  <span className="ml-auto font-mono tabular-nums text-[11px] text-[#93a7cc]">
+                    {exportedRecords.length}
+                  </span>
+                )}
               </button>
             </div>
 
-            <div className="space-y-1 pt-2 border-t border-[#1e3159]/80">
-              <div className="px-3 pb-1 text-[11px] font-semibold text-[#8ca3cf] tracking-wide">
-                Integrasi
-              </div>
+            <div className="space-y-1 pt-2.5 border-t border-[#1e3159]/70">
               <button
                 type="button"
                 onClick={() => {
                   setView('apikeys');
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
                   view === 'apikeys'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                    ? 'bg-[#16264d] text-white'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
                 }`}
               >
                 <KeyRound className={`w-4 h-4 shrink-0 ${view === 'apikeys' ? 'text-[#ff6b00]' : ''}`} />
                 <span className="truncate">Kunci API AI</span>
                 <span
                   className={`ml-auto font-mono text-[11px] truncate max-w-[68px] ${
-                    hasActiveUserApiKey ? 'text-emerald-300 font-bold' : 'text-[#93a7cc]'
+                    hasActiveUserApiKey ? 'text-emerald-300 font-bold' : 'text-[#8ca3cf]'
                   }`}
                 >
                   {hasActiveUserApiKey
@@ -2338,12 +2331,7 @@ export default function App() {
                       : 'Opsional'}
                 </span>
               </button>
-            </div>
 
-            <div className="space-y-1 pt-2 border-t border-[#1e3159]/80">
-              <div className="px-3 pb-1 text-[11px] font-semibold text-[#8ca3cf] tracking-wide">
-                Aplikasi
-              </div>
               {!isRunningDesktop && (
                 <button
                   type="button"
@@ -2351,10 +2339,10 @@ export default function App() {
                     setView('download');
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
                     view === 'download'
-                      ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                      : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                      ? 'bg-[#16264d] text-white'
+                      : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
                   }`}
                 >
                   <MonitorDown className={`w-4 h-4 shrink-0 ${view === 'download' ? 'text-[#ff6b00]' : ''}`} />
@@ -2369,47 +2357,39 @@ export default function App() {
                   setView('updates');
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer border-l-2 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
                   view === 'updates'
-                    ? 'bg-[#16264d] text-white border-[#ff6b00]'
-                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white border-transparent'
+                    ? 'bg-[#16264d] text-white'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
                 }`}
               >
                 <RefreshCw className={`w-4 h-4 shrink-0 ${view === 'updates' ? 'text-[#ff6b00]' : ''}`} />
                 <span className="truncate">{t('nav.updates')}</span>
-                {availableUpdateVer ? (
-                  <span className="ml-auto font-mono tabular-nums text-[11px] font-bold text-[#c7ff55]">
-                    v{availableUpdateVer}
-                  </span>
-                ) : (
-                  <span className="ml-auto font-mono tabular-nums text-[11px] text-[#93a7cc]">
-                    v{CLIENT_APP_VERSION}
-                  </span>
-                )}
+                <span
+                  className={`ml-auto font-mono tabular-nums text-[11px] ${
+                    availableUpdateVer ? 'font-bold text-[#c7ff55]' : 'text-[#8ca3cf]'
+                  }`}
+                >
+                  v{availableUpdateVer || CLIENT_APP_VERSION}
+                </span>
               </button>
             </div>
           </nav>
 
-          {/* Language Switcher & PWA Install (Sidebar / Mobile Drawer) */}
-          <div className="mb-3 pt-3 border-t border-[#1e3159] space-y-2">
+          {/* Compact Sidebar Footer */}
+          <div className="pt-3 border-t border-[#1e3159] space-y-2.5">
             {!isRunningDesktop && <PWAInstallButton />}
             <LanguageSelector className="w-full" />
-          </div>
-
-          {/* Session Summary Footer */}
-          <div className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-3 space-y-1.5">
-            <div className="text-[11px] text-[#93a7cc] font-medium">{t('session.summary')}</div>
-            <div className="flex items-center justify-between text-xs font-bold text-white">
-              <span className="inline-flex items-center gap-1.5">
-                <Film className="w-3.5 h-3.5 text-[#ff6b00]" />
-                {studioAspectRatio} · 30fps
+            <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#93a7cc]">
+              <span className="inline-flex items-center gap-1.5 truncate min-w-0">
+                <Film className="w-3 h-3 text-[#ff6b00] shrink-0" />
+                <span className="truncate">
+                  {activeFile ? activeLabel || activeFile.name : t('session.waitingVideo')}
+                </span>
               </span>
-              <span className="font-mono tabular-nums text-[#c7ff55]">
-                {t('session.clipsCount', { count: clips.length })}
+              <span className="font-mono tabular-nums text-[#c7ff55] shrink-0">
+                {studioAspectRatio}
               </span>
-            </div>
-            <div className="text-[11px] text-[#93a7cc] truncate">
-              {activeFile ? activeLabel || activeFile.name : t('session.waitingVideo')}
             </div>
           </div>
         </aside>
@@ -2474,7 +2454,7 @@ export default function App() {
           </div>
 
           {/* Desktop Top Bar */}
-          <header className="hidden lg:flex items-center justify-between gap-6 px-8 py-3.5 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-20">
+          <header className="hidden lg:flex items-center justify-between gap-6 px-8 py-3 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-20">
             <div className="flex items-center gap-2 text-xs text-[#93a7cc] min-w-0">
               <strong className="text-white font-bold whitespace-nowrap">{crumbTitle}</strong>
               <span aria-hidden="true" className="text-[#3a5285]">/</span>
@@ -2493,18 +2473,16 @@ export default function App() {
                 className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                   hasActiveUserApiKey
                     ? 'bg-emerald-950/50 hover:bg-emerald-950/70 border-emerald-500/50 text-emerald-200'
-                    : 'bg-[#16264d] hover:bg-[#1e3363] border-[#2a4173] text-white'
+                    : 'bg-[#16264d] hover:bg-[#1e3363] border-[#2a4173] text-[#dce6f7]'
                 }`}
               >
                 <KeyRound className="w-3.5 h-3.5 text-[#ff8224]" />
                 {hasActiveUserApiKey
                   ? `API: ${activeApiProviderLabel}`
                   : isRunningDesktop
-                    ? 'AI Lokal Optimal (Kunci API)'
-                    : 'API AI Pribadi'}
+                    ? 'AI Lokal Optimal'
+                    : 'API Key AI'}
               </button>
-              {!isRunningDesktop && <PWAInstallButton compact />}
-              <LanguageSelector />
               {view === 'studio' ? (
                 <button
                   type="button"

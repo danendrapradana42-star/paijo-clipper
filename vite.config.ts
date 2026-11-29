@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { execSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import fs from 'fs';
 import path from 'path';
@@ -36,12 +37,38 @@ function detectBuildGithubRepo(): string {
   return '';
 }
 
+function detectBuildWebOrigin(): string {
+  const candidates = [
+    process.env.PAIJO_WEB_ORIGIN || '',
+    process.env.VITE_APP_WEB_ORIGIN || '',
+    process.env.APP_URL || '',
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
+  ];
+  for (const raw of candidates) {
+    const clean = raw.trim();
+    if (!clean || clean === 'MY_APP_URL') continue;
+    try {
+      const u = new URL(clean);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        return u.origin;
+      }
+    } catch {
+      // Ignore malformed env URL
+    }
+  }
+  return '';
+}
+
 export default defineConfig(() => {
   const autoGithubRepo = detectBuildGithubRepo();
+  const autoWebOrigin = detectBuildWebOrigin();
 
   return {
     define: {
       'import.meta.env.VITE_AUTO_GITHUB_REPO': JSON.stringify(autoGithubRepo),
+      'import.meta.env.VITE_APP_WEB_ORIGIN': JSON.stringify(autoWebOrigin),
     },
     build: {
       chunkSizeWarningLimit: 1800,
@@ -138,6 +165,65 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+        },
+      },
+      {
+        name: 'emit-ota-manifest',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(configDir, 'dist');
+          if (!fs.existsSync(distDir)) return;
+
+          let pkgVersion = '1.6.5';
+          try {
+            const pkg = JSON.parse(
+              fs.readFileSync(path.resolve(configDir, 'package.json'), 'utf8')
+            ) as { version?: string };
+            if (pkg.version) pkgVersion = pkg.version;
+          } catch {}
+
+          const files: Array<{ path: string; sha256: string; size: number }> = [];
+          const walk = (dir: string) => {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                walk(full);
+                continue;
+              }
+              const rel = path.relative(distDir, full).replace(/\\/g, '/');
+              if (
+                rel === 'ota-manifest.json' ||
+                rel === 'assets/ota-manifest.json' ||
+                rel.endsWith('.map')
+              ) {
+                continue;
+              }
+              const buf = fs.readFileSync(full);
+              const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+              files.push({ path: rel, sha256, size: buf.length });
+            }
+          };
+          walk(distDir);
+          files.sort((a, b) => a.path.localeCompare(b.path));
+
+          const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+          const manifestJson = JSON.stringify(
+            {
+              version: pkgVersion,
+              builtAt: new Date().toISOString(),
+              fileCount: files.length,
+              totalBytes,
+              files,
+            },
+            null,
+            2
+          );
+          fs.writeFileSync(path.join(distDir, 'ota-manifest.json'), manifestJson, 'utf8');
+          const assetsDir = path.join(distDir, 'assets');
+          if (fs.existsSync(assetsDir)) {
+            fs.writeFileSync(path.join(assetsDir, 'ota-manifest.json'), manifestJson, 'utf8');
           }
         },
       },

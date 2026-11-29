@@ -526,7 +526,7 @@ export function HardwareMonitor({
   const ramUsagePct = liveData?.ram.usagePct ?? 0;
   const effectiveCap = liveData?.ram.ramCapPct ?? ramCapPct;
   const ramBarColor =
-    ramUsagePct >= effectiveCap
+    (effectiveCap === 100 ? ramUsagePct >= 98 : ramUsagePct >= effectiveCap)
       ? 'bg-red-500'
       : ramUsagePct >= effectiveCap - 10
         ? 'bg-amber-500'
@@ -813,7 +813,7 @@ export function HardwareMonitor({
           </div>
         </div>
 
-        {/* 3. RAM & Plafon 80-90% Telemetry */}
+        {/* 3. RAM & Plafon 80-100% Telemetry */}
         <div className="p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
@@ -834,8 +834,8 @@ export function HardwareMonitor({
             />
             <div
               className="absolute top-0 bottom-0 w-0.5 bg-white/90"
-              style={{ left: `${effectiveCap}%` }}
-              title={`Plafon aman RAM ${effectiveCap}%`}
+              style={{ left: `min(${effectiveCap}%, calc(100% - 2px))` }}
+              title={`Plafon RAM ${effectiveCap}%`}
             />
           </div>
 

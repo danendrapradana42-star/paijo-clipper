@@ -149,7 +149,7 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       ffmpegJpegQuality: 0.88,
       ffmpegProfileLabel: 'x264 Veryfast / NVENC P3 · CRF 20 · 160k',
       llmAddonModel: 'qwen2.5:3b',
-      llmAddonSizeLabel: '~1.9 GB (Ollama)',
+      llmAddonSizeLabel: '~1.9 GB (Mandiri)',
       linkMaxQuality: '720',
       linkQualityLabel: '720p Cepat & Tajam',
       addonSummary: 'Whisper Base (~141 MB) + Qwen2.5 3B + Render Veryfast CRF 20',
@@ -174,7 +174,7 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
     baseNumCtx: 3584,
     speedRating: 'Seimbang (20–45 dtk)',
     qualityRating: 'Tinggi & Natural',
-    ramImpact: 'Menggunakan ~5.0 GB RAM dengan pembatasan otomatis agar total RAM sistem tetap di bawah plafon 80–90%.',
+    ramImpact: 'Menggunakan ~5.0 GB RAM dengan pembatasan otomatis agar total RAM sistem tetap di bawah plafon 80–100%.',
     gpuImpact: 'Offload parsial ~22 layer ke 4 GB VRAM sambil menyisakan ~500 MB VRAM untuk tampilan Windows & kanvas.',
     systemImpact: 'Keseimbangan ideal: naskah dokumenter detail tanpa membuat PC patah-patah atau swap disk.',
     summary:
@@ -195,7 +195,7 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       ffmpegJpegQuality: 0.92,
       ffmpegProfileLabel: 'x264 Medium / NVENC P4 · CRF 18 · 192k',
       llmAddonModel: 'gemma3:4b',
-      llmAddonSizeLabel: '~3.3 GB (Ollama)',
+      llmAddonSizeLabel: '~2.5 GB (Mandiri)',
       linkMaxQuality: '1080',
       linkQualityLabel: '1080p HD Seimbang',
       addonSummary: 'Whisper Small (~465 MB) + Gemma3 4B + Render Medium CRF 18',
@@ -220,7 +220,7 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
     baseNumCtx: 4096,
     speedRating: 'Lebih Lambat (45–120 dtk)',
     qualityRating: 'Maksimal & Mendalam',
-    ramImpact: 'Beban RAM besar (~9.8 GB). Pada PC 16 GB dapat mendorong penggunaan mendekati batas 80–90%.',
+    ramImpact: 'Beban RAM besar (~9.8 GB). Pada PC 16 GB dapat mendorong penggunaan mendekati batas 80–100%.',
     gpuImpact: 'Membutuhkan >= 8 GB VRAM agar cepat; pada GPU 4 GB sebagian besar layer jatuh ke RAM/CPU.',
     systemImpact: 'Disarankan menutup tab berat saat proses berlangsung kecuali memakai workstation >= 24 GB RAM.',
     summary: 'Kualitas penulisan maksimal untuk workstation dengan >= 24 GB RAM dan >= 8 GB VRAM.',
@@ -239,7 +239,7 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       ffmpegJpegQuality: 0.96,
       ffmpegProfileLabel: 'x264 Slow / NVENC P6 · CRF 16 · 256k',
       llmAddonModel: 'qwen2.5:14b',
-      llmAddonSizeLabel: '~9.0 GB (Ollama)',
+      llmAddonSizeLabel: '~9.0 GB (Mandiri)',
       linkMaxQuality: '1080',
       linkQualityLabel: '1080p+ Bitrate Maksimal',
       addonSummary: 'Whisper Medium (~1.43 GB) + Qwen2.5 14B + Render Slow CRF 16',
@@ -601,8 +601,8 @@ export function LocalAiTierModal({
                   />
                   <div
                     className="absolute top-0 bottom-0 w-0.5 bg-white"
-                    style={{ left: `${ramCapPct}%` }}
-                    title={`Plafon Aman ${ramCapPct}%`}
+                    style={{ left: `min(${ramCapPct}%, calc(100% - 2px))` }}
+                    title={`Plafon ${ramCapPct}%`}
                   />
                 </div>
 

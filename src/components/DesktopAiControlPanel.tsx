@@ -44,7 +44,7 @@ interface DesktopAiControlPanelProps {
   onOpenApiKeyMenu?: () => void;
 }
 
-const RAM_CAP_OPTIONS: RamCapPercent[] = [80, 85, 90];
+const RAM_CAP_OPTIONS: RamCapPercent[] = [80, 85, 90, 100];
 
 export function DesktopAiControlPanel({
   localStatus,
@@ -130,10 +130,10 @@ export function DesktopAiControlPanel({
       onChangeAiProvider('local_builtin');
     } else {
       onChangeLocalModel(resolvedModel);
-      if (localStatus?.ollama.available && localStatus.ollama.models.length > 0) {
-        onChangeAiProvider('local_ollama');
-      } else if (localStatus?.openaiLocal.available) {
+      if (localStatus?.openaiLocal.available) {
         onChangeAiProvider('local_openai');
+      } else if (localStatus?.ollama.available && localStatus.ollama.models.length > 0) {
+        onChangeAiProvider('local_ollama');
       } else {
         onChangeAiProvider('local_auto');
       }
@@ -242,8 +242,8 @@ export function DesktopAiControlPanel({
               />
               <div
                 className="absolute top-0 bottom-0 w-0.5 bg-white/90"
-                style={{ left: `${ramCapPct}%` }}
-                title={`Batas Aman ${ramCapPct}%`}
+                style={{ left: `min(${ramCapPct}%, calc(100% - 2px))` }}
+                title={`Batas Maksimal ${ramCapPct}%`}
               />
             </div>
           </div>
@@ -281,15 +281,17 @@ export function DesktopAiControlPanel({
         </div>
       )}
 
-      {/* RAM Limiter Control (80-90% Cap) + Dynamic Execution Budget */}
+      {/* RAM & Resource Limiter Control (80-100% Cap) + Dynamic Execution Budget */}
       <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-1.5 text-xs font-bold text-white">
             <Gauge className="w-3.5 h-3.5 text-[#ff6b00]" />
-            Batas Maksimal Pemakaian RAM Sistem (80–90%)
+            Batas Maksimal Pemakaian RAM &amp; Resource (80–100%)
           </div>
           <p className="text-[11px] text-[#93a7cc]">
-            Model AI lokal dibatasi agar OS tetap lancar:{' '}
+            {ramCapPct === 100
+              ? 'Mode Performa Penuh 100% aktif: seluruh core CPU & kapasitas RAM diizinkan untuk AI lokal:'
+              : 'Model AI lokal dibatasi agar OS tetap lancar:'}{' '}
             <span className="font-mono tabular-nums text-[#dce6f7]">
               Thread max {budget?.maxSafeThreads ?? 4}/{hw?.cpuCores ?? 4} · Konteks{' '}
               {budget?.recommendedNumCtx ?? 3072} · GPU {budget?.recommendedNumGpu ?? 0} layer ·
@@ -456,7 +458,9 @@ export function DesktopAiControlPanel({
         >
           <CheckCircle2 className="w-3 h-3 opacity-80" />
           {localStatus?.openaiLocal.available
-            ? t('ai.statusOpenAiReady')
+            ? localStatus.openaiLocal.endpoint === 'embedded://paijo-llama'
+              ? `LLM Mandiri (${localStatus.openaiLocal.models[0] || 'Siap'})`
+              : t('ai.statusOpenAiReady')
             : t('ai.statusOpenAiOff')}
         </span>
         <span

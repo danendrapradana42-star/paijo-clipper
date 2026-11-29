@@ -11,7 +11,7 @@
   },
   "rewrites": [
     {
-      "source": "/((?!api(?:/|$)|assets/|downloads/|favicon\\.ico|robots\\.txt).*)",
+      "source": "/((?!api(?:/|$)|assets/|downloads/|ota-manifest\\.json|favicon\\.ico|robots\\.txt).*)",
       "destination": "/index.html"
     }
   ],
@@ -26,6 +26,24 @@
         {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
+        }
+      ]
+    },
+    {
+      "source": "/ota-manifest.json",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
+        }
+      ]
+    },
+    {
+      "source": "/assets/ota-manifest.json",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
         }
       ]
     },

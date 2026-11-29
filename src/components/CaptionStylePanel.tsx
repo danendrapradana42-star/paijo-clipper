@@ -52,6 +52,7 @@ export function CaptionStylePanel({
   const { t } = useTranslation();
   const [fontCategory, setFontCategory] = useState<FontCategory>('all');
   const [showAllStyleVideos, setShowAllStyleVideos] = useState(false);
+  const [showPresetSaver, setShowPresetSaver] = useState(false);
   const [customPresets, setCustomPresets] = useState<CustomCaptionPreset[]>(() => loadCustomPresets());
   const [newPresetName, setNewPresetName] = useState('');
   const onFontReadyRef = useRef(onFontReady);
@@ -129,33 +130,8 @@ export function CaptionStylePanel({
         />
 
         {/* Custom User Presets */}
-        <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-2.5 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              maxLength={32}
-              value={newPresetName}
-              onChange={(e) => setNewPresetName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  saveCustomPreset();
-                }
-              }}
-              placeholder="Nama preset custom (mis. Podcast Kuning)..."
-              className="flex-1 min-w-[160px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-md px-2.5 py-1 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
-            />
-            <button
-              type="button"
-              disabled={!newPresetName.trim()}
-              onClick={saveCustomPreset}
-              className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] disabled:opacity-45 text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              Simpan Preset Saya
-            </button>
-          </div>
-          {customPresets.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          {customPresets.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {customPresets.map((preset) => (
                 <div
@@ -181,8 +157,48 @@ export function CaptionStylePanel({
                 </div>
               ))}
             </div>
+          ) : (
+            <span className="text-[11px] text-[#8ca3cf]">Belum ada preset custom tersimpan.</span>
           )}
+          <button
+            type="button"
+            onClick={() => setShowPresetSaver((v) => !v)}
+            className="text-[11px] font-semibold text-[#c7ff55] hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5" />
+            <span>{showPresetSaver ? 'Tutup' : 'Simpan Preset Custom'}</span>
+          </button>
         </div>
+
+        {showPresetSaver && (
+          <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-2.5 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              maxLength={32}
+              value={newPresetName}
+              onChange={(e) => setNewPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  saveCustomPreset();
+                }
+              }}
+              placeholder="Nama preset custom (mis. Podcast Kuning)..."
+              className="flex-1 min-w-[160px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-md px-2.5 py-1 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
+            />
+            <button
+              type="button"
+              disabled={!newPresetName.trim()}
+              onClick={() => {
+                saveCustomPreset();
+                setShowPresetSaver(false);
+              }}
+              className="px-2.5 py-1 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[11px] font-bold text-[#070e20] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0"
+            >
+              Simpan
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Category Tabs for Font Library */}

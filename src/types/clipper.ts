@@ -240,8 +240,45 @@ export interface PaijoUpdateDownloadProgress {
   stage: 'downloading' | 'verifying' | 'done' | 'error' | 'cancelled';
   receivedBytes: number;
   totalBytes: number;
+  speedBytesPerSec?: number;
   filename?: string;
   filePath?: string;
+  error?: string;
+}
+
+export interface PaijoOtaProgress {
+  stage: 'checking' | 'downloading' | 'verifying' | 'applying' | 'done' | 'error' | 'cancelled';
+  receivedBytes: number;
+  totalBytes: number;
+  filesDone: number;
+  filesTotal: number;
+  speedBytesPerSec?: number;
+  currentFile?: string;
+  newVersion?: string;
+  error?: string;
+}
+
+export interface PaijoOtaState {
+  packagedVersion: string;
+  activeVersion: string;
+  otaActive: boolean;
+  sourceOrigin: string;
+  appliedAt?: string;
+  fileCount?: number;
+  totalBytes?: number;
+  canRollback: boolean;
+}
+
+export interface PaijoOtaCheckResult {
+  ok: boolean;
+  origin?: string;
+  activeVersion: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  sameVersionRebuild?: boolean;
+  builtAt?: string;
+  fileCount?: number;
+  totalBytes?: number;
   error?: string;
 }
 
@@ -251,6 +288,7 @@ export interface PaijoDesktopBridge {
   setRenderActive?: (active: boolean) => void;
   downloadUpdate?: (payload: {
     url: string;
+    fallbackUrls?: string[];
     filename?: string;
     sha256?: string;
   }) => Promise<{ ok: boolean; filePath?: string; filename?: string; bytes?: number; error?: string }>;
@@ -260,6 +298,16 @@ export interface PaijoDesktopBridge {
   ) => () => void;
   openDownloadedUpdate?: (filePath: string) => Promise<string>;
   showItemInFolder?: (filePath: string) => Promise<boolean>;
+  getOtaState?: () => Promise<PaijoOtaState>;
+  setOtaSourceOrigin?: (origin: string) => Promise<{ ok: boolean; origin?: string; error?: string }>;
+  checkDirectAppUpdate?: (payload?: { origin?: string }) => Promise<PaijoOtaCheckResult>;
+  applyDirectAppUpdate?: (payload?: {
+    origin?: string;
+  }) => Promise<{ ok: boolean; newVersion?: string; fileCount?: number; totalBytes?: number; error?: string }>;
+  cancelDirectAppUpdate?: () => void;
+  onOtaUpdateProgress?: (cb: (progress: PaijoOtaProgress) => void) => () => void;
+  rollbackDirectAppUpdate?: () => Promise<{ ok: boolean; error?: string }>;
+  reloadApp?: () => Promise<void>;
 }
 
 declare global {

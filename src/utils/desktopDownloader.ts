@@ -18,6 +18,14 @@ export function formatFileSize(bytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
+export function formatTransferSpeed(bytesPerSec?: number): string {
+  if (!bytesPerSec || !Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec >= 1024 * 1024) {
+    return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  }
+  return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+}
+
 export async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
   const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
   return Array.from(new Uint8Array(hashBuffer))
@@ -27,7 +35,12 @@ export async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
 
 export interface ChunkedDownloadCallbacks {
   signal: AbortSignal;
-  onProgress: (downloadedBytes: number, totalBytes: number, stage: 'downloading' | 'verifying') => void;
+  onProgress: (
+    downloadedBytes: number,
+    totalBytes: number,
+    stage: 'downloading' | 'verifying',
+    speedBytesPerSec?: number
+  ) => void;
 }
 
 export async function downloadVerifiedChunkedExe(
@@ -40,64 +53,93 @@ export async function downloadVerifiedChunkedExe(
     return;
   }
 
-  const parts: ArrayBuffer[] = [];
-  let offset = 0;
-
-  while (offset < totalSize) {
-    if (callbacks.signal.aborted) {
-      throw new DOMException('Unduhan dibatalkan.', 'AbortError');
-    }
-
+  const segments: Array<{ index: number; start: number; end: number; expectedLen: number }> = [];
+  for (let offset = 0, idx = 0; offset < totalSize; offset += CHUNK_SIZE_BYTES, idx++) {
     const end = Math.min(totalSize - 1, offset + CHUNK_SIZE_BYTES - 1);
-    const expectedLen = end - offset + 1;
-
-    let chunkBuf: ArrayBuffer | null = null;
-    let lastErr: unknown = null;
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const res = await fetch(artifact.downloadUrl, {
-          method: 'GET',
-          headers: {
-            Range: `bytes=${offset}-${end}`,
-          },
-          cache: 'no-store',
-          signal: callbacks.signal,
-        });
-
-        if (res.status !== 206 && res.status !== 200) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-
-        const buf = await res.arrayBuffer();
-        if (res.status === 200 && buf.byteLength === totalSize) {
-          chunkBuf = buf;
-          offset = totalSize - expectedLen;
-          break;
-        }
-        if (buf.byteLength !== expectedLen) {
-          throw new Error(`Ukuran bagian tidak cocok (${buf.byteLength} / ${expectedLen} byte)`);
-        }
-
-        chunkBuf = buf;
-        break;
-      } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError' || callbacks.signal.aborted) {
-          throw err;
-        }
-        lastErr = err;
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-      }
-    }
-
-    if (!chunkBuf) {
-      throw lastErr instanceof Error ? lastErr : new Error('Gagal mengunduh bagian file .exe.');
-    }
-
-    parts.push(chunkBuf);
-    offset += expectedLen;
-    callbacks.onProgress(Math.min(totalSize, offset), totalSize, 'downloading');
+    segments.push({ index: idx, start: offset, end, expectedLen: end - offset + 1 });
   }
+
+  const parts: ArrayBuffer[] = new Array(segments.length);
+  let downloadedBytes = 0;
+  let nextSegIdx = 0;
+  const startedAt = Date.now();
+  let fellBackToFull = false;
+
+  const workers = Math.min(4, segments.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (true) {
+        if (callbacks.signal.aborted) {
+          throw new DOMException('Unduhan dibatalkan.', 'AbortError');
+        }
+        if (fellBackToFull) return;
+        const pos = nextSegIdx++;
+        if (pos >= segments.length) return;
+        const seg = segments[pos];
+
+        let chunkBuf: ArrayBuffer | null = null;
+        let lastErr: unknown = null;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const res = await fetch(artifact.downloadUrl, {
+              method: 'GET',
+              headers: {
+                Range: `bytes=${seg.start}-${seg.end}`,
+              },
+              cache: 'no-store',
+              signal: callbacks.signal,
+            });
+
+            if (res.status !== 206 && res.status !== 200) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+
+            const buf = await res.arrayBuffer();
+            if (res.status === 200 && buf.byteLength === totalSize) {
+              if (seg.index === 0) {
+                fellBackToFull = true;
+                parts.length = 1;
+                parts[0] = buf;
+                downloadedBytes = buf.byteLength;
+                const elapsedSec = Math.max(0.25, (Date.now() - startedAt) / 1000);
+                callbacks.onProgress(totalSize, totalSize, 'downloading', Math.round(downloadedBytes / elapsedSec));
+                return;
+              }
+              chunkBuf = buf.slice(seg.start, seg.end + 1);
+              break;
+            }
+            if (buf.byteLength !== seg.expectedLen) {
+              throw new Error(`Ukuran bagian tidak cocok (${buf.byteLength} / ${seg.expectedLen} byte)`);
+            }
+
+            chunkBuf = buf;
+            break;
+          } catch (err) {
+            if ((err as { name?: string })?.name === 'AbortError' || callbacks.signal.aborted) {
+              throw err;
+            }
+            lastErr = err;
+            await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+          }
+        }
+
+        if (!chunkBuf) {
+          throw lastErr instanceof Error ? lastErr : new Error('Gagal mengunduh bagian file .exe.');
+        }
+
+        parts[seg.index] = chunkBuf;
+        downloadedBytes = Math.min(totalSize, downloadedBytes + seg.expectedLen);
+        const elapsedSec = Math.max(0.25, (Date.now() - startedAt) / 1000);
+        callbacks.onProgress(
+          downloadedBytes,
+          totalSize,
+          'downloading',
+          Math.round(downloadedBytes / elapsedSec)
+        );
+      }
+    })
+  );
 
   callbacks.onProgress(totalSize, totalSize, 'verifying');
   const finalBlob = new Blob(parts, {

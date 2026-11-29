@@ -24,6 +24,7 @@ import {
   translateLocalSubtitles,
   type LocalAiProvider,
 } from './localAi';
+import { getEmbeddedLlmStatus } from './localLlmRuntime';
 import {
   buildHardwareVerdict,
   computeResourceBudget,
@@ -98,6 +99,7 @@ import {
 } from './videoLinks';
 import {
   cancelDesktopAddonsBundleInstall,
+  getDesktopAddonsMirrorRegistry,
   getDesktopAddonsReport,
   startDesktopAddonsBundleInstall,
   type DesktopAddonId,
@@ -1468,6 +1470,22 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.get('/api/desktop/addons/mirrors', async (req, res) => {
+    const modeQuery = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
+    if (Boolean(process.env.VERCEL) || modeQuery === 'web') {
+      res.status(403).json({ error: 'Mirror addon desktop hanya tersedia di aplikasi Desktop.' });
+      return;
+    }
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const tierId = parseValidTierId(req.query.tierId);
+      const registry = await getDesktopAddonsMirrorRegistry({ tierId });
+      res.json(registry);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/desktop/addons/install-all', async (req, res) => {
     if (rejectNonDesktopRequest(req, res)) return;
     try {
@@ -1778,6 +1796,24 @@ export function createApiApp(): express.Express {
               resourceBudget: budget,
               hardware: hw,
             });
+            return;
+          }
+          const liveEngines = await probeLocalAiEngines();
+          if (!liveEngines.ollama.available && getEmbeddedLlmStatus().available) {
+            const embeddedRes = await generateOpenAiCompatScript({
+              prompt: cleanPrompt,
+              targetScenes,
+              targetTotalSec,
+              safeMinutes,
+              language: langCode,
+              langLabel,
+              visualTheme: safeTheme,
+              videoType: String(videoType || 'general'),
+              aspectRatio: safeRatio,
+              model: String(localModel || '').trim() || undefined,
+              resourceLimit,
+            });
+            res.json({ ...embeddedRes, resourceBudgetApplied: budget });
             return;
           }
           const result = await generateOllamaScript({

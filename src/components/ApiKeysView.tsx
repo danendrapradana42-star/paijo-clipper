@@ -98,11 +98,13 @@ export function ApiKeysView({
   const optimalLocalSummary = (() => {
     if (!localStatus) return 'Ollama / LM Studio / Built-in AI + VoiceStudio / OS Speech';
     const scriptLabel =
-      localStatus.recommendedScriptEngine === 'local_ollama' && localStatus.ollama.models[0]
-        ? `Ollama (${localStatus.ollama.models[0]})`
-        : localStatus.recommendedScriptEngine === 'local_openai'
-          ? 'LM Studio / OpenAI Lokal'
-          : 'Built-in Story AI Desktop';
+      localStatus.recommendedScriptEngine === 'local_openai' && localStatus.openaiLocal.models[0]
+        ? `LLM Mandiri (${localStatus.openaiLocal.models[0]})`
+        : localStatus.recommendedScriptEngine === 'local_ollama' && localStatus.ollama.models[0]
+          ? `Ollama (${localStatus.ollama.models[0]})`
+          : localStatus.recommendedScriptEngine === 'local_openai'
+            ? 'LM Studio / OpenAI Lokal'
+            : 'Built-in Story AI Desktop';
     const voiceLabel =
       localStatus.recommendedVoiceEngine === 'local_voicestudio'
         ? 'VoiceStudio Lokal'
@@ -136,7 +138,7 @@ export function ApiKeysView({
           </h1>
           <p className="text-xs text-[#93a7cc] mt-1">
             {isDesktop
-              ? 'Tanpa API Key, Desktop otomatis memakai AI Lokal Optimal (offline, 0 token). Jika Anda mengisi API Key, pemrosesan langsung memakai platform API Key pilihan Anda.'
+              ? 'Tanpa API Key, Desktop otomatis memakai AI Lokal Optimal (0 token). Isi API Key untuk memakai platform Cloud pilihan Anda.'
               : 'Isi API Key pribadi untuk memilih platform AI pilihan Anda (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, atau Custom).'}
           </p>
         </div>
@@ -155,25 +157,25 @@ export function ApiKeysView({
           )}
           <button
             type="button"
-            onClick={onOpenAiVideo}
-            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Clapperboard className="w-3.5 h-3.5" />
-            Buka Video AI
-          </button>
-          <button
-            type="button"
             onClick={onOpenStudio}
             className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Scissors className="w-3.5 h-3.5 text-[#c7ff55]" />
-            Buka Studio Klip
+            Studio Klip
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAiVideo}
+            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Clapperboard className="w-3.5 h-3.5" />
+            Video AI
           </button>
         </div>
       </div>
 
       {/* Live Automatic Routing Status Banner */}
-      <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-4 sm:p-5 space-y-3">
+      <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             {hasActiveUserKey ? (
@@ -191,9 +193,9 @@ export function ApiKeysView({
               </div>
               <div className="text-xs text-[#93a7cc] mt-0.5">
                 {hasActiveUserKey
-                  ? `Pemrosesan Naskah, Gambar Adegan, Sorotan Viral${activePreset.capabilities.transcribe ? ', Transkrip Audio' : ''}${activePreset.capabilities.tts ? ', dan Suara TTS' : ''} otomatis berjalan memakai kunci ${activePreset.shortLabel}.`
+                  ? `Pemrosesan Naskah, Gambar Adegan, Sorotan Viral${activePreset.capabilities.transcribe ? ', Transkrip Audio' : ''}${activePreset.capabilities.tts ? ', dan Suara TTS' : ''} memakai kunci ${activePreset.shortLabel}.`
                   : isDesktop
-                    ? `Mesin terpilih otomatis: ${optimalLocalSummary} · gratis 0 token & berjalan di perangkat Anda.`
+                    ? `Mesin terpilih: ${optimalLocalSummary} · 0 token`
                     : 'Masukkan API Key pribadi pada kotak di bawah untuk memproses dengan akun AI Anda sendiri.'}
               </div>
             </div>
@@ -212,26 +214,28 @@ export function ApiKeysView({
           </div>
         </div>
 
-        {/* Per-Feature Routing Matrix */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
-          <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-1">
-            <div className="text-[11px] font-semibold text-[#93a7cc]">Naskah Video &amp; Sorotan</div>
-            <div className="text-xs font-bold text-white">
+        {/* Clean Unboxed Routing Matrix */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-[#1e3159]">
+          <div className="space-y-0.5">
+            <div className="text-[11px] font-medium text-[#93a7cc]">Naskah &amp; Sorotan</div>
+            <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey
                 ? activePreset.shortLabel
                 : isDesktop
-                  ? localStatus?.ollama.available && localStatus.ollama.models.length > 0
-                    ? `Ollama (${localStatus.ollama.models[0]})`
-                    : localStatus?.openaiLocal.available
-                      ? 'LM Studio / Lokal'
-                      : 'Built-in Local AI'
+                  ? localStatus?.openaiLocal.available && localStatus.openaiLocal.models[0]
+                    ? `LLM Mandiri (${localStatus.openaiLocal.models[0]})`
+                    : localStatus?.ollama.available && localStatus.ollama.models.length > 0
+                      ? `Ollama (${localStatus.ollama.models[0]})`
+                      : localStatus?.openaiLocal.available
+                        ? 'LM Studio / Lokal'
+                        : 'Built-in Local AI'
                   : 'Default Server'}
             </div>
           </div>
 
-          <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-1">
-            <div className="text-[11px] font-semibold text-[#93a7cc]">Gambar Adegan AI</div>
-            <div className="text-xs font-bold text-white">
+          <div className="space-y-0.5">
+            <div className="text-[11px] font-medium text-[#93a7cc]">Gambar Adegan</div>
+            <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey
                 ? activeProviderId === 'openai' || activeProviderId === 'xai'
                   ? `${activePreset.shortLabel} Raster`
@@ -240,9 +244,9 @@ export function ApiKeysView({
             </div>
           </div>
 
-          <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-1">
-            <div className="text-[11px] font-semibold text-[#93a7cc]">Suara Narasi (TTS)</div>
-            <div className="text-xs font-bold text-white">
+          <div className="space-y-0.5">
+            <div className="text-[11px] font-medium text-[#93a7cc]">Suara Narasi (TTS)</div>
+            <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey && activePreset.capabilities.tts
                 ? `${activePreset.shortLabel} Cloud TTS`
                 : isDesktop
@@ -255,15 +259,15 @@ export function ApiKeysView({
             </div>
           </div>
 
-          <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-1">
-            <div className="text-[11px] font-semibold text-[#93a7cc]">Transkrip Audio (STT)</div>
-            <div className="text-xs font-bold text-white">
+          <div className="space-y-0.5">
+            <div className="text-[11px] font-medium text-[#93a7cc]">Transkrip Audio (STT)</div>
+            <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey && activePreset.capabilities.transcribe
                 ? `${activePreset.shortLabel} STT`
                 : isDesktop
                   ? localStatus?.binaries.whisper.available
-                    ? `Whisper Lokal (${localStatus.binaries.whisper.binaryName || 'CLI'})`
-                    : 'Whisper Lokal / Import SRT'
+                    ? `Whisper (${localStatus.binaries.whisper.binaryName || 'CLI'})`
+                    : 'Whisper / Import SRT'
                   : 'Butuh Gemini / OpenAI / Groq'}
             </div>
           </div>
@@ -273,6 +277,7 @@ export function ApiKeysView({
       {/* Unified Desktop Addons Installer (1-Click Bundle for Desktop Mode) */}
       {isDesktop && (
         <DesktopAddonsCard
+          compact
           onInstalled={() => void loadDesktopData(true)}
           onStatusMessage={onStatusMessage}
         />
@@ -283,13 +288,13 @@ export function ApiKeysView({
         defaultOpen
         title={
           isDesktop
-            ? 'Box API Key AI Desktop (Opsional · Terenkripsi OS Vault)'
-            : 'Box API Key AI Pribadi (Multi-Provider)'
+            ? 'API Key AI Desktop (Opsional · Terenkripsi Vault)'
+            : 'API Key AI Pribadi (Multi-Provider)'
         }
         subtitle={
           isDesktop
-            ? 'Isi API Key hanya jika Anda ingin memproses dengan platform Cloud pilihan Anda (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, atau Custom). Hapus key kapan saja untuk kembali ke AI Lokal Optimal.'
-            : 'Masukkan API Key platform AI pilihan Anda. Kunci di Web hanya disimpan di memori tab aktif dan dikirim via proxy HTTPS.'
+            ? 'Isi API Key hanya jika ingin memakai platform Cloud (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, Custom). Kosongkan untuk kembali ke AI Lokal Optimal.'
+            : 'Masukkan API Key platform AI pilihan Anda. Kunci di Web hanya disimpan di memori tab aktif.'
         }
         onStatusMessage={onStatusMessage}
         onDesktopCloudUpdated={(updated) => {
@@ -305,22 +310,22 @@ export function ApiKeysView({
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-[#c7ff55]" />
               <h2 className="text-sm font-bold text-white">
-                Monitor Pemakaian Token API Key (Perangkat Ini)
+                Monitor Token API Key
               </h2>
             </div>
             <button
               type="button"
               disabled={resettingTokens}
               onClick={() => void handleResetTokens()}
-              className="px-3 py-1.5 rounded-lg bg-[#070e20] hover:bg-[#16264d] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Reset Hitungan
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono tabular-nums text-xs">
-            <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#1e3159] font-mono tabular-nums text-xs">
+            <div className="space-y-1">
               <div className="text-[11px] font-sans font-semibold text-[#93a7cc]">Sesi Aktif</div>
               <div className="text-base font-bold text-white">
                 {formatInt(ledger?.session.totalTokens ?? 0)} token
@@ -330,7 +335,7 @@ export function ApiKeysView({
                 {formatInt(ledger?.session.outputTokens ?? 0)} · {ledger?.session.requests ?? 0} permintaan
               </div>
             </div>
-            <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-1">
+            <div className="space-y-1">
               <div className="text-[11px] font-sans font-semibold text-[#93a7cc]">
                 Akumulasi Perangkat
               </div>
@@ -345,7 +350,7 @@ export function ApiKeysView({
           </div>
 
           {ledger && ledger.recent.length > 0 ? (
-            <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-1.5">
+            <div className="pt-3 border-t border-[#1e3159] space-y-1.5">
               <div className="text-[11px] font-semibold text-[#93a7cc]">Riwayat Terbaru</div>
               {ledger.recent.slice(0, 5).map((item) => (
                 <div

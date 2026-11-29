@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('paijoDesktop', {
   setRenderActive: (active: boolean) => {
     ipcRenderer.send('paijo:set-render-active', Boolean(active));
   },
-  downloadUpdate: (payload: { url: string; filename?: string; sha256?: string }) =>
+  downloadUpdate: (payload: { url: string; fallbackUrls?: string[]; filename?: string; sha256?: string }) =>
     ipcRenderer.invoke('paijo:download-update', payload),
   cancelUpdateDownload: () => {
     ipcRenderer.send('paijo:cancel-update-download');
@@ -22,4 +22,22 @@ contextBridge.exposeInMainWorld('paijoDesktop', {
     ipcRenderer.invoke('paijo:open-downloaded-update', filePath),
   showItemInFolder: (filePath: string) =>
     ipcRenderer.invoke('paijo:show-item-in-folder', filePath),
+  getOtaState: () => ipcRenderer.invoke('paijo:ota-get-state'),
+  setOtaSourceOrigin: (origin: string) => ipcRenderer.invoke('paijo:ota-set-source', origin),
+  checkDirectAppUpdate: (payload?: { origin?: string }) =>
+    ipcRenderer.invoke('paijo:ota-check', payload),
+  applyDirectAppUpdate: (payload?: { origin?: string }) =>
+    ipcRenderer.invoke('paijo:ota-apply', payload),
+  cancelDirectAppUpdate: () => {
+    ipcRenderer.send('paijo:ota-cancel');
+  },
+  onOtaUpdateProgress: (cb: (progress: unknown) => void) => {
+    const handler = (_event: unknown, data: unknown) => cb(data);
+    ipcRenderer.on('paijo:ota-update-progress', handler);
+    return () => {
+      ipcRenderer.removeListener('paijo:ota-update-progress', handler);
+    };
+  },
+  rollbackDirectAppUpdate: () => ipcRenderer.invoke('paijo:ota-rollback'),
+  reloadApp: () => ipcRenderer.invoke('paijo:reload-app'),
 });

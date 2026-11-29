@@ -463,57 +463,52 @@ export function HomeView(props: HomeViewProps) {
                     </div>
                   )}
 
-                  {/* Optional YouTube / Platform Cookies (.txt) Drawer */}
-                  <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl px-3 py-2 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* Optional YouTube / Platform Cookies (.txt) Inline Toggle */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
                       <button
                         type="button"
                         onClick={() => setCookiesDrawerOpen((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[#dce6f7] hover:text-white cursor-pointer"
+                        className="inline-flex items-center gap-1.5 font-medium text-[#93a7cc] hover:text-white cursor-pointer transition-colors"
                       >
                         <Cookie className="w-3.5 h-3.5 text-[#ff8224]" />
-                        <span>Cookies YouTube (.txt) Anti-403</span>
+                        <span>Cookies YouTube (.txt)</span>
                         {youtubeCookiesStatus?.configured && (
-                          <span className="font-mono text-[10.5px] text-[#c7ff55] ml-1">
+                          <span className="font-mono text-[10.5px] text-[#c7ff55]">
                             · Aktif ({youtubeCookiesStatus.lineCount} baris)
                           </span>
                         )}
+                        <span className="text-[#8ca3cf] underline underline-offset-2 ml-0.5">
+                          {cookiesDrawerOpen ? 'Tutup' : 'Atur'}
+                        </span>
                       </button>
-                      <div className="flex items-center gap-1.5">
-                        {youtubeCookiesStatus?.configured && onClearYoutubeCookies && (
-                          <button
-                            type="button"
-                            disabled={cookiesBusy}
-                            onClick={async () => {
-                              setCookiesBusy(true);
-                              setCookiesNotice('');
-                              try {
-                                await onClearYoutubeCookies();
-                                setCookiesDraft('');
-                                setCookiesNotice('Cookies dihapus.');
-                              } catch (e) {
-                                setCookiesNotice(e instanceof Error ? e.message : String(e));
-                              } finally {
-                                setCookiesBusy(false);
-                              }
-                            }}
-                            className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-red-950/60 border border-[#2a4173] text-[10.5px] font-semibold text-[#93a7cc] hover:text-red-200 cursor-pointer"
-                          >
-                            Hapus
-                          </button>
-                        )}
+
+                      {youtubeCookiesStatus?.configured && onClearYoutubeCookies && (
                         <button
                           type="button"
-                          onClick={() => setCookiesDrawerOpen((v) => !v)}
-                          className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[10.5px] font-semibold text-[#dce6f7] cursor-pointer"
+                          disabled={cookiesBusy}
+                          onClick={async () => {
+                            setCookiesBusy(true);
+                            setCookiesNotice('');
+                            try {
+                              await onClearYoutubeCookies();
+                              setCookiesDraft('');
+                              setCookiesNotice('Cookies dihapus.');
+                            } catch (e) {
+                              setCookiesNotice(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setCookiesBusy(false);
+                            }
+                          }}
+                          className="text-[11px] font-medium text-[#93a7cc] hover:text-red-300 cursor-pointer"
                         >
-                          {cookiesDrawerOpen ? 'Tutup' : 'Atur Cookies'}
+                          Hapus cookies
                         </button>
-                      </div>
+                      )}
                     </div>
 
                     {cookiesDrawerOpen && (
-                      <div className="pt-2 border-t border-[#1e3159] space-y-2">
+                      <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3 space-y-2">
                         <p className="text-[11px] text-[#93a7cc]">
                           Unggah file <code className="text-[#dce6f7]">cookies.txt</code> (format Netscape) jika unduhan YouTube terkena batas umur atau error 403 / Sign-in required.
                         </p>
@@ -655,91 +650,89 @@ export function HomeView(props: HomeViewProps) {
           </div>
 
           {/* Right Studio Rail: Active Session & Direct Workflow Launchers */}
-          <aside className="space-y-4">
-            <div className="bg-[#101d3d] border border-[#1e3159] rounded-2xl p-4 sm:p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Film className="w-4 h-4 text-[#ff6b00]" />
-                  {t('home.sessionTitle')}
-                </h2>
-                {activeFile && (
-                  <span className="text-[11px] font-mono tabular-nums font-bold text-[#c7ff55]">
-                    {t('session.clipsCount', { count: clipsCount })}
-                  </span>
-                )}
-              </div>
+          <aside className="bg-[#101d3d] border border-[#1e3159] rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                <Film className="w-4 h-4 text-[#ff6b00]" />
+                {t('home.sessionTitle')}
+              </h2>
+              {activeFile && (
+                <span className="text-[11px] font-mono tabular-nums font-bold text-[#c7ff55]">
+                  {t('session.clipsCount', { count: clipsCount })}
+                </span>
+              )}
+            </div>
 
-              <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3.5 space-y-1.5">
-                <div className="text-xs font-bold text-white truncate">
-                  {activeFile ? activeLabel || activeFile.name : t('home.sessionNoVideo')}
-                </div>
-                <div className="text-[11.5px] text-[#93a7cc] leading-relaxed">
-                  {activeFile
-                    ? t('home.sessionReadyInfo', {
-                        count: clipsCount,
-                        mode: activeModeLabel,
-                      })
-                    : t('home.sessionEmptyInfo')}
-                </div>
+            <div className="space-y-1">
+              <div className="text-xs font-bold text-white truncate">
+                {activeFile ? activeLabel || activeFile.name : t('home.sessionNoVideo')}
               </div>
+              <div className="text-[11.5px] text-[#93a7cc] leading-relaxed">
+                {activeFile
+                  ? t('home.sessionReadyInfo', {
+                      count: clipsCount,
+                      mode: activeModeLabel,
+                    })
+                  : t('home.sessionEmptyInfo')}
+              </div>
+            </div>
 
-              <div className="space-y-2">
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={onGoStudio}
+                className="w-full min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                {activeFile ? t('home.ctaEditStudio') : t('home.ctaOpenStudio')}
+              </button>
+
+              {exportedCount > 0 && (
                 <button
                   type="button"
-                  onClick={onGoStudio}
-                  className="w-full min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  onClick={onGoExports}
+                  className="w-full min-h-[44px] sm:min-h-[36px] px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] inline-flex items-center justify-between cursor-pointer transition-colors"
                 >
-                  <Scissors className="w-3.5 h-3.5" />
-                  {activeFile ? t('home.ctaEditStudio') : t('home.ctaOpenStudio')}
+                  <span>{t('nav.exports')}</span>
+                  <span className="font-mono tabular-nums text-[#c7ff55]">{exportedCount}</span>
                 </button>
+              )}
+            </div>
 
-                {exportedCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={onGoExports}
-                    className="w-full min-h-[44px] sm:min-h-[36px] px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] inline-flex items-center justify-between cursor-pointer transition-colors"
-                  >
-                    <span>{t('nav.exports')}</span>
-                    <span className="font-mono tabular-nums text-[#c7ff55]">{exportedCount}</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="pt-3 border-t border-[#1e3159] space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-[#93a7cc] font-medium">Mode Subtitle Cepat</span>
-                  <button
-                    type="button"
-                    onClick={() => onChangeSubtitleMode(subtitleMode === 'none' ? 'auto' : 'none')}
-                    className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
-                      subtitleMode === 'none'
-                        ? 'bg-[#16264d] border-[#c7ff55]/60 text-[#c7ff55]'
-                        : 'bg-[#0c1733] border-[#2a4173] text-[#dce6f7] hover:text-white'
-                    }`}
-                  >
-                    {subtitleMode === 'none' ? t('home.tabNoSub') : activeModeLabel}
-                  </button>
-                </div>
-
+            <div className="pt-3 border-t border-[#1e3159] space-y-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[#93a7cc] font-medium">Mode Subtitle Cepat</span>
                 <button
                   type="button"
-                  onClick={onGoAiVideo}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0c1733] hover:bg-[#142347] border border-[#1e3159] hover:border-[#2a4173] text-left flex items-center justify-between gap-3 cursor-pointer transition-colors group"
+                  onClick={() => onChangeSubtitleMode(subtitleMode === 'none' ? 'auto' : 'none')}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+                    subtitleMode === 'none'
+                      ? 'bg-[#16264d] border-[#c7ff55]/60 text-[#c7ff55]'
+                      : 'bg-[#0c1733] border-[#2a4173] text-[#dce6f7] hover:text-white'
+                  }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Clapperboard className="w-4 h-4 text-[#ff6b00] shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-white truncate">
-                        {t('home.tabAiVideo')}
-                      </div>
-                      <div className="text-[11px] text-[#93a7cc] truncate">
-                        Naskah, gambar adegan, voice &amp; render
-                      </div>
+                  {subtitleMode === 'none' ? t('home.tabNoSub') : activeModeLabel}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onGoAiVideo}
+                className="w-full pt-3 border-t border-[#1e3159] text-left flex items-center justify-between gap-3 cursor-pointer group"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Clapperboard className="w-4 h-4 text-[#ff6b00] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white group-hover:text-[#ff8224] transition-colors truncate">
+                      {t('home.tabAiVideo')}
+                    </div>
+                    <div className="text-[11px] text-[#93a7cc] truncate">
+                      Naskah, gambar adegan &amp; voice AI
                     </div>
                   </div>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#93a7cc] group-hover:text-white shrink-0" />
-                </button>
-              </div>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 text-[#93a7cc] group-hover:text-white shrink-0" />
+              </button>
             </div>
           </aside>
         </div>

@@ -8,6 +8,12 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AiAspectRatio } from '../src/types/clipper';
 import { detectVideoPlatform, type VideoLinkPlatformId } from '../src/utils/videoLinks';
+import {
+  downloadFastToFile,
+  downloadFastWithFallback,
+  formatEtaText,
+  formatSpeedText,
+} from './fastDownload';
 import { probeSystemAiBinaries } from './localAi';
 
 const execFileAsync = promisify(execFile);
@@ -24,6 +30,7 @@ export interface LinkEngineDownloadState {
   receivedBytes: number;
   totalBytes: number;
   pct: number;
+  speedBytesPerSec?: number;
   installedPath?: string;
   version?: string;
   error?: string;
@@ -211,26 +218,61 @@ export async function clearYoutubeCookies(): Promise<{ configured: boolean; line
   return { configured: false, lineCount: 0 };
 }
 
-function getYtDlpDownloadSpec(): { url: string; filename: string } {
+function getYtDlpDownloadSpec(): { url: string; assetName: string; filename: string } {
   if (process.platform === 'win32') {
+    const assetName = process.arch === 'arm64' ? 'yt-dlp_arm64.exe' : 'yt-dlp.exe';
     return {
-      url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe',
+      url: `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${assetName}`,
+      assetName,
       filename: 'yt-dlp.exe',
     };
   }
   if (process.platform === 'darwin') {
     return {
       url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos',
+      assetName: 'yt-dlp_macos',
       filename: 'yt-dlp',
     };
   }
+  const assetName = process.arch === 'arm64' ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux';
   return {
-    url:
-      process.arch === 'arm64'
-        ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64'
-        : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux',
+    url: `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${assetName}`,
+    assetName,
     filename: 'yt-dlp',
   };
+}
+
+async function resolveYtDlpCandidateUrls(spec: { url: string; assetName: string }): Promise<string[]> {
+  const urls = [spec.url];
+  if (spec.assetName === 'yt-dlp_arm64.exe') {
+    urls.push('https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe');
+  }
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const res = await fetch('https://api.github.com/repos/yt-dlp/yt-dlp/releases?per_page=4', {
+        headers: { 'User-Agent': 'PaijoClip-AddonInstaller' },
+        signal: ctrl.signal,
+      });
+      if (res.ok) {
+        const list = (await res.json()) as Array<{
+          assets?: Array<{ name?: string; browser_download_url?: string }>;
+        }>;
+        for (const rel of list || []) {
+          const match = (rel.assets || []).find((a) => a.name === spec.assetName && a.browser_download_url);
+          if (match?.browser_download_url) {
+            urls.push(match.browser_download_url);
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // ignore GitHub API lookup error and rely on direct URL
+  }
+  return Array.from(new Set(urls));
 }
 
 function isPrivateOrBlockedIp(rawIp: string): boolean {
@@ -459,66 +501,45 @@ export async function startYtDlpInAppDownload(): Promise<LinkEngineDownloadState
     updatedAt: Date.now(),
   };
 
+  const stagedPath = `${targetPath}.staged-${Date.now()}`;
   ytDlpDownloadPromise = (async () => {
     try {
       await fs.promises.mkdir(binDir, { recursive: true });
-      const res = await fetch(spec.url, {
-        redirect: 'follow',
-        headers: { 'User-Agent': 'PaijoClip-LinkEngine-Installer' },
+      const candidateUrls = await resolveYtDlpCandidateUrls(spec);
+      const dlResult = await downloadFastWithFallback(candidateUrls, {
+        destPath: stagedPath,
         signal: ctrl.signal,
+        headers: { 'User-Agent': 'PaijoClip-LinkEngine-Installer' },
+        minBytes: 1_500_000,
+        requireExeHeader: process.platform === 'win32',
+        maxConnections: 8,
+        onProgress: (prog) => {
+          ytDlpDownloadState = {
+            stage: 'downloading',
+            receivedBytes: prog.receivedBytes,
+            totalBytes: prog.totalBytes,
+            pct: Math.min(92, Math.max(4, prog.pct)),
+            speedBytesPerSec: prog.speedBytesPerSec,
+            updatedAt: Date.now(),
+          };
+        },
       });
-      if (!res.ok) {
-        throw new Error(`Gagal mengunduh yt-dlp (HTTP ${res.status}).`);
-      }
 
-      const totalBytes = Number(res.headers.get('content-length') || '0') || 0;
-      const chunks: Buffer[] = [];
-      let receivedBytes = 0;
-
-      if (!res.body) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        chunks.push(buf);
-        receivedBytes = buf.length;
-      } else {
-        const reader = res.body.getReader();
-        while (true) {
-          if (ctrl.signal.aborted) {
-            await reader.cancel().catch(() => {});
-            throw new Error('Instalasi yt-dlp dibatalkan.');
-          }
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value && value.length > 0) {
-            const b = Buffer.from(value);
-            chunks.push(b);
-            receivedBytes += b.length;
-            const pct =
-              totalBytes > 0 ? Math.min(92, Math.max(4, Math.round((receivedBytes / totalBytes) * 92))) : 40;
-            ytDlpDownloadState = {
-              stage: 'downloading',
-              receivedBytes,
-              totalBytes,
-              pct,
-              updatedAt: Date.now(),
-            };
-          }
-        }
-      }
-
+      const receivedBytes = dlResult.totalBytes;
+      const totalBytes = dlResult.totalBytes;
       ytDlpDownloadState = {
         stage: 'verifying',
         receivedBytes,
-        totalBytes: totalBytes || receivedBytes,
+        totalBytes,
         pct: 95,
         updatedAt: Date.now(),
       };
 
-      const binBuf = Buffer.concat(chunks);
-      await fs.promises.writeFile(tmpPath, binBuf);
       if (process.platform !== 'win32') {
-        await fs.promises.chmod(tmpPath, 0o755);
+        await fs.promises.chmod(stagedPath, 0o755);
       }
-      await fs.promises.rename(tmpPath, targetPath);
+      await fs.promises.rm(targetPath, { force: true }).catch(() => {});
+      await fs.promises.rename(stagedPath, targetPath);
 
       const { stdout } = await execFileAsync(targetPath, ['--version'], { timeout: 6000 });
       const version = String(stdout || '').trim();
@@ -526,7 +547,7 @@ export async function startYtDlpInAppDownload(): Promise<LinkEngineDownloadState
       ytDlpDownloadState = {
         stage: 'done',
         receivedBytes,
-        totalBytes: totalBytes || receivedBytes,
+        totalBytes,
         pct: 100,
         installedPath: targetPath,
         version: version || undefined,
@@ -534,15 +555,26 @@ export async function startYtDlpInAppDownload(): Promise<LinkEngineDownloadState
       };
       return targetPath;
     } catch (err) {
+      fs.promises.unlink(stagedPath).catch(() => {});
       fs.promises.unlink(tmpPath).catch(() => {});
-      ytDlpDownloadState = {
-        stage: 'error',
-        receivedBytes: ytDlpDownloadState.receivedBytes,
-        totalBytes: ytDlpDownloadState.totalBytes,
-        pct: 0,
-        error: err instanceof Error ? err.message : String(err),
-        updatedAt: Date.now(),
-      };
+      if (ctrl.signal.aborted) {
+        ytDlpDownloadState = {
+          stage: 'idle',
+          receivedBytes: 0,
+          totalBytes: 0,
+          pct: 0,
+          updatedAt: Date.now(),
+        };
+      } else {
+        ytDlpDownloadState = {
+          stage: 'error',
+          receivedBytes: ytDlpDownloadState.receivedBytes,
+          totalBytes: ytDlpDownloadState.totalBytes,
+          pct: 0,
+          error: err instanceof Error ? err.message : String(err),
+          updatedAt: Date.now(),
+        };
+      }
       return null;
     } finally {
       ytDlpDownloadCtrl = null;
@@ -573,6 +605,13 @@ async function ensureYtDlpAvailable(onProgress?: (pct: number) => void): Promise
 export function cancelYtDlpInAppDownload(): void {
   ytDlpDownloadCtrl?.abort();
   ytDlpDownloadCtrl = null;
+  ytDlpDownloadState = {
+    stage: 'idle',
+    receivedBytes: 0,
+    totalBytes: 0,
+    pct: 0,
+    updatedAt: Date.now(),
+  };
 }
 
 function decodeHtmlEntities(str: string): string {
@@ -966,61 +1005,30 @@ async function downloadDirectStream(
   outPath: string,
   job: InternalLinkJob
 ): Promise<void> {
-  const { res } = await safePublicFetch(targetUrl, {
-    timeoutMs: 120000,
+  await downloadFastToFile({
+    url: targetUrl,
+    destPath: outPath,
     signal: job.abortCtrl.signal,
+    maxBytes: MAX_LINK_FILE_BYTES,
+    maxConnections: 8,
+    validateUrl: (u) => assertSafePublicVideoUrl(u),
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    },
+    onProgress: (prog) => {
+      const speedText = formatSpeedText(prog.speedBytesPerSec);
+      const etaText = formatEtaText(prog.etaSeconds);
+      job.progressPct =
+        prog.totalBytes > 0
+          ? Math.min(92, Math.max(8, Math.round((prog.receivedBytes / prog.totalBytes) * 92)))
+          : 45;
+      job.speedText = speedText || undefined;
+      job.etaText = etaText || undefined;
+      job.stageLabel = `Mengunduh stream langsung (${(prog.receivedBytes / (1024 * 1024)).toFixed(1)} MB${speedText ? ` · ${speedText}` : ''})…`;
+      job.updatedAt = Date.now();
+    },
   });
-  if (!res.ok) {
-    throw new Error(`Server sumber video mengembalikan HTTP ${res.status}.`);
-  }
-  const total = Number(res.headers.get('content-length') || '0') || 0;
-  if (total > MAX_LINK_FILE_BYTES) {
-    throw new Error('Ukuran video melebihi batas maksimum 500 MB.');
-  }
-
-  await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
-  const ws = fs.createWriteStream(outPath);
-  let received = 0;
-
-  try {
-    if (!res.body) {
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > MAX_LINK_FILE_BYTES) throw new Error('Ukuran video melebihi batas maksimum 500 MB.');
-      ws.write(buf);
-      received = buf.length;
-    } else {
-      const reader = res.body.getReader();
-      while (true) {
-        if (job.abortCtrl.signal.aborted) {
-          await reader.cancel().catch(() => {});
-          throw new Error('Unduhan video dibatalkan.');
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.length > 0) {
-          received += value.length;
-          if (received > MAX_LINK_FILE_BYTES) {
-            await reader.cancel().catch(() => {});
-            throw new Error('Ukuran video melebihi batas maksimum 500 MB.');
-          }
-          if (!ws.write(value)) {
-            await new Promise<void>((resolve) => ws.once('drain', resolve));
-          }
-          job.progressPct = total > 0 ? Math.min(92, Math.max(8, Math.round((received / total) * 92))) : 45;
-          job.stageLabel = `Mengunduh stream langsung (${(received / (1024 * 1024)).toFixed(1)} MB)…`;
-          job.updatedAt = Date.now();
-        }
-      }
-    }
-    await new Promise<void>((resolve, reject) => {
-      ws.end(() => resolve());
-      ws.on('error', reject);
-    });
-  } catch (err) {
-    ws.destroy();
-    fs.promises.unlink(outPath).catch(() => {});
-    throw err;
-  }
 }
 
 export async function startLinkImportJob(opts: {
@@ -1161,14 +1169,20 @@ export async function startLinkImportJob(opts: {
         '--merge-output-format',
         'mp4',
         '--concurrent-fragments',
-        '4',
+        '8',
+        '--http-chunk-size',
+        '10M',
+        '--buffer-size',
+        '64K',
         '--no-playlist',
         '--max-filesize',
         '500M',
         '--socket-timeout',
         '15',
         '--retries',
-        '2',
+        '3',
+        '--fragment-retries',
+        '3',
         '--no-warnings',
         '--newline',
       ];
@@ -1208,8 +1222,8 @@ export async function startLinkImportJob(opts: {
 
         const timeout = setTimeout(() => {
           child.kill('SIGKILL');
-          reject(new Error('Waktu unduhan habis (lebih dari 3 menit).'));
-        }, 180000);
+          reject(new Error('Waktu unduhan habis (lebih dari 5 menit).'));
+        }, 300000);
 
         const onAbort = () => {
           clearTimeout(timeout);

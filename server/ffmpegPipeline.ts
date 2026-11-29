@@ -6,16 +6,30 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { getTierAddonProfile, type LocalAiTierId } from './desktopHardware';
 import { getDesktopResourcePolicy } from './desktopVault';
+import { downloadFastWithFallback } from './fastDownload';
 import { probeSystemAiBinaries } from './localAi';
 
 export const FFMPEG_WINDOWS_ESSENTIALS_URL =
   'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip';
+export const FFMPEG_WINDOWS_FALLBACK_URL =
+  'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip';
+
+export function getFfmpegDownloadUrls(): string[] {
+  if (process.platform === 'win32' && process.arch === 'arm64') {
+    return [
+      'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip',
+      FFMPEG_WINDOWS_ESSENTIALS_URL,
+    ];
+  }
+  return [FFMPEG_WINDOWS_ESSENTIALS_URL, FFMPEG_WINDOWS_FALLBACK_URL];
+}
 
 export interface FfmpegDownloadState {
   stage: 'idle' | 'downloading' | 'extracting' | 'done' | 'error';
   receivedBytes: number;
   totalBytes: number;
   pct: number;
+  speedBytesPerSec?: number;
   installedPath?: string;
   error?: string;
   updatedAt: number;
@@ -91,66 +105,36 @@ export async function startFfmpegInAppDownload(): Promise<FfmpegDownloadState> {
     const tmpZipPath = path.join(os.tmpdir(), `paijo-ffmpeg-${Date.now()}.zip`);
     try {
       await fs.promises.mkdir(binDir, { recursive: true });
-      const res = await fetch(FFMPEG_WINDOWS_ESSENTIALS_URL, {
-        redirect: 'follow',
-        headers: { 'User-Agent': 'PaijoClip-FFmpeg-Installer' },
+      const dlResult = await downloadFastWithFallback(getFfmpegDownloadUrls(), {
+        destPath: tmpZipPath,
         signal: ctrl.signal,
+        headers: { 'User-Agent': 'PaijoClip-FFmpeg-Installer' },
+        minBytes: 15_000_000,
+        maxConnections: 10,
+        onProgress: (prog) => {
+          ffmpegDownloadState = {
+            stage: 'downloading',
+            receivedBytes: prog.receivedBytes,
+            totalBytes: prog.totalBytes,
+            pct: Math.min(92, prog.pct),
+            speedBytesPerSec: prog.speedBytesPerSec,
+            updatedAt: Date.now(),
+          };
+        },
       });
-      if (!res.ok) {
-        throw new Error(`Server unduhan FFmpeg mengembalikan HTTP ${res.status}`);
-      }
-      const totalBytes = Number(res.headers.get('content-length') || '0') || 0;
-      ffmpegDownloadState = {
-        stage: 'downloading',
-        receivedBytes: 0,
-        totalBytes,
-        pct: 0,
-        updatedAt: Date.now(),
-      };
-
-      const chunks: Buffer[] = [];
-      let receivedBytes = 0;
-      if (!res.body) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        chunks.push(buf);
-        receivedBytes = buf.length;
-      } else {
-        const reader = res.body.getReader();
-        while (true) {
-          if (ctrl.signal.aborted) {
-            await reader.cancel().catch(() => {});
-            throw new Error('Unduhan FFmpeg dibatalkan.');
-          }
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value && value.length > 0) {
-            const b = Buffer.from(value);
-            chunks.push(b);
-            receivedBytes += b.length;
-            const pct = totalBytes > 0 ? Math.min(92, Math.round((receivedBytes / totalBytes) * 92)) : 35;
-            ffmpegDownloadState = {
-              stage: 'downloading',
-              receivedBytes,
-              totalBytes,
-              pct,
-              updatedAt: Date.now(),
-            };
-          }
-        }
-      }
 
       if (ctrl.signal.aborted) throw new Error('Unduhan FFmpeg dibatalkan.');
+      const receivedBytes = dlResult.totalBytes;
+      const totalBytes = dlResult.totalBytes;
       ffmpegDownloadState = {
         stage: 'extracting',
         receivedBytes,
-        totalBytes: totalBytes || receivedBytes,
+        totalBytes,
         pct: 94,
         updatedAt: Date.now(),
       };
 
-      const zipBuf = Buffer.concat(chunks);
-      await fs.promises.writeFile(tmpZipPath, zipBuf);
-
+      const zipBuf = await fs.promises.readFile(tmpZipPath);
       const zip = await JSZip.loadAsync(zipBuf);
       const ffmpegEntryName = Object.keys(zip.files).find((name) =>
         /(^|\/)ffmpeg\.exe$/i.test(name)

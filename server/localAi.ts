@@ -11,6 +11,11 @@ import {
   type LocalAiTierId,
 } from './desktopHardware';
 import { getActiveDesktopGeminiKey, getDesktopResourcePolicy } from './desktopVault';
+import {
+  EMBEDDED_LLAMA_ENDPOINT,
+  ensureEmbeddedLlamaServerRunning,
+  getEmbeddedLlmStatus,
+} from './localLlmRuntime';
 
 const execFileAsync = promisify(execFile);
 
@@ -99,6 +104,9 @@ function buildBinaryCandidates(names: string[], customPath?: string): string[] {
       addCandidate(path.join(dir, exeName));
       addCandidate(path.join(dir, 'bin', exeName));
       addCandidate(path.join(dir, 'bin', 'whisper', exeName));
+      addCandidate(path.join(dir, 'bin', 'whisper', 'Release', exeName));
+      addCandidate(path.join(dir, 'bin', 'whisper', 'whisper-bin-ubuntu-x64', exeName));
+      addCandidate(path.join(dir, 'bin', 'whisper', 'whisper-bin-ubuntu-arm64', exeName));
       addCandidate(path.join(dir, 'whisper', exeName));
     }
   }
@@ -243,6 +251,17 @@ async function probeFfmpegBinary(customPath?: string): Promise<LocalBinaryStatus
   return { available: false, optimized: false, accelerators: [] };
 }
 
+function buildBinarySpawnEnv(cmd: string): NodeJS.ProcessEnv {
+  if (process.platform !== 'linux') return process.env;
+  const cmdDir = path.isAbsolute(cmd) || cmd.includes(path.sep) ? path.dirname(path.resolve(cmd)) : '';
+  if (!cmdDir) return process.env;
+  const prevLd = process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : '';
+  return {
+    ...process.env,
+    LD_LIBRARY_PATH: `${cmdDir}${prevLd}`,
+  };
+}
+
 async function probeWhisperBinary(customPath?: string): Promise<LocalBinaryStatus> {
   if (process.env.VERCEL) {
     return { available: false };
@@ -258,9 +277,13 @@ async function probeWhisperBinary(customPath?: string): Promise<LocalBinaryStatu
         continue;
       }
     }
+    const spawnEnv = buildBinarySpawnEnv(cmd);
     for (const flag of ['--version', '-h']) {
       try {
-        const { stdout, stderr } = await execFileAsync(cmd, [flag], { timeout: 1400 });
+        const { stdout, stderr } = await execFileAsync(cmd, [flag], {
+          timeout: 1800,
+          env: spawnEnv,
+        });
         const output = `${stdout || ''}\n${stderr || ''}`.trim();
         const verMatch = /(\d+\.\d+(?:\.\d+)?)/.exec(output);
         return {
@@ -389,6 +412,18 @@ export async function probeLocalAiEngines(
     probeSystemAiBinaries(options),
   ]);
 
+  const embeddedLlm = getEmbeddedLlmStatus();
+  const effectiveOpenAi =
+    openAiRes.available
+      ? openAiRes
+      : embeddedLlm.available
+        ? {
+            available: true,
+            endpoint: embeddedLlm.running ? embeddedLlm.endpoint : EMBEDDED_LLAMA_ENDPOINT,
+            models: embeddedLlm.models.map((m) => m.alias),
+          }
+        : openAiRes;
+
   const cloudGemini = Boolean(
     (!process.env.VERCEL && getActiveDesktopGeminiKey()) ||
       (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY')
@@ -405,13 +440,32 @@ export async function probeLocalAiEngines(
       models: ollamaRes.models,
     },
     openaiLocal: {
-      available: openAiRes.available,
-      endpoint: openAiRes.endpoint,
-      models: openAiRes.models,
+      available: effectiveOpenAi.available,
+      endpoint: effectiveOpenAi.endpoint,
+      models: effectiveOpenAi.models,
     },
     cloudGemini: { available: cloudGemini },
     binaries,
   };
+}
+
+async function resolveLiveOpenAiEndpoint(
+  rawEndpoint: string,
+  opts?: { preferredModel?: string; resourceLimit?: LocalLlmResourceLimit }
+): Promise<{ endpoint: string; model?: string }> {
+  const trimmed = String(rawEndpoint || '').trim();
+  const embeddedStatus = getEmbeddedLlmStatus();
+  if (trimmed === EMBEDDED_LLAMA_ENDPOINT || (!trimmed && embeddedStatus.available)) {
+    const live = await ensureEmbeddedLlamaServerRunning({
+      preferredModel: opts?.preferredModel,
+      numCtx: opts?.resourceLimit?.numCtx,
+      numThread: opts?.resourceLimit?.numThread,
+      numGpu: opts?.resourceLimit?.numGpu,
+    });
+    return { endpoint: live.endpoint, model: live.model };
+  }
+  const cleanEp = (trimmed || process.env.LOCAL_OPENAI_URL || 'http://127.0.0.1:1234/v1').replace(/\/+$/, '');
+  return { endpoint: cleanEp.endsWith('/v1') ? cleanEp : `${cleanEp}/v1` };
 }
 
 function extractKeywords(prompt: string, maxWords = 4): string[] {
@@ -1168,10 +1222,14 @@ export async function generateOpenAiCompatScript(params: {
   model?: string;
   resourceLimit?: LocalLlmResourceLimit;
 }) {
-  const rawEp = (params.endpoint || process.env.LOCAL_OPENAI_URL || 'http://127.0.0.1:1234/v1').replace(/\/+$/, '');
-  const ep = rawEp.endsWith('/v1') ? rawEp : `${rawEp}/v1`;
+  const requestedEp = String(params.endpoint || process.env.LOCAL_OPENAI_URL || '').trim();
+  const resolved = await resolveLiveOpenAiEndpoint(requestedEp, {
+    preferredModel: params.model,
+    resourceLimit: params.resourceLimit,
+  });
+  const ep = resolved.endpoint;
 
-  let model = (params.model || '').trim();
+  let model = (params.model || resolved.model || '').trim();
   if (!model) {
     try {
       const modelsRes = await fetchJsonWithTimeout<{ data?: Array<{ id?: string }> }>(
@@ -1657,9 +1715,12 @@ ${indexedTranscript}`;
 
   if (engines.openaiLocal.available) {
     try {
-      const model = engines.openaiLocal.models[0] || 'local-model';
+      const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
+        preferredModel: engines.openaiLocal.models[0],
+      });
+      const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
       const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
-        `${engines.openaiLocal.endpoint}/chat/completions`,
+        `${resolved.endpoint}/chat/completions`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1852,6 +1913,7 @@ export async function transcribeLocalWhisperWav(params: {
     const isWhisperCpp = /whisper-cli|whisper-cpp/i.test(engines.binaries.whisper.binaryName || cmd);
     const modelPath = findWhisperCppModelPath(addonProfile.whisperModelFile);
 
+    const spawnEnv = buildBinarySpawnEnv(cmd);
     const runWhisperCpp = async () => {
       if (!modelPath) return null;
       await execFileAsync(
@@ -1872,7 +1934,7 @@ export async function transcribeLocalWhisperWav(params: {
           path.join(workDir, 'chunk'),
           ...(params.language && params.language !== 'auto' ? ['-l', params.language] : []),
         ],
-        { timeout: 120_000 }
+        { timeout: 120_000, env: spawnEnv }
       );
       if (fs.existsSync(outJsonPath)) {
         const parsed = JSON.parse(await fs.promises.readFile(outJsonPath, 'utf8')) as {
@@ -1992,8 +2054,11 @@ ${transcript || currentTitle}`;
         }
       }
       if (engines.openaiLocal.available) {
-        const model = engines.openaiLocal.models[0] || 'local-model';
-        const resp = await fetch(`${engines.openaiLocal.endpoint}/chat/completions`, {
+        const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
+          preferredModel: engines.openaiLocal.models[0],
+        });
+        const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
+        const resp = await fetch(`${resolved.endpoint}/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2144,9 +2209,12 @@ ${payloadLines}`;
     translations = Array.isArray(parsed.translations) ? parsed.translations : [];
     engineUsed = `ollama:${model}`;
   } else if (engines.openaiLocal.available) {
-    const model = engines.openaiLocal.models[0] || 'local-model';
+    const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
+      preferredModel: engines.openaiLocal.models[0],
+    });
+    const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
     const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
-      `${engines.openaiLocal.endpoint}/chat/completions`,
+      `${resolved.endpoint}/chat/completions`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2239,6 +2307,42 @@ Return strict JSON: {"action": string, "summary": string, "params": object}`;
           summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
           params: parsed.params || {},
           engineUsed: `ollama:${model}`,
+        };
+      }
+    }
+    if (engines.openaiLocal.available) {
+      const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
+        preferredModel: engines.openaiLocal.models[0],
+      });
+      const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
+      const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+        `${resolved.endpoint}/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            temperature: 0.2,
+            max_tokens: 240,
+            messages: [{ role: 'user', content: prompt }],
+          }),
+        },
+        20_000
+      );
+      const raw = data.choices?.[0]?.message?.content || '{}';
+      const sIdx = raw.indexOf('{');
+      const eIdx = raw.lastIndexOf('}');
+      const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? raw.slice(sIdx, eIdx + 1) : raw) as {
+        action?: string;
+        summary?: string;
+        params?: Record<string, unknown>;
+      };
+      if (parsed.action) {
+        return {
+          action: parsed.action,
+          summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
+          params: parsed.params || {},
+          engineUsed: `local-openai:${model}`,
         };
       }
     }

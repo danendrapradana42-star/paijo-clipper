@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export type RamCapPercent = 80 | 85 | 90;
+export type RamCapPercent = 80 | 85 | 90 | 100;
 
 export interface GpuDeviceInfo {
   name: string;
@@ -202,7 +202,7 @@ export const LOCAL_AI_TIER_CATALOG: LocalAiTierSpec[] = [
       ffmpegJpegQuality: 0.88,
       ffmpegProfileLabel: 'x264 Veryfast / NVENC P3 · CRF 20 · 160k',
       llmAddonModel: 'qwen2.5:3b',
-      llmAddonSizeLabel: '~1.9 GB (Ollama)',
+      llmAddonSizeLabel: '~1.9 GB (Mandiri)',
       linkMaxQuality: '720',
       linkQualityLabel: '720p Cepat & Tajam',
       addonSummary: 'Whisper Base (~141 MB) + Qwen2.5 3B + Render Veryfast CRF 20',
@@ -224,7 +224,7 @@ export const LOCAL_AI_TIER_CATALOG: LocalAiTierSpec[] = [
     baseNumCtx: 3584,
     speedRating: 'Seimbang (20–45 dtk)',
     qualityRating: 'Tinggi & Natural',
-    ramImpact: 'Menggunakan ~5.0 GB RAM dengan pembatasan otomatis agar total RAM sistem tetap di bawah plafon 80–90%.',
+    ramImpact: 'Menggunakan ~5.0 GB RAM dengan pembatasan otomatis agar total RAM sistem tetap di bawah plafon 80–100%.',
     gpuImpact: 'Offload parsial ~22 layer ke 4 GB VRAM sambil menyisakan ~500 MB VRAM untuk tampilan Windows & kanvas.',
     systemImpact: 'Keseimbangan ideal: naskah dokumenter detail tanpa membuat PC patah-patah atau swap disk.',
     summary:
@@ -245,7 +245,7 @@ export const LOCAL_AI_TIER_CATALOG: LocalAiTierSpec[] = [
       ffmpegJpegQuality: 0.92,
       ffmpegProfileLabel: 'x264 Medium / NVENC P4 · CRF 18 · 192k',
       llmAddonModel: 'gemma3:4b',
-      llmAddonSizeLabel: '~3.3 GB (Ollama)',
+      llmAddonSizeLabel: '~2.5 GB (Mandiri)',
       linkMaxQuality: '1080',
       linkQualityLabel: '1080p HD Seimbang',
       addonSummary: 'Whisper Small (~465 MB) + Gemma3 4B + Render Medium CRF 18',
@@ -267,7 +267,7 @@ export const LOCAL_AI_TIER_CATALOG: LocalAiTierSpec[] = [
     baseNumCtx: 4096,
     speedRating: 'Lebih Lambat (45–120 dtk)',
     qualityRating: 'Maksimal & Mendalam',
-    ramImpact: 'Beban RAM besar (~9.8 GB). Pada PC 16 GB dapat mendorong penggunaan mendekati batas 80–90%.',
+    ramImpact: 'Beban RAM besar (~9.8 GB). Pada PC 16 GB dapat mendorong penggunaan mendekati batas 80–100%.',
     gpuImpact: 'Membutuhkan >= 8 GB VRAM agar cepat; pada GPU 4 GB sebagian besar layer jatuh ke RAM/CPU.',
     systemImpact: 'Disarankan menutup tab berat saat proses berlangsung kecuali memakai workstation >= 24 GB RAM.',
     summary: 'Kualitas penulisan maksimal untuk workstation dengan >= 24 GB RAM dan >= 8 GB VRAM.',
@@ -286,7 +286,7 @@ export const LOCAL_AI_TIER_CATALOG: LocalAiTierSpec[] = [
       ffmpegJpegQuality: 0.96,
       ffmpegProfileLabel: 'x264 Slow / NVENC P6 · CRF 16 · 256k',
       llmAddonModel: 'qwen2.5:14b',
-      llmAddonSizeLabel: '~9.0 GB (Ollama)',
+      llmAddonSizeLabel: '~9.0 GB (Mandiri)',
       linkMaxQuality: '1080',
       linkQualityLabel: '1080p+ Bitrate Maksimal',
       addonSummary: 'Whisper Medium (~1.43 GB) + Qwen2.5 14B + Render Slow CRF 16',
@@ -301,8 +301,10 @@ export function getTierAddonProfile(tierId: LocalAiTierId = 'tier_optimal_16g_4g
 
 export function normalizeRamCapPct(raw: unknown): RamCapPercent {
   const num = Number(raw);
+  if (!Number.isFinite(num)) return 85;
   if (num <= 80) return 80;
-  if (num >= 90) return 90;
+  if (num >= 96) return 100;
+  if (num >= 88) return 90;
   return 85;
 }
 
@@ -538,12 +540,14 @@ export function evaluateHardwareTiers(
       };
     }
 
-    if (hw.ramUsagePct >= ramCapPct) {
+    const ramLimitExceeded =
+      ramCapPct === 100 ? hw.ramUsagePct >= 99 && hw.freeRamGb < 0.7 : hw.ramUsagePct >= ramCapPct;
+    if (ramLimitExceeded) {
       return {
         ...tier,
         compatibility: 'heavy',
         compatibilityLabel: `Melewati Plafon ${ramCapPct}%`,
-        reason: `RAM sedang terpakai ${hw.ramUsagePct}% (batas aman ${ramCapPct}%). Tutup aplikasi lain atau pakai Bawaan / Cloud.`,
+        reason: `RAM sedang terpakai ${hw.ramUsagePct}% (batas ${ramCapPct}%). Tutup aplikasi lain atau pakai Bawaan / Cloud.`,
         installedMatch,
       };
     }
@@ -637,11 +641,13 @@ export function computeResourceBudget(
 ): ResourceBudget {
   const maxAllowedRamGb = Math.round((ramCapPct / 100) * hw.totalRamGb * 10) / 10;
   const safeHeadroomRamGb = Math.max(0, Math.round((maxAllowedRamGb - hw.usedRamGb) * 10) / 10);
-  const isOverRamCap = hw.ramUsagePct >= ramCapPct;
+  const fullPowerMode = ramCapPct === 100;
+  const isOverRamCap = fullPowerMode ? hw.ramUsagePct >= 99 && hw.freeRamGb < 0.7 : hw.ramUsagePct >= ramCapPct;
 
-  // Leave at least 2 logical threads for Windows UI & video rendering responsiveness
-  const maxSafeThreads =
-    hw.cpuCores <= 2
+  // At 100% limit allow all CPU cores; otherwise leave 1-2 threads for UI & compositor smoothness
+  const maxSafeThreads = fullPowerMode
+    ? hw.cpuCores
+    : hw.cpuCores <= 2
       ? hw.cpuCores
       : hw.cpuCores <= 4
         ? hw.cpuCores - 1
@@ -653,33 +659,36 @@ export function computeResourceBudget(
   const isSmallModel =
     /\b(1b|1\.5b|2b|3b)\b/.test(lowerModel) || tierId === 'tier_compact_3b';
 
-  // GPU layer offload tuning calibrated for 4 GB VRAM (plus safety margin for desktop compositor)
+  // GPU layer offload tuning calibrated for 4 GB VRAM (unlocked further when limit = 100%)
   let recommendedNumGpu = 0;
   if (hw.hasDedicatedGpu || hw.vramGb >= 3.5) {
     if (hw.vramGb >= 10) {
-      recommendedNumGpu = 45;
+      recommendedNumGpu = fullPowerMode ? 50 : 45;
     } else if (hw.vramGb >= 7.5) {
-      recommendedNumGpu = isLargeModel ? 28 : 40;
+      recommendedNumGpu = isLargeModel ? (fullPowerMode ? 34 : 28) : (fullPowerMode ? 44 : 40);
     } else if (hw.vramGb >= 3.5) {
-      // 4 GB VRAM reference PC: keep ~500 MB free for Electron + Chromium WebGL/Canvas
-      recommendedNumGpu = isLargeModel ? 12 : isSmallModel ? 28 : 22;
+      recommendedNumGpu = isLargeModel
+        ? fullPowerMode ? 16 : 12
+        : isSmallModel
+          ? fullPowerMode ? 32 : 28
+          : fullPowerMode ? 26 : 22;
     } else if (hw.vramGb >= 2.0) {
-      recommendedNumGpu = isSmallModel ? 18 : 10;
+      recommendedNumGpu = isSmallModel ? (fullPowerMode ? 22 : 18) : (fullPowerMode ? 14 : 10);
     }
   }
 
-  // Context window capped so KV cache doesn't push RAM past 80–90%
+  // Context window calibrated to RAM limit (80–100%)
   let recommendedNumCtx = 3072;
   if (tierId === 'tier_instant_builtin') {
     recommendedNumCtx = 2048;
-  } else if (safeHeadroomRamGb < 2.2) {
+  } else if (safeHeadroomRamGb < (fullPowerMode ? 1.5 : 2.2)) {
     recommendedNumCtx = 2048;
-  } else if (isLargeModel && hw.totalRamGb >= 24 && safeHeadroomRamGb >= 7) {
+  } else if (isLargeModel && hw.totalRamGb >= 24 && safeHeadroomRamGb >= (fullPowerMode ? 5.5 : 7)) {
     recommendedNumCtx = 4096;
   } else if (isSmallModel) {
-    recommendedNumCtx = safeHeadroomRamGb >= 3.5 ? 3072 : 2048;
+    recommendedNumCtx = safeHeadroomRamGb >= (fullPowerMode ? 2.6 : 3.5) ? 3072 : 2048;
   } else {
-    recommendedNumCtx = safeHeadroomRamGb >= 4.2 ? 3584 : 2560;
+    recommendedNumCtx = safeHeadroomRamGb >= (fullPowerMode ? 3.2 : 4.2) ? 3584 : 2560;
   }
 
   const needsExternalLlm = tierId !== 'tier_instant_builtin';
@@ -689,10 +698,13 @@ export function computeResourceBudget(
   if (needsExternalLlm) {
     if (isOverRamCap) {
       preFlightBlocked = true;
-      blockReason = `Pemakaian RAM saat ini ${hw.ramUsagePct}% sudah mencapai/melewati batas aman ${ramCapPct}% (${hw.usedRamGb}/${hw.totalRamGb} GB). Gunakan AI Bawaan Ringan atau beralih ke AI Cloud agar perangkat tetap normal.`;
-    } else if (safeHeadroomRamGb < 1.3) {
+      blockReason = `Pemakaian RAM saat ini ${hw.ramUsagePct}% sudah mencapai batas ${ramCapPct}% (${hw.usedRamGb}/${hw.totalRamGb} GB). Gunakan AI Bawaan Ringan atau beralih ke AI Cloud agar perangkat tetap stabil.`;
+    } else if (fullPowerMode && hw.freeRamGb < 0.7) {
       preFlightBlocked = true;
-      blockReason = `Sisa ruang RAM di bawah batas ${ramCapPct}% tinggal ${safeHeadroomRamGb} GB. Tidak cukup aman untuk memuat model LLM lokal tanpa mengganggu Windows.`;
+      blockReason = `Sisa RAM fisik tinggal ${hw.freeRamGb} GB (< 0.7 GB). Kosongkan sedikit memori agar model LLM lokal tidak crash.`;
+    } else if (!fullPowerMode && safeHeadroomRamGb < 1.3) {
+      preFlightBlocked = true;
+      blockReason = `Sisa ruang RAM di bawah batas ${ramCapPct}% tinggal ${safeHeadroomRamGb} GB. Tidak cukup aman untuk memuat model LLM lokal tanpa mengganggu Windows (atau naikkan limit ke 100%).`;
     }
   }
 
@@ -706,7 +718,7 @@ export function computeResourceBudget(
     recommendedNumCtx,
     recommendedNumGpu,
     recommendedMaxOutputTokens: recommendedNumCtx <= 2048 ? 1800 : 2800,
-    keepAlive: safeHeadroomRamGb < 4 ? '45s' : '90s',
+    keepAlive: fullPowerMode ? '120s' : safeHeadroomRamGb < 4 ? '45s' : '90s',
     isOverRamCap,
     preFlightBlocked,
     blockReason,
@@ -734,7 +746,7 @@ export function buildHardwareVerdict(
     };
   }
 
-  if (hw.ramUsagePct >= ramCapPct) {
+  if (ramCapPct < 100 && hw.ramUsagePct >= ramCapPct) {
     return {
       level: 'cloud_recommended',
       llmSupported: false,
@@ -742,7 +754,7 @@ export function buildHardwareVerdict(
       recommendedTierId: 'tier_instant_builtin',
       headline: `Pemakaian RAM ${hw.ramUsagePct}% Mencapai Batas Aman (${ramCapPct}%)`,
       summary:
-        'Agar komputer tetap lancar dipakai multitasking, AI Cloud atau AI Bawaan Instan disarankan sementara RAM masih padat.',
+        'Agar komputer tetap lancar dipakai multitasking, AI Cloud atau AI Bawaan Instan disarankan sementara RAM masih padat (atau naikkan limit hingga 100%).',
     };
   }
 
@@ -764,7 +776,7 @@ export function buildHardwareVerdict(
       shouldRecommendCloud: false,
       recommendedTierId: 'tier_optimal_16g_4g',
       headline: `Perangkat Memenuhi Patokan Optimal (${hw.totalRamGb} GB RAM · ${hw.vramGb} GB VRAM)`,
-      summary: `AI Lokal Mode 3 Standar Optimal cocok untuk spek Anda dengan batas aman RAM ${ramCapPct}% dan pembatasan thread/VRAM.`,
+      summary: `AI Lokal Mode 3 Standar Optimal cocok untuk spek Anda dengan batas pemakaian RAM ${ramCapPct}% dan pembatasan thread/VRAM.`,
     };
   }
 
@@ -776,7 +788,7 @@ export function buildHardwareVerdict(
       recommendedTierId: 'tier_compact_3b',
       headline: `Siap untuk AI Lokal Ringan (${hw.totalRamGb} GB RAM · ${hw.vramGb} GB VRAM)`,
       summary:
-        'Gunakan Mode 2 Model Ringkas 3B atau Mode 1 Bawaan agar RAM tidak lewat 80–90%. Untuk model lebih besar Anda juga dapat memakai AI Cloud.',
+        `Gunakan Mode 2 Model Ringkas 3B atau Mode 1 Bawaan agar RAM tetap aman di bawah batas ${ramCapPct}%. Untuk model lebih besar Anda juga dapat memakai AI Cloud.`,
     };
   }
 

@@ -20,9 +20,15 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { useTranslation } from '../i18n/LanguageContext';
+import type {
+  PaijoOtaCheckResult,
+  PaijoOtaProgress,
+  PaijoOtaState,
+} from '../types/clipper';
 import {
   downloadVerifiedChunkedExe,
   formatFileSize,
+  formatTransferSpeed,
   type DesktopArtifactInfo,
 } from '../utils/desktopDownloader';
 import {
@@ -139,6 +145,23 @@ const CHANGELOG: Array<{
 ];
 
 const REPO_STORAGE_KEY = 'autoclipper.update.githubRepo';
+const APP_ORIGIN_STORAGE_KEY = 'autoclipper.update.appOrigin';
+
+function extractWebAppOrigin(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    const host = u.hostname.toLowerCase();
+    if (host === 'github.com' || host.endsWith('.github.com') || /\.exe(\?|$)/i.test(clean)) {
+      return '';
+    }
+    return u.origin;
+  } catch {
+    return '';
+  }
+}
 
 function formatTimestamp(iso: string | number | null | undefined, bcp47 = 'id-ID'): string {
   if (!iso) return '--';
@@ -188,10 +211,32 @@ export function UpdatesView({
   const [downloadingArtId, setDownloadingArtId] = useState<string | null>(null);
   const [dlReceivedBytes, setDlReceivedBytes] = useState(0);
   const [dlTotalBytes, setDlTotalBytes] = useState(0);
+  const [dlSpeedBps, setDlSpeedBps] = useState(0);
   const [dlStage, setDlStage] = useState<'idle' | 'downloading' | 'verifying' | 'done' | 'error'>('idle');
   const [dlFilename, setDlFilename] = useState('');
   const [dlFilePath, setDlFilePath] = useState('');
   const [dlError, setDlError] = useState('');
+
+  // Desktop Direct In-App OTA Update State (no GitHub / no installer)
+  const [otaState, setOtaState] = useState<PaijoOtaState | null>(null);
+  const [otaOriginInput, setOtaOriginInput] = useState<string>(() => {
+    try {
+      return (
+        localStorage.getItem(APP_ORIGIN_STORAGE_KEY) ||
+        extractWebAppOrigin(String(import.meta.env.VITE_APP_WEB_ORIGIN || ''))
+      );
+    } catch {
+      return extractWebAppOrigin(String(import.meta.env.VITE_APP_WEB_ORIGIN || ''));
+    }
+  });
+  const [otaChecking, setOtaChecking] = useState(false);
+  const [otaCheckResult, setOtaCheckResult] = useState<PaijoOtaCheckResult | null>(null);
+  const [otaRunning, setOtaRunning] = useState(false);
+  const [otaProgress, setOtaProgress] = useState<PaijoOtaProgress | null>(null);
+  const [otaError, setOtaError] = useState('');
+  const [otaDoneMsg, setOtaDoneMsg] = useState('');
+  const [showOtaOriginEditor, setShowOtaOriginEditor] = useState(() => !extractWebAppOrigin(otaOriginInput));
+  const [showOlderChangelog, setShowOlderChangelog] = useState(false);
 
   // Firestore Cloud Updates State
   const [publishedReleases, setPublishedReleases] = useState<AppReleaseDoc[]>([]);
@@ -210,7 +255,12 @@ export function UpdatesView({
   const [releaseTitle, setReleaseTitle] = useState('');
   const [releaseNotes, setReleaseNotes] = useState('');
   const [changesText, setChangesText] = useState('');
-  const [packageUrl, setPackageUrl] = useState('');
+  const [packageUrl, setPackageUrl] = useState(() => {
+    if (typeof window !== 'undefined' && !window.paijoDesktop?.isDesktop) {
+      return extractWebAppOrigin(window.location.origin);
+    }
+    return '';
+  });
   const [buildTarget, setBuildTarget] = useState('web');
 
   const isDeveloperAdmin = Boolean(
@@ -318,19 +368,24 @@ export function UpdatesView({
         setDlStage('downloading');
         setDlReceivedBytes(prog.receivedBytes || 0);
         setDlTotalBytes(prog.totalBytes || 0);
+        setDlSpeedBps(prog.speedBytesPerSec || 0);
       } else if (prog.stage === 'verifying') {
         setDlStage('verifying');
         setDlReceivedBytes(prog.receivedBytes || 0);
         setDlTotalBytes(prog.totalBytes || 0);
+        setDlSpeedBps(0);
       } else if (prog.stage === 'done') {
         setDlStage('done');
+        setDlSpeedBps(0);
         setDownloadingArtId(null);
         if (prog.filePath) setDlFilePath(prog.filePath);
       } else if (prog.stage === 'cancelled') {
         setDlStage('idle');
+        setDlSpeedBps(0);
         setDownloadingArtId(null);
       } else if (prog.stage === 'error') {
         setDlStage('error');
+        setDlSpeedBps(0);
         setDownloadingArtId(null);
         setDlError(prog.error || 'Gagal mengunduh update.');
       }
@@ -340,6 +395,39 @@ export function UpdatesView({
       webDownloadAbortRef.current?.abort();
     };
   }, []);
+
+  // Load Desktop OTA state & listen to real-time in-app OTA progress
+  useEffect(() => {
+    if (!isRunningDesktop) return;
+    let active = true;
+    window.paijoDesktop?.getOtaState?.().then((state) => {
+      if (!active || !state) return;
+      setOtaState(state);
+      if (state.sourceOrigin) {
+        setOtaOriginInput((prev) => prev || state.sourceOrigin);
+      }
+    }).catch(() => {});
+
+    const unsubOta = window.paijoDesktop?.onOtaUpdateProgress?.((prog) => {
+      setOtaProgress(prog);
+      if (prog.stage === 'done') {
+        setOtaRunning(false);
+        setOtaDoneMsg(
+          `Pembaruan v${prog.newVersion || ''} berhasil diunduh langsung (${prog.filesDone} file). Memuat ulang aplikasi…`
+        );
+      } else if (prog.stage === 'cancelled') {
+        setOtaRunning(false);
+      } else if (prog.stage === 'error') {
+        setOtaRunning(false);
+        setOtaError(prog.error || 'Gagal memperbarui aplikasi secara langsung.');
+      }
+    });
+
+    return () => {
+      active = false;
+      if (unsubOta) unsubOta();
+    };
+  }, [isRunningDesktop]);
 
   // Subscribe to published updates in Firestore
   useEffect(() => {
@@ -380,11 +468,103 @@ export function UpdatesView({
     latestCloudPublished && compareVersions(latestCloudPublished.version, CLIENT_APP_VERSION) > 0
   );
 
+  const resolvedOtaOrigin = useMemo(() => {
+    return (
+      extractWebAppOrigin(otaOriginInput) ||
+      extractWebAppOrigin(otaState?.sourceOrigin || '') ||
+      extractWebAppOrigin(latestCloudPublished?.packageUrl || '') ||
+      extractWebAppOrigin(String(import.meta.env.VITE_APP_WEB_ORIGIN || ''))
+    );
+  }, [otaOriginInput, otaState?.sourceOrigin, latestCloudPublished?.packageUrl]);
+
+  useEffect(() => {
+    if (!otaOriginInput && resolvedOtaOrigin) {
+      setOtaOriginInput(resolvedOtaOrigin);
+    }
+  }, [otaOriginInput, resolvedOtaOrigin]);
+
+  const handleCheckDirectOta = useCallback(
+    async (originOverride?: string) => {
+      if (!isRunningDesktop || !window.paijoDesktop?.checkDirectAppUpdate) return;
+      const targetOrigin =
+        extractWebAppOrigin(originOverride || '') || resolvedOtaOrigin;
+      if (!targetOrigin) return;
+      setOtaChecking(true);
+      setOtaError('');
+      try {
+        try {
+          localStorage.setItem(APP_ORIGIN_STORAGE_KEY, targetOrigin);
+        } catch {}
+        await window.paijoDesktop.setOtaSourceOrigin?.(targetOrigin);
+        const res = await window.paijoDesktop.checkDirectAppUpdate({ origin: targetOrigin });
+        setOtaCheckResult(res);
+        if (!res.ok && res.error) {
+          setOtaError(res.error);
+        }
+      } catch (err) {
+        setOtaError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setOtaChecking(false);
+      }
+    },
+    [isRunningDesktop, resolvedOtaOrigin]
+  );
+
+  const handleApplyDirectOta = async () => {
+    if (!isRunningDesktop || !window.paijoDesktop?.applyDirectAppUpdate || otaRunning) return;
+    const targetOrigin = extractWebAppOrigin(otaOriginInput) || resolvedOtaOrigin;
+    if (!targetOrigin) {
+      setOtaError('Masukkan URL Server Aplikasi (contoh: https://nama-app.vercel.app) terlebih dahulu.');
+      return;
+    }
+    setOtaError('');
+    setOtaDoneMsg('');
+    setOtaRunning(true);
+    try {
+      try {
+        localStorage.setItem(APP_ORIGIN_STORAGE_KEY, targetOrigin);
+      } catch {}
+      const res = await window.paijoDesktop.applyDirectAppUpdate({ origin: targetOrigin });
+      if (!res.ok) {
+        if (!/dibatalkan/i.test(res.error || '')) {
+          setOtaError(res.error || 'Pembaruan langsung gagal diterapkan.');
+        }
+        setOtaRunning(false);
+        return;
+      }
+      const nextState = await window.paijoDesktop.getOtaState?.();
+      if (nextState) setOtaState(nextState);
+      setOtaRunning(false);
+      setOtaDoneMsg(
+        `Pembaruan v${res.newVersion || ''} diterapkan langsung di dalam aplikasi. Memuat ulang…`
+      );
+      window.setTimeout(() => {
+        window.paijoDesktop?.reloadApp?.();
+      }, 750);
+    } catch (err) {
+      setOtaError(err instanceof Error ? err.message : String(err));
+      setOtaRunning(false);
+    }
+  };
+
+  const handleRollbackDirectOta = async () => {
+    if (!isRunningDesktop || !window.paijoDesktop?.rollbackDirectAppUpdate || otaRunning) return;
+    setOtaError('');
+    const res = await window.paijoDesktop.rollbackDirectAppUpdate();
+    if (!res.ok) {
+      setOtaError(res.error || 'Gagal mengembalikan versi bawaan.');
+    }
+  };
+
   const handleCheckUpdates = useCallback(
     async (useGithub = false) => {
       setChecking(true);
       setErrorMsg('');
       try {
+        if (isRunningDesktop && !useGithub && resolvedOtaOrigin) {
+          await handleCheckDirectOta(resolvedOtaOrigin);
+        }
+
         const cleanRepo = useGithub ? githubRepo.trim() : '';
         if (useGithub && !cleanRepo) {
           setErrorMsg('Masukkan nama repositori GitHub dengan format pemilik/nama-repo.');
@@ -396,9 +576,11 @@ export function UpdatesView({
           } catch {}
         }
 
-        const autoRepo = String(
-          import.meta.env.VITE_AUTO_GITHUB_REPO || import.meta.env.VITE_DESKTOP_GITHUB_REPO || ''
-        ).trim();
+        const autoRepo = useGithub
+          ? String(
+              import.meta.env.VITE_AUTO_GITHUB_REPO || import.meta.env.VITE_DESKTOP_GITHUB_REPO || ''
+            ).trim()
+          : '';
 
         const res = await fetch('/api/app/check-update', {
           method: 'POST',
@@ -422,10 +604,17 @@ export function UpdatesView({
         setChecking(false);
       }
     },
-    [githubRepo, latestCloudPublished?.packageUrl, loadServerVersion]
+    [
+      githubRepo,
+      handleCheckDirectOta,
+      isRunningDesktop,
+      latestCloudPublished?.packageUrl,
+      loadServerVersion,
+      resolvedOtaOrigin,
+    ]
   );
 
-  // Auto-check for updates on mount and whenever cloud release packageUrl changes
+  // Auto-check for updates on mount and whenever cloud release / OTA origin changes
   useEffect(() => {
     handleCheckUpdates(false);
   }, [handleCheckUpdates]);
@@ -440,6 +629,7 @@ export function UpdatesView({
     setDlStage('idle');
     setDlReceivedBytes(0);
     setDlTotalBytes(0);
+    setDlSpeedBps(0);
   };
 
   const handleDownloadUpdateArtifact = async (artifact: DesktopArtifactInfo) => {
@@ -449,6 +639,7 @@ export function UpdatesView({
     setDlFilename(artifact.filename);
     setDlReceivedBytes(0);
     setDlTotalBytes(artifact.sizeBytes || 0);
+    setDlSpeedBps(0);
     setDownloadingArtId(artifact.id);
     setDlStage('downloading');
 
@@ -493,10 +684,11 @@ export function UpdatesView({
     try {
       await downloadVerifiedChunkedExe(artifact, {
         signal: ctrl.signal,
-        onProgress: (received, total, stage) => {
+        onProgress: (received, total, stage, speedBps) => {
           setDlReceivedBytes(received);
           setDlTotalBytes(total);
           setDlStage(stage);
+          if (typeof speedBps === 'number') setDlSpeedBps(speedBps);
         },
       });
       setDlStage('done');
@@ -550,7 +742,11 @@ export function UpdatesView({
     setReleaseTitle('');
     setReleaseNotes('');
     setChangesText('');
-    setPackageUrl('');
+    setPackageUrl(
+      typeof window !== 'undefined' && !isRunningDesktop
+        ? extractWebAppOrigin(window.location.origin)
+        : ''
+    );
     setBuildTarget('web');
   };
 
@@ -706,11 +902,16 @@ export function UpdatesView({
                   onClick={handleVersionTap}
                   className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-white select-none"
                 >
-                  v{CLIENT_APP_VERSION}
+                  v{otaState?.activeVersion || CLIENT_APP_VERSION}
                 </span>
                 <span className="text-xs font-semibold text-[#ff8224]">
                   Paijo Clip{isRunningDesktop ? ' Desktop' : ''}
                 </span>
+                {isRunningDesktop && otaState?.otaActive && (
+                  <span className="px-2 py-0.5 rounded bg-[#171d12] border border-[#c7ff55]/45 text-[10.5px] font-bold text-[#c7ff55]">
+                    Update Langsung Aktif
+                  </span>
+                )}
               </div>
               {showDeveloperTools && (
                 <div className="text-xs text-[#93a7cc] font-mono tabular-nums">
@@ -727,40 +928,201 @@ export function UpdatesView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={checking || updating}
+              disabled={checking || updating || otaChecking || otaRunning}
               onClick={() => handleCheckUpdates(false)}
-              className="px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+              className="px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              {checking ? t('updates.checking') : t('updates.checkUpdates')}
+              <RefreshCw className={`w-3.5 h-3.5 ${checking || otaChecking ? 'animate-spin' : ''}`} />
+              {checking || otaChecking ? t('updates.checking') : t('updates.checkUpdates')}
             </button>
 
-            {isRunningDesktop && updateExeArtifacts.length > 0 ? (
+            {isRunningDesktop ? (
               <button
                 type="button"
-                disabled={Boolean(downloadingArtId)}
-                onClick={() => handleDownloadUpdateArtifact(updateExeArtifacts[0])}
-                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={otaRunning || otaChecking || !resolvedOtaOrigin}
+                onClick={handleApplyDirectOta}
+                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Download className="w-3.5 h-3.5" />
-                {t('updates.downloadUpdateBtn', {
-                  version: `v${updateExeArtifacts[0].version || latestCloudPublished?.version || checkResult?.latestVersion || CLIENT_APP_VERSION}`,
-                  label: updateExeArtifacts[0].kind === 'installer' ? 'Setup' : 'Portable',
-                })}
+                <ArrowUpCircle className="w-3.5 h-3.5" />
+                {otaRunning
+                  ? 'Mengunduh Update…'
+                  : otaCheckResult?.updateAvailable && otaCheckResult.latestVersion
+                    ? `Update Langsung v${otaCheckResult.latestVersion}`
+                    : 'Update Langsung di Aplikasi'}
               </button>
-            ) : !isRunningDesktop ? (
+            ) : (
               <button
                 type="button"
                 disabled={updating}
                 onClick={handleRequestUpdate}
-                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
                 <ArrowUpCircle className="w-3.5 h-3.5" />
                 {updating ? t('updates.updating') : t('updates.updateLatest')}
               </button>
-            ) : null}
+            )}
           </div>
         </div>
+
+        {/* Desktop Direct In-App OTA Updater Panel (No GitHub, No Re-Install) */}
+        {isRunningDesktop && (
+          <div className="pt-3 border-t border-[#1e3159] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-white">
+                  Update Langsung di Aplikasi
+                </div>
+                <p className="text-[11px] text-[#93a7cc] mt-0.5">
+                  Mengunduh data aplikasi terbaru langsung di Desktop tanpa instalasi ulang.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowOtaOriginEditor((v) => !v)}
+                  className="px-2.5 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] cursor-pointer"
+                >
+                  {showOtaOriginEditor ? 'Tutup URL' : 'Atur URL Server'}
+                </button>
+                {otaState?.canRollback && (
+                  <button
+                    type="button"
+                    disabled={otaRunning}
+                    onClick={handleRollbackDirectOta}
+                    className="px-2.5 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Versi Bawaan
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showOtaOriginEditor && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  disabled={otaRunning}
+                  value={otaOriginInput}
+                  onChange={(e) => setOtaOriginInput(e.target.value)}
+                  placeholder="https://nama-app.vercel.app (URL Server Aplikasi)"
+                  className="flex-1 min-w-[230px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-1.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={otaChecking || otaRunning || !extractWebAppOrigin(otaOriginInput)}
+                  onClick={() => handleCheckDirectOta(otaOriginInput)}
+                  className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {otaChecking ? 'Memeriksa…' : 'Simpan & Cek'}
+                </button>
+              </div>
+            )}
+
+            {otaCheckResult?.ok && (
+              <div
+                className={`rounded-md border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  otaCheckResult.updateAvailable
+                    ? 'bg-[#171d12] border-[#c7ff55]/45 text-[#dce6f7]'
+                    : 'bg-[#070e20] border-[#1e3159] text-[#93a7cc]'
+                }`}
+              >
+                <span>
+                  {otaCheckResult.updateAvailable ? (
+                    <>
+                      Data update siap diunduh langsung:{' '}
+                      <strong className="font-mono text-[#c7ff55]">
+                        v{otaCheckResult.latestVersion}
+                      </strong>{' '}
+                      ({otaCheckResult.fileCount || 0} file
+                      {otaCheckResult.totalBytes
+                        ? ` · ${formatFileSize(otaCheckResult.totalBytes)}`
+                        : ''}
+                      )
+                    </>
+                  ) : (
+                    <>
+                      Data aplikasi sudah sinkron dengan server (
+                      <span className="font-mono text-white">v{otaCheckResult.latestVersion}</span>).
+                    </>
+                  )}
+                </span>
+                {otaCheckResult.updateAvailable && !otaRunning && (
+                  <button
+                    type="button"
+                    onClick={handleApplyDirectOta}
+                    className="px-3 py-1 rounded bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-[11px] font-bold cursor-pointer"
+                  >
+                    Unduh &amp; Terapkan Sekarang
+                  </button>
+                )}
+              </div>
+            )}
+
+            {otaRunning && otaProgress && (
+              <div className="space-y-1.5 bg-[#070e20] border border-[#ff6b00]/55 rounded-md p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#dce6f7]">
+                  <span className="font-semibold">
+                    {otaProgress.stage === 'checking'
+                      ? 'Membaca daftar data aplikasi…'
+                      : otaProgress.stage === 'verifying'
+                        ? 'Memverifikasi integritas SHA-256…'
+                        : otaProgress.stage === 'applying'
+                          ? 'Menerapkan pembaruan di dalam aplikasi…'
+                          : `Mengunduh data (${otaProgress.filesDone}/${otaProgress.filesTotal} file)…`}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[#c7ff55]">
+                      {otaProgress.totalBytes > 0
+                        ? `${Math.min(100, Math.round((otaProgress.receivedBytes / otaProgress.totalBytes) * 100))}%`
+                        : '0%'}
+                      {otaProgress.speedBytesPerSec
+                        ? ` · ${formatTransferSpeed(otaProgress.speedBytesPerSec)}`
+                        : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => window.paijoDesktop?.cancelDirectAppUpdate?.()}
+                      className="px-2 py-0.5 rounded bg-[#16264d] border border-[#2a4173] text-[10.5px] font-semibold text-white cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </div>
+                <div className="h-1.5 bg-[#1a2d59] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#ff6b00] transition-all duration-150"
+                    style={{
+                      width: `${
+                        otaProgress.totalBytes > 0
+                          ? Math.min(100, Math.round((otaProgress.receivedBytes / otaProgress.totalBytes) * 100))
+                          : 20
+                      }%`,
+                    }}
+                  />
+                </div>
+                {otaProgress.currentFile && (
+                  <div className="text-[10.5px] font-mono text-[#93a7cc] truncate">
+                    {otaProgress.currentFile}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {otaDoneMsg && (
+              <div className="text-xs font-semibold text-[#c7ff55] flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{otaDoneMsg}</span>
+              </div>
+            )}
+
+            {otaError && (
+              <div className="text-xs text-red-200 bg-red-950/35 border border-red-500/45 rounded-md p-2.5">
+                {otaError}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Active In-App Update Download Progress / Ready State */}
         {(downloadingArtId || dlStage === 'done' || (dlStage === 'error' && dlError)) && (
@@ -816,6 +1178,9 @@ export function UpdatesView({
                       {dlTotalBytes > 0
                         ? `${dlProgressPct}% · ${formatFileSize(dlReceivedBytes)} / ${formatFileSize(dlTotalBytes)}`
                         : formatFileSize(dlReceivedBytes)}
+                      {dlStage === 'downloading' && dlSpeedBps > 0
+                        ? ` · ${formatTransferSpeed(dlSpeedBps)}`
+                        : ''}
                     </span>
                     <button
                       type="button"
@@ -866,7 +1231,18 @@ export function UpdatesView({
               </ul>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {updateExeArtifacts.map((art) => (
+              {isRunningDesktop && resolvedOtaOrigin && (
+                <button
+                  type="button"
+                  disabled={otaRunning}
+                  onClick={handleApplyDirectOta}
+                  className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  <span>Update Langsung v{latestCloudPublished.version}</span>
+                </button>
+              )}
+              {!isRunningDesktop && updateExeArtifacts.map((art) => (
                 <button
                   key={`${art.id}-${art.downloadUrl}`}
                   type="button"
@@ -981,7 +1357,7 @@ export function UpdatesView({
             )}
 
             <div className="flex flex-wrap items-center gap-2">
-              {checkResult.updateAvailable && updateExeArtifacts.map((art) => (
+              {!isRunningDesktop && checkResult.updateAvailable && updateExeArtifacts.map((art) => (
                 <button
                   key={`chk-${art.id}-${art.downloadUrl}`}
                   type="button"
@@ -1008,7 +1384,7 @@ export function UpdatesView({
                   {t('updates.applyServerNow')}
                 </button>
               )}
-              {checkResult.releaseUrl && (
+              {!isRunningDesktop && checkResult.releaseUrl && (
                 <a
                   href={checkResult.releaseUrl}
                   target="_blank"
@@ -1246,7 +1622,7 @@ export function UpdatesView({
                   type="url"
                   value={packageUrl}
                   onChange={(e) => setPackageUrl(e.target.value)}
-                  placeholder="https://github.com/..."
+                  placeholder="https://nama-app.vercel.app"
                   className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>
@@ -1475,13 +1851,23 @@ export function UpdatesView({
       {/* Changelog (Web only; hidden inside Desktop .exe app) */}
       {!isRunningDesktop && (
         <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-5 space-y-3.5">
-          <h2 className="text-sm font-bold text-white">{t('updates.changelogTitle')}</h2>
-          <div className="space-y-3">
-            {CHANGELOG.map((rel) => (
-              <article
-                key={rel.version}
-                className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3.5 space-y-2"
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-white">{t('updates.changelogTitle')}</h2>
+            {CHANGELOG.length > 2 && (
+              <button
+                type="button"
+                onClick={() => setShowOlderChangelog((v) => !v)}
+                className="text-xs font-semibold text-[#c7ff55] hover:underline cursor-pointer"
               >
+                {showOlderChangelog
+                  ? 'Tampilkan Terbaru Saja'
+                  : `Lihat Semua (${CHANGELOG.length})`}
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-[#1e3159]">
+            {(showOlderChangelog ? CHANGELOG : CHANGELOG.slice(0, 2)).map((rel) => (
+              <article key={rel.version} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <span className="font-mono tabular-nums text-xs font-extrabold text-[#c7ff55]">
@@ -1491,7 +1877,7 @@ export function UpdatesView({
                   </div>
                   <span className="text-[11px] text-[#93a7cc]">{rel.date}</span>
                 </div>
-                <ul className="list-disc list-inside space-y-1 text-xs text-[#b8c7e3]">
+                <ul className="list-disc list-inside space-y-0.5 text-xs text-[#b8c7e3]">
                   {rel.items.map((item, idx) => (
                     <li key={idx}>{item}</li>
                   ))}

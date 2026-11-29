@@ -297,6 +297,8 @@ export function StudioView(props: StudioViewProps) {
   const [previewVolume, setPreviewVolume] = useState(1);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [zipExporting, setZipExporting] = useState(false);
+  const [showFocusTools, setShowFocusTools] = useState(false);
+  const [showPrecisionEdit, setShowPrecisionEdit] = useState(false);
 
   const playSegIdxRef = useRef(0);
   const segTransitioningRef = useRef(false);
@@ -1271,53 +1273,74 @@ export function StudioView(props: StudioViewProps) {
                 </div>
               </div>
 
-              {/* Focus Prompt + Output Language + Compilation Mode Controls */}
-              <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-2.5">
+              {/* Collapsible Focus Prompt + Output Language + Compilation Mode Controls */}
+              <div className="pt-2 border-t border-[#1e3159] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="ai-focus-prompt" className="text-[11.5px] font-semibold text-[#dce6f7]">
-                    Fokus Momen AI / Rentang Jam Spesifik (Opsional)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    {heatmap.length > 0 && (
-                      <span className="inline-flex items-center gap-1 text-[10.5px] font-mono text-[#ff8224]">
-                        <Flame className="w-3 h-3" />
-                        Heatmap YouTube aktif
-                      </span>
-                    )}
-                    <select
-                      aria-label="Bahasa Judul AI"
-                      value={highlightOutputLang}
-                      onChange={(e) => onChangeHighlightOutputLang(e.target.value)}
-                      className="bg-[#070e20] text-[#dce6f7] border border-[#2a4173] rounded-md px-2 py-1 text-[11px]"
-                    >
-                      <option value="auto">Bahasa Judul: Otomatis</option>
-                      <option value="Indonesian">Indonesia</option>
-                      <option value="English">English</option>
-                      <option value="Japanese">日本語</option>
-                      <option value="Korean">한국어</option>
-                      <option value="Spanish">Español</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
-                  <input
-                    id="ai-focus-prompt"
-                    type="text"
-                    value={focusPrompt}
-                    onChange={(e) => onChangeFocusPrompt(e.target.value)}
-                    placeholder="Contoh: momen lucu, tips trading, atau jam 02:00-02:50..."
-                    className="flex-1 bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-1.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
-                  />
-                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#101d3d] border border-[#2a4173] text-xs font-semibold text-[#e4ecfa] cursor-pointer select-none shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={compilationMode}
-                      onChange={(e) => onChangeCompilationMode(e.target.checked)}
-                    />
+                  <button
+                    type="button"
+                    onClick={() => setShowFocusTools((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#dce6f7] hover:text-white cursor-pointer"
+                  >
                     <Layers className="w-3.5 h-3.5 text-[#c7ff55]" />
-                    <span>Kompilasi (1 Klip)</span>
-                  </label>
+                    <span>Fokus Momen AI &amp; Kompilasi</span>
+                    {(focusPrompt.trim() || compilationMode || highlightOutputLang !== 'auto') && (
+                      <span className="text-[10.5px] font-mono text-[#ff8224]">· Aktif</span>
+                    )}
+                    {showFocusTools ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-[#93a7cc]" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-[#93a7cc]" />
+                    )}
+                  </button>
+                  {heatmap.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-mono text-[#ff8224]">
+                      <Flame className="w-3 h-3" />
+                      Heatmap YouTube aktif
+                    </span>
+                  )}
                 </div>
+
+                {showFocusTools && (
+                  <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label htmlFor="ai-focus-prompt" className="text-[11.5px] font-semibold text-[#dce6f7]">
+                        Fokus Topik / Rentang Waktu Spesifik (Opsional)
+                      </label>
+                      <select
+                        aria-label="Bahasa Judul AI"
+                        value={highlightOutputLang}
+                        onChange={(e) => onChangeHighlightOutputLang(e.target.value)}
+                        className="bg-[#070e20] text-[#dce6f7] border border-[#2a4173] rounded-md px-2 py-1 text-[11px]"
+                      >
+                        <option value="auto">Bahasa Judul: Otomatis</option>
+                        <option value="Indonesian">Indonesia</option>
+                        <option value="English">English</option>
+                        <option value="Japanese">日本語</option>
+                        <option value="Korean">한국어</option>
+                        <option value="Spanish">Español</option>
+                      </select>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                      <input
+                        id="ai-focus-prompt"
+                        type="text"
+                        value={focusPrompt}
+                        onChange={(e) => onChangeFocusPrompt(e.target.value)}
+                        placeholder="Contoh: momen lucu, tips trading, atau jam 02:00-02:50..."
+                        className="flex-1 bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-1.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
+                      />
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#101d3d] border border-[#2a4173] text-xs font-semibold text-[#e4ecfa] cursor-pointer select-none shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={compilationMode}
+                          onChange={(e) => onChangeCompilationMode(e.target.checked)}
+                        />
+                        <Layers className="w-3.5 h-3.5 text-[#c7ff55]" />
+                        <span>Kompilasi (1 Klip)</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Inline Subtitle Text Editor & Multilingual Translator */}
@@ -1454,70 +1477,31 @@ export function StudioView(props: StudioViewProps) {
                     {t('studio.clipListDesc')}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={!clips.length}
-                  onClick={() => onChangeTab('export')}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold cursor-pointer"
-                >
-                  {t('studio.nextToExport')}
-                </button>
-              </div>
-
-              {/* AI Edit Command Bar */}
-              <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11.5px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5">
-                    <Terminal className="w-3.5 h-3.5 text-[#c7ff55]" />
-                    Perintah Edit AI Cepat
-                  </span>
-                  <div className="flex flex-wrap gap-1">
-                    {['perpanjang 5 detik', 'kecepatan 1.25x', 'hapus hening', 'aktifkan hook 5 detik'].map((chip) => (
-                      <button
-                        key={chip}
-                        type="button"
-                        disabled={!activeClip || runningAiEditCmd || exporting}
-                        onClick={async () => {
-                          setAiEditInput(chip);
-                          const msg = await onRunAiEditCommand(chip, activeClip?.id);
-                          setAiEditNotice(msg);
-                        }}
-                        className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[10.5px] text-[#dce6f7] cursor-pointer disabled:opacity-45"
-                      >
-                        {chip}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!aiEditInput.trim() || runningAiEditCmd) return;
-                    const msg = await onRunAiEditCommand(aiEditInput, activeClip?.id);
-                    setAiEditNotice(msg);
-                    setAiEditInput('');
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    disabled={!activeClip || runningAiEditCmd || exporting}
-                    value={aiEditInput}
-                    onChange={(e) => setAiEditInput(e.target.value)}
-                    placeholder='Ketik perintah: "ganti kata gost jadi ghost", "sensor kata kasar", "kecepatan 1.15x"...'
-                    className="flex-1 bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-1.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none disabled:opacity-45"
-                  />
+                <div className="flex items-center gap-2">
+                  {activeClip && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPrecisionEdit((v) => !v)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        showPrecisionEdit
+                          ? 'bg-[#16264d] border-[#c7ff55] text-[#c7ff55]'
+                          : 'bg-[#0c1733] hover:bg-[#16264d] border-[#2a4173] text-[#dce6f7]'
+                      }`}
+                    >
+                      <Terminal className="w-3.5 h-3.5" />
+                      <span>Alat Edit Presisi</span>
+                      {showPrecisionEdit ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+                  )}
                   <button
-                    type="submit"
-                    disabled={!activeClip || !aiEditInput.trim() || runningAiEditCmd || exporting}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[#070e20] text-xs font-bold cursor-pointer disabled:cursor-not-allowed shrink-0"
+                    type="button"
+                    disabled={!clips.length}
+                    onClick={() => onChangeTab('export')}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-40 text-[#070e20] text-xs font-bold cursor-pointer"
                   >
-                    {runningAiEditCmd ? 'Proses…' : 'Jalankan'}
+                    {t('studio.nextToExport')}
                   </button>
-                </form>
-                {aiEditNotice && (
-                  <div className="text-[11px] text-[#c7ff55]">{aiEditNotice}</div>
-                )}
+                </div>
               </div>
 
               {activeClip && (
@@ -1532,140 +1516,201 @@ export function StudioView(props: StudioViewProps) {
                     disabled={exporting}
                     onCommit={(nextStart, nextEnd) => onSetClipRange(activeClip.id, nextStart, nextEnd)}
                   />
-                  <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono">
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-[#93a7cc] font-sans font-semibold mr-1">Awal:</span>
-                      {[-10, -5, -2, 2, 5, 10].map((d) => (
-                        <button
-                          key={`qs-${d}`}
-                          type="button"
-                          disabled={exporting}
-                          onClick={() => onNudgeClip(activeClip.id, 'start', d)}
-                          className="px-1.5 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] cursor-pointer disabled:opacity-45"
+
+                  {showPrecisionEdit && (
+                    <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-2.5">
+                      {/* AI Edit Command Bar */}
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5">
+                            <Terminal className="w-3.5 h-3.5 text-[#c7ff55]" />
+                            Perintah Edit AI Cepat
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {['perpanjang 5 detik', 'kecepatan 1.25x', 'hapus hening', 'aktifkan hook 5 detik'].map((chip) => (
+                              <button
+                                key={chip}
+                                type="button"
+                                disabled={!activeClip || runningAiEditCmd || exporting}
+                                onClick={async () => {
+                                  setAiEditInput(chip);
+                                  const msg = await onRunAiEditCommand(chip, activeClip?.id);
+                                  setAiEditNotice(msg);
+                                }}
+                                className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[10.5px] text-[#dce6f7] cursor-pointer disabled:opacity-45"
+                              >
+                                {chip}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!aiEditInput.trim() || runningAiEditCmd) return;
+                            const msg = await onRunAiEditCommand(aiEditInput, activeClip?.id);
+                            setAiEditNotice(msg);
+                            setAiEditInput('');
+                          }}
+                          className="flex gap-2"
                         >
-                          {d > 0 ? `+${d}s` : `${d}s`}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        disabled={exporting || !videoReady}
-                        onClick={() => onSetClipRange(activeClip.id, currentTime, activeClip.end)}
-                        title="Jadikan posisi playhead saat ini sebagai awal klip"
-                        className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#c7ff55]/50 text-[#c7ff55] font-sans font-semibold cursor-pointer disabled:opacity-45"
-                      >
-                        Set dari Playhead
-                      </button>
+                          <input
+                            type="text"
+                            disabled={!activeClip || runningAiEditCmd || exporting}
+                            value={aiEditInput}
+                            onChange={(e) => setAiEditInput(e.target.value)}
+                            placeholder='Ketik perintah: "ganti kata gost jadi ghost", "sensor kata kasar", "kecepatan 1.15x"...'
+                            className="flex-1 bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-1.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none disabled:opacity-45"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!activeClip || !aiEditInput.trim() || runningAiEditCmd || exporting}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[#070e20] text-xs font-bold cursor-pointer disabled:cursor-not-allowed shrink-0"
+                          >
+                            {runningAiEditCmd ? 'Proses…' : 'Jalankan'}
+                          </button>
+                        </form>
+                        {aiEditNotice && (
+                          <div className="text-[11px] text-[#c7ff55]">{aiEditNotice}</div>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-[#1e3159] flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[#93a7cc] font-sans font-semibold mr-1">Awal:</span>
+                          {[-10, -5, -2, 2, 5, 10].map((d) => (
+                            <button
+                              key={`qs-${d}`}
+                              type="button"
+                              disabled={exporting}
+                              onClick={() => onNudgeClip(activeClip.id, 'start', d)}
+                              className="px-1.5 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] cursor-pointer disabled:opacity-45"
+                            >
+                              {d > 0 ? `+${d}s` : `${d}s`}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            disabled={exporting || !videoReady}
+                            onClick={() => onSetClipRange(activeClip.id, currentTime, activeClip.end)}
+                            title="Jadikan posisi playhead saat ini sebagai awal klip"
+                            className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#c7ff55]/50 text-[#c7ff55] font-sans font-semibold cursor-pointer disabled:opacity-45"
+                          >
+                            Set dari Playhead
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[#93a7cc] font-sans font-semibold mr-1">Akhir:</span>
+                          {[-10, -5, -2, 2, 5, 10].map((d) => (
+                            <button
+                              key={`qe-${d}`}
+                              type="button"
+                              disabled={exporting}
+                              onClick={() => onNudgeClip(activeClip.id, 'end', d)}
+                              className="px-1.5 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] cursor-pointer disabled:opacity-45"
+                            >
+                              {d > 0 ? `+${d}s` : `${d}s`}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            disabled={exporting || !videoReady}
+                            onClick={() => onSetClipRange(activeClip.id, activeClip.start, currentTime)}
+                            title="Jadikan posisi playhead saat ini sebagai akhir klip"
+                            className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#ff6b00]/60 text-[#ff8224] font-sans font-semibold cursor-pointer disabled:opacity-45"
+                          >
+                            Set dari Playhead
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Non-Destructive Speed, Audio Gain, Fade, Dead-Air Trim & Mute Words */}
+                      <div className="pt-2 border-t border-[#1e3159] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[#b8c7e3]">
+                            <span>Kecepatan:</span>
+                            <select
+                              aria-label="Kecepatan Klip"
+                              disabled={exporting}
+                              value={activeClip.playbackRate || 1}
+                              onChange={(e) =>
+                                onUpdateClipControls(activeClip.id, { playbackRate: Number(e.target.value) })
+                              }
+                              className="bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded px-2 py-1 text-[11px] font-mono"
+                            >
+                              <option value={0.75}>0.75x</option>
+                              <option value={0.9}>0.9x</option>
+                              <option value={1}>1.0x</option>
+                              <option value={1.15}>1.15x</option>
+                              <option value={1.25}>1.25x</option>
+                              <option value={1.5}>1.5x</option>
+                            </select>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[#b8c7e3]">
+                            <span>Gain:</span>
+                            <select
+                              aria-label="Penguatan Audio Klip"
+                              disabled={exporting}
+                              value={activeClip.audioGain || 1}
+                              onChange={(e) =>
+                                onUpdateClipControls(activeClip.id, { audioGain: Number(e.target.value) })
+                              }
+                              className="bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded px-2 py-1 text-[11px] font-mono"
+                            >
+                              <option value={0.6}>60%</option>
+                              <option value={1}>100%</option>
+                              <option value={1.25}>125%</option>
+                              <option value={1.5}>150%</option>
+                              <option value={2}>200%</option>
+                            </select>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[#dce6f7] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              disabled={exporting}
+                              checked={activeClip.audioFade !== false}
+                              onChange={(e) =>
+                                onUpdateClipControls(activeClip.id, { audioFade: e.target.checked })
+                              }
+                            />
+                            <span>Audio Fade</span>
+                          </label>
+
+                          <button
+                            type="button"
+                            disabled={exporting || !audioEnv}
+                            onClick={() => onRemoveDeadAir(activeClip.id)}
+                            title="Potong jeda hening panjang (> 1.2 dtk) secara otomatis di dalam klip aktif"
+                            className="px-2.5 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            <Scissors className="w-3 h-3" />
+                            Hapus Hening
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
+                          <ShieldAlert className="w-3.5 h-3.5 text-[#ff8224] shrink-0" />
+                          <input
+                            type="text"
+                            disabled={exporting}
+                            value={mutedWordDraft}
+                            onChange={(e) => {
+                              setMutedWordDraft(e.target.value);
+                              const parsedWords = e.target.value
+                                .split(/[,;]+/)
+                                .map((w) => w.trim())
+                                .filter(Boolean);
+                              onUpdateClipControls(activeClip.id, { mutedWords: parsedWords });
+                            }}
+                            placeholder="Sensor kata (koma): sponsor, kata_kasar"
+                            className="flex-1 bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded px-2 py-1 text-[11px]"
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-[#93a7cc] font-sans font-semibold mr-1">Akhir:</span>
-                      {[-10, -5, -2, 2, 5, 10].map((d) => (
-                        <button
-                          key={`qe-${d}`}
-                          type="button"
-                          disabled={exporting}
-                          onClick={() => onNudgeClip(activeClip.id, 'end', d)}
-                          className="px-1.5 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] cursor-pointer disabled:opacity-45"
-                        >
-                          {d > 0 ? `+${d}s` : `${d}s`}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        disabled={exporting || !videoReady}
-                        onClick={() => onSetClipRange(activeClip.id, activeClip.start, currentTime)}
-                        title="Jadikan posisi playhead saat ini sebagai akhir klip"
-                        className="px-2 py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#ff6b00]/60 text-[#ff8224] font-sans font-semibold cursor-pointer disabled:opacity-45"
-                      >
-                        Set dari Playhead
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Non-Destructive Speed, Audio Gain, Fade, Dead-Air Trim & Mute Words */}
-                  <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#b8c7e3]">
-                        <span>Kecepatan:</span>
-                        <select
-                          aria-label="Kecepatan Klip"
-                          disabled={exporting}
-                          value={activeClip.playbackRate || 1}
-                          onChange={(e) =>
-                            onUpdateClipControls(activeClip.id, { playbackRate: Number(e.target.value) })
-                          }
-                          className="bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded px-2 py-1 text-[11px] font-mono"
-                        >
-                          <option value={0.75}>0.75x</option>
-                          <option value={0.9}>0.9x</option>
-                          <option value={1}>1.0x</option>
-                          <option value={1.15}>1.15x</option>
-                          <option value={1.25}>1.25x</option>
-                          <option value={1.5}>1.5x</option>
-                        </select>
-                      </label>
-
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#b8c7e3]">
-                        <span>Gain:</span>
-                        <select
-                          aria-label="Penguatan Audio Klip"
-                          disabled={exporting}
-                          value={activeClip.audioGain || 1}
-                          onChange={(e) =>
-                            onUpdateClipControls(activeClip.id, { audioGain: Number(e.target.value) })
-                          }
-                          className="bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded px-2 py-1 text-[11px] font-mono"
-                        >
-                          <option value={0.6}>60%</option>
-                          <option value={1}>100%</option>
-                          <option value={1.25}>125%</option>
-                          <option value={1.5}>150%</option>
-                          <option value={2}>200%</option>
-                        </select>
-                      </label>
-
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#dce6f7] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          disabled={exporting}
-                          checked={activeClip.audioFade !== false}
-                          onChange={(e) =>
-                            onUpdateClipControls(activeClip.id, { audioFade: e.target.checked })
-                          }
-                        />
-                        <span>Audio Fade</span>
-                      </label>
-
-                      <button
-                        type="button"
-                        disabled={exporting || !audioEnv}
-                        onClick={() => onRemoveDeadAir(activeClip.id)}
-                        title="Potong jeda hening panjang (> 1.2 dtk) secara otomatis di dalam klip aktif"
-                        className="px-2.5 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        <Scissors className="w-3 h-3" />
-                        Hapus Hening
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
-                      <ShieldAlert className="w-3.5 h-3.5 text-[#ff8224] shrink-0" />
-                      <input
-                        type="text"
-                        disabled={exporting}
-                        value={mutedWordDraft}
-                        onChange={(e) => {
-                          setMutedWordDraft(e.target.value);
-                          const parsedWords = e.target.value
-                            .split(/[,;]+/)
-                            .map((w) => w.trim())
-                            .filter(Boolean);
-                          onUpdateClipControls(activeClip.id, { mutedWords: parsedWords });
-                        }}
-                        placeholder="Sensor kata (koma): sponsor, kata_kasar"
-                        className="flex-1 bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded px-2 py-1 text-[11px]"
-                      />
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
 
@@ -1722,45 +1767,47 @@ export function StudioView(props: StudioViewProps) {
                             </div>
                           </div>
 
-                          {/* Fine Trim Nudges */}
-                          <div
-                            className="flex flex-wrap items-center gap-1 shrink-0"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => onNudgeClip(clip.id, 'start', -0.5)}
-                              title="-0.5s"
-                              className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
+                          {/* Fine Trim Nudges (shown cleanly on active clip only) */}
+                          {isActive && (
+                            <div
+                              className="flex flex-wrap items-center gap-1 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              -0.5s
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onNudgeClip(clip.id, 'start', 0.5)}
-                              title="+0.5s"
-                              className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
-                            >
-                              +0.5s
-                            </button>
-                            <span className="text-[#3e578f] text-xs px-0.5">|</span>
-                            <button
-                              type="button"
-                              onClick={() => onNudgeClip(clip.id, 'end', -0.5)}
-                              title="-0.5s"
-                              className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
-                            >
-                              -0.5s
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onNudgeClip(clip.id, 'end', 0.5)}
-                              title="+0.5s"
-                              className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
-                            >
-                              +0.5s
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                onClick={() => onNudgeClip(clip.id, 'start', -0.5)}
+                                title="-0.5s"
+                                className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
+                              >
+                                -0.5s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onNudgeClip(clip.id, 'start', 0.5)}
+                                title="+0.5s"
+                                className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
+                              >
+                                +0.5s
+                              </button>
+                              <span className="text-[#3e578f] text-xs px-0.5">|</span>
+                              <button
+                                type="button"
+                                onClick={() => onNudgeClip(clip.id, 'end', -0.5)}
+                                title="-0.5s"
+                                className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
+                              >
+                                -0.5s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onNudgeClip(clip.id, 'end', 0.5)}
+                                title="+0.5s"
+                                className="min-h-[36px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-mono text-[#dce6f7] cursor-pointer"
+                              >
+                                +0.5s
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         {/* Sub-score metrics + Compilation + Hook 5s Teaser Controls */}
@@ -2209,12 +2256,12 @@ export function StudioView(props: StudioViewProps) {
               </div>
             </div>
 
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <label
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                   framingMode === 'fit'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
                 }`}
               >
                 <input
@@ -2222,21 +2269,21 @@ export function StudioView(props: StudioViewProps) {
                   name="framingMode"
                   checked={framingMode === 'fit'}
                   onChange={() => onChangeFramingMode('fit')}
-                  className="mt-1"
+                  className="mt-0.5"
                 />
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-bold text-white">{t('studio.framingFit')}</div>
-                  <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
+                  <div className="text-[11px] text-[#93a7cc] mt-0.5 line-clamp-2">
                     {t('studio.framingFitDesc')}
                   </div>
                 </div>
               </label>
 
               <label
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                   framingMode === 'motion'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
                 }`}
               >
                 <input
@@ -2244,23 +2291,23 @@ export function StudioView(props: StudioViewProps) {
                   name="framingMode"
                   checked={framingMode === 'motion'}
                   onChange={() => onChangeFramingMode('motion')}
-                  className="mt-1"
+                  className="mt-0.5"
                 />
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-bold text-white">
                     {t('studio.framingMotion')}
                   </div>
-                  <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
+                  <div className="text-[11px] text-[#93a7cc] mt-0.5 line-clamp-2">
                     {t('studio.framingMotionDesc')}
                   </div>
                 </div>
               </label>
 
               <label
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                   framingMode === 'dual_speaker'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
                 }`}
               >
                 <input
@@ -2268,24 +2315,90 @@ export function StudioView(props: StudioViewProps) {
                   name="framingMode"
                   checked={framingMode === 'dual_speaker'}
                   onChange={() => onChangeFramingMode('dual_speaker')}
-                  className="mt-1"
+                  className="mt-0.5"
                 />
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-bold text-white inline-flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5 text-[#ff8224]" />
-                    Auto Split 2 Pembicara (Podcast Atas-Bawah)
+                    <Users className="w-3.5 h-3.5 text-[#ff8224] shrink-0" />
+                    <span className="truncate">Auto Split 2 Pembicara</span>
                   </div>
-                  <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
-                    Mendeteksi 2 pembicara di sisi kiri dan kanan frame lalu menumpuk keduanya atas-bawah secara otomatis.
+                  <div className="text-[11px] text-[#93a7cc] mt-0.5 line-clamp-2">
+                    Tumpuk 2 pembicara kiri &amp; kanan secara otomatis atas-bawah.
                   </div>
                 </div>
               </label>
 
               <label
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                  framingMode === 'blur_bg'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="framingMode"
+                  checked={framingMode === 'blur_bg'}
+                  onChange={() => onChangeFramingMode('blur_bg')}
+                  className="mt-0.5"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white">Cinema Blur Background</div>
+                  <div className="text-[11px] text-[#93a7cc] mt-0.5 line-clamp-2">
+                    Video penuh lebar tanpa terpotong di atas latar buram.
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                  framingMode === 'center_black'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="framingMode"
+                  checked={framingMode === 'center_black'}
+                  onChange={() => onChangeFramingMode('center_black')}
+                  className="mt-0.5"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white">Center Black Bars</div>
+                  <div className="text-[11px] text-[#93a7cc] mt-0.5 line-clamp-2">
+                    Video utuh di kanvas hitam solid untuk ekspor paling cepat.
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                  framingMode === 'vertical_live'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="framingMode"
+                  checked={framingMode === 'vertical_live'}
+                  onChange={() => onChangeFramingMode('vertical_live')}
+                  className="mt-0.5"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white">Vertical Live Native (9:16)</div>
+                  <div className="text-[11px] text-[#93a7cc] mt-0.5 line-clamp-2">
+                    Menjaga video potret / live stream penuh tepi tanpa krop samping.
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                   framingMode === 'manual'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8 sm:col-span-2'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
                 }`}
               >
                 <input
@@ -2293,15 +2406,15 @@ export function StudioView(props: StudioViewProps) {
                   name="framingMode"
                   checked={framingMode === 'manual'}
                   onChange={() => onChangeFramingMode('manual')}
-                  className="mt-1"
+                  className="mt-0.5"
                 />
                 <div className="flex-1 min-w-0">
                   <div className="text-xs font-bold text-white">{t('studio.framingManual')}</div>
-                  <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
+                  <div className="text-[11px] text-[#93a7cc] mt-0.5 line-clamp-2">
                     {t('studio.framingManualDesc')}
                   </div>
                   {framingMode === 'manual' && (
-                    <div className="mt-2.5 flex items-center gap-3">
+                    <div className="mt-2 flex items-center gap-3">
                       <input
                         type="range"
                         min={0}
@@ -2326,78 +2439,12 @@ export function StudioView(props: StudioViewProps) {
                 </div>
               </label>
 
-              <label
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
-                  framingMode === 'blur_bg'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="framingMode"
-                  checked={framingMode === 'blur_bg'}
-                  onChange={() => onChangeFramingMode('blur_bg')}
-                  className="mt-1"
-                />
-                <div>
-                  <div className="text-xs font-bold text-white">Cinema Blur Background (Tanpa Terpotong)</div>
-                  <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
-                    Menampilkan video utama penuh lebar dengan bayangan lembut di atas latar belakang buram dalam.
-                  </div>
-                </div>
-              </label>
-
-              <label
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
-                  framingMode === 'center_black'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="framingMode"
-                  checked={framingMode === 'center_black'}
-                  onChange={() => onChangeFramingMode('center_black')}
-                  className="mt-1"
-                />
-                <div>
-                  <div className="text-xs font-bold text-white">Center Black Bars (Render Cepat)</div>
-                  <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
-                    Video utuh di tengah kanvas hitam solid tanpa efek blur untuk ekspor lebih ringan dan tajam.
-                  </div>
-                </div>
-              </label>
-
-              <label
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
-                  framingMode === 'vertical_live'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="framingMode"
-                  checked={framingMode === 'vertical_live'}
-                  onChange={() => onChangeFramingMode('vertical_live')}
-                  className="mt-1"
-                />
-                <div>
-                  <div className="text-xs font-bold text-white">Vertical Live Native (9:16 Asli)</div>
-                  <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
-                    Menjaga video potret / live stream 9:16 tampil penuh tepi tanpa krop samping, dan aman untuk lanskap.
-                  </div>
-                </div>
-              </label>
-
               <div
                 onClick={() => onChangeFramingMode('gaming_split')}
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                   framingMode === 'gaming_split'
-                    ? 'border-[#ff6b00]/60 bg-[#ff6b00]/5'
-                    : 'border-[#1e3159] bg-[#0c1733]'
+                    ? 'border-[#ff6b00]/70 bg-[#ff6b00]/8 sm:col-span-2'
+                    : 'border-[#1e3159] bg-[#0c1733] hover:border-[#2a4173]'
                 }`}
               >
                 <input
@@ -2405,17 +2452,17 @@ export function StudioView(props: StudioViewProps) {
                   name="framingMode"
                   checked={framingMode === 'gaming_split'}
                   onChange={() => onChangeFramingMode('gaming_split')}
-                  className="mt-1"
+                  className="mt-0.5"
                 />
-                <div className="flex-1 min-w-0 space-y-2.5">
+                <div className="flex-1 min-w-0 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-xs font-bold text-white inline-flex items-center gap-1.5">
-                        <SplitSquareVertical className="w-3.5 h-3.5 text-[#c7ff55]" />
-                        Mode Gaming Split-Screen (Facecam + Gameplay)
+                        <SplitSquareVertical className="w-3.5 h-3.5 text-[#c7ff55] shrink-0" />
+                        <span>Gaming Split-Screen (Facecam + Gameplay)</span>
                       </div>
-                      <div className="text-[11.5px] text-[#93a7cc] mt-0.5">
-                        Menempatkan kotak facecam di panel atas dan gameplay di panel bawah tanpa gambar gepeng.
+                      <div className="text-[11px] text-[#93a7cc] mt-0.5">
+                        Facecam di atas &amp; gameplay di bawah tanpa gambar gepeng.
                       </div>
                     </div>
                     <button
@@ -2425,10 +2472,10 @@ export function StudioView(props: StudioViewProps) {
                         if (framingMode !== 'gaming_split') onChangeFramingMode('gaming_split');
                         setGamingModalOpen(true);
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#c7ff55]/60 text-[11px] font-bold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      className="px-2.5 py-1 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#c7ff55]/60 text-[11px] font-bold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
-                      <Crop className="w-3.5 h-3.5" />
-                      Atur Kotak Crop Gaming
+                      <Crop className="w-3 h-3" />
+                      Atur Crop Gaming
                     </button>
                   </div>
 

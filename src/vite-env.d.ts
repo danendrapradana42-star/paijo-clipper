@@ -1,6 +1,7 @@
 interface ImportMetaEnv {
   readonly VITE_AUTO_GITHUB_REPO?: string;
   readonly VITE_DESKTOP_GITHUB_REPO?: string;
+  readonly VITE_APP_WEB_ORIGIN?: string;
   readonly MODE: string;
   readonly BASE_URL: string;
   readonly PROD: boolean;

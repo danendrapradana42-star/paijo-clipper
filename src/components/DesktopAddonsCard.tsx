@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   PackageCheck,
@@ -46,6 +48,8 @@ export interface DesktopAddonsBundleJobState {
   currentPct: number;
   receivedBytes: number;
   totalBytes: number;
+  speedBytesPerSec?: number;
+  speedText?: string;
   completedIds: DesktopAddonId[];
   failedItems: Array<{ id: DesktopAddonId; name: string; error: string }>;
   error?: string;
@@ -104,6 +108,7 @@ export function DesktopAddonsCard({
   const [selectedIds, setSelectedIds] = useState<Set<DesktopAddonId>>(
     () => new Set(['ffmpeg', 'ytdlp', 'whisper_cli', 'whisper_model', 'ollama_model'])
   );
+  const [expandedDetails, setExpandedDetails] = useState(false);
   const [localError, setLocalError] = useState('');
 
   const fetchStatus = useCallback(
@@ -208,7 +213,7 @@ export function DesktopAddonsCard({
       }
       setReport((prev) => (prev ? { ...prev, job: data } : prev));
       onStatusMessage?.(
-        `Memasang ${targets.length} addon tier ${report.activeTierLabel} secara berurutan…`
+        `Memasang ${targets.length} addon tier ${report.activeTierLabel} secara paralel berkecepatan tinggi…`
       );
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Gagal menghubungi installer addon.');
@@ -255,12 +260,12 @@ export function DesktopAddonsCard({
   const currentTierId = activeTierId || report.activeTierId;
 
   return (
-    <section className="bg-[#070e20] border border-[#2a4173] rounded-xl p-3.5 sm:p-4 space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2.5">
+    <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-4 sm:p-5 space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="space-y-0.5 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-white">
             <PackageCheck className="w-4 h-4 text-[#ff6b00] shrink-0" />
-            <span>Paket Addon Desktop Terpadu (Sesuai Tier Hardware)</span>
+            <span>Paket Addon Desktop</span>
             <span
               className={`font-mono tabular-nums text-[11px] font-bold ${
                 report.allReady ? 'text-[#c7ff55]' : 'text-[#ff8224]'
@@ -269,12 +274,22 @@ export function DesktopAddonsCard({
               {report.installedCount}/{report.totalCount} Siap
             </span>
           </div>
-          <p className="text-[11.5px] text-[#93a7cc] leading-relaxed">
-            Setiap mode (Instant, Ringan, Seimbang, Performa) memasang model Whisper, profil render FFmpeg, dan model LLM lokal yang ditingkatkan sebanding dengan kapasitas hardware Anda.
+          <p className="text-[11.5px] text-[#93a7cc] truncate">
+            Tier aktif: <strong className="text-[#dce6f7]">{report.activeTierLabel}</strong> · {report.tierAddonSummary}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {compact && report.allReady && !isInstalling && (
+            <button
+              type="button"
+              onClick={() => setExpandedDetails((v) => !v)}
+              className="min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11.5px] font-semibold text-[#dce6f7] inline-flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <span>{expandedDetails ? 'Ringkas' : 'Atur Addon'}</span>
+              {expandedDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          )}
           <button
             type="button"
             disabled={isInstalling || switchingTier}
@@ -282,7 +297,7 @@ export function DesktopAddonsCard({
             className="min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11.5px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${switchingTier ? 'animate-spin' : ''}`} />
-            <span>Periksa Ulang</span>
+            <span>Cek</span>
           </button>
 
           {isInstalling ? (
@@ -305,52 +320,95 @@ export function DesktopAddonsCard({
               <span>
                 {pendingInstallable.length === missingAutoCount && pendingInstallable.length > 1
                   ? `Pasang Paket ${report.activeTierLabel} (${pendingInstallable.length})`
-                  : `Pasang ${pendingInstallable.length} Addon Terpilih`}
+                  : `Pasang ${pendingInstallable.length} Addon`}
               </span>
             </button>
           ) : null}
         </div>
       </div>
 
-      {/* Tier Addon Selector Strip */}
-      <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-2.5 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#dce6f7]">
-            <Cpu className="w-3.5 h-3.5 text-[#c7ff55]" />
-            <span>Tingkat Optimasi Addon Aktif:</span>
+      {(!compact || !report.allReady || isInstalling || expandedDetails) && (
+        <div className="pt-3 border-t border-[#1e3159] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#dce6f7]">
+              <Cpu className="w-3.5 h-3.5 text-[#c7ff55]" />
+              <span>Profil Tier Hardware:</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full">
+              {TIER_SWITCH_OPTIONS.map((opt) => {
+                const active = currentTierId === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={isInstalling || switchingTier}
+                    onClick={() => void handleTierSwitch(opt.id)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                      active
+                        ? 'bg-[#16264d] border-[#ff6b00] text-white'
+                        : 'bg-[#0c1733] border-[#1e3159] text-[#b8c7e3] hover:border-[#2a4173]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold">{opt.label}</span>
+                      {active && (
+                        <span className="text-[10px] font-mono font-bold text-[#ff8224]">AKTIF</span>
+                      )}
+                    </div>
+                    <div className="text-[10.5px] font-mono text-[#93a7cc] truncate">{opt.hint}</div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <span className="text-[11px] font-mono text-[#c7ff55] truncate">
-            {report.tierAddonSummary}
-          </span>
-        </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-          {TIER_SWITCH_OPTIONS.map((opt) => {
-            const active = currentTierId === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                disabled={isInstalling || switchingTier}
-                onClick={() => void handleTierSwitch(opt.id)}
-                className={`px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-50 ${
-                  active
-                    ? 'bg-[#16264d] border-[#ff6b00] text-white'
-                    : 'bg-[#070e20] border-[#1e3159] text-[#b8c7e3] hover:border-[#2a4173]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-bold">{opt.label}</span>
-                  {active && (
-                    <span className="text-[10px] font-mono font-bold text-[#ff8224]">AKTIF</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {report.items.map((item) => {
+              const isCurrent = isInstalling && report.job.currentAddonId === item.id;
+              const selectable = !item.installed && item.supportedAutoInstall && !isInstalling;
+              return (
+                <div
+                  key={item.id}
+                  className={`rounded-lg border px-3 py-2 flex items-start gap-2.5 ${
+                    item.installed
+                      ? 'bg-[#0c1733] border-emerald-500/35'
+                      : isCurrent
+                        ? 'bg-[#0c1733] border-[#ff6b00]/70'
+                        : 'bg-[#0c1733] border-[#1e3159]'
+                  }`}
+                >
+                  {item.installed ? (
+                    <CheckCircle2 className="w-4 h-4 text-[#c7ff55] shrink-0 mt-0.5" />
+                  ) : selectable ? (
+                    <input
+                      type="checkbox"
+                      aria-label={item.name}
+                      checked={selectedIds.has(item.id)}
+                      onChange={() => toggleAddonSelection(item.id)}
+                      className="mt-0.5 w-4 h-4 accent-[#ff6b00] cursor-pointer shrink-0"
+                    />
+                  ) : (
+                    <Download className="w-4 h-4 text-[#8ca3cf] shrink-0 mt-0.5" />
                   )}
+
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white truncate">{item.name}</span>
+                      <span className="text-[10.5px] font-mono tabular-nums text-[#93a7cc] shrink-0">
+                        {item.installed ? item.version || 'Siap' : item.sizeLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#93a7cc] leading-snug">{item.description}</p>
+                    {!item.installed && item.note && (
+                      <div className="text-[10.5px] text-amber-300 leading-snug">{item.note}</div>
+                    )}
+                  </div>
                 </div>
-                <div className="text-[10.5px] font-mono text-[#93a7cc] truncate">{opt.hint}</div>
-              </button>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {isInstalling && (
         <div className="bg-[#0c1733] border border-[#ff6b00]/55 rounded-lg p-3 space-y-2">
@@ -363,6 +421,7 @@ export function DesktopAddonsCard({
               {report.job.totalBytes > 0
                 ? ` (${Math.round(report.job.receivedBytes / (1024 * 1024))} / ${Math.round(report.job.totalBytes / (1024 * 1024))} MB)`
                 : ''}
+              {report.job.speedText ? ` · ${report.job.speedText}` : ''}
             </span>
           </div>
           <div className="h-1.5 w-full rounded-sm bg-[#16264d] overflow-hidden">
@@ -381,63 +440,7 @@ export function DesktopAddonsCard({
         </div>
       )}
 
-      {!compact || !report.allReady || isInstalling ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-          {report.items.map((item) => {
-            const isCurrent = isInstalling && report.job.currentAddonId === item.id;
-            const selectable = !item.installed && item.supportedAutoInstall && !isInstalling;
-            return (
-              <div
-                key={item.id}
-                className={`rounded-lg border px-3 py-2.5 flex items-start gap-2.5 ${
-                  item.installed
-                    ? 'bg-[#0c1733] border-emerald-500/35'
-                    : isCurrent
-                      ? 'bg-[#0c1733] border-[#ff6b00]/70'
-                      : 'bg-[#0c1733] border-[#1e3159]'
-                }`}
-              >
-                {item.installed ? (
-                  <CheckCircle2 className="w-4 h-4 text-[#c7ff55] shrink-0 mt-0.5" />
-                ) : selectable ? (
-                  <input
-                    type="checkbox"
-                    aria-label={item.name}
-                    checked={selectedIds.has(item.id)}
-                    onChange={() => toggleAddonSelection(item.id)}
-                    className="mt-0.5 w-4 h-4 accent-[#ff6b00] cursor-pointer shrink-0"
-                  />
-                ) : (
-                  <Download className="w-4 h-4 text-[#8ca3cf] shrink-0 mt-0.5" />
-                )}
-
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-white truncate">{item.name}</span>
-                    <span className="text-[10.5px] font-mono tabular-nums text-[#93a7cc] shrink-0">
-                      {item.installed ? item.version || 'Siap' : item.sizeLabel}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#93a7cc] leading-snug">{item.description}</p>
-                  {item.tierBadge && (
-                    <div className="text-[10px] font-mono text-[#ff8224] truncate">
-                      {item.tierBadge}
-                    </div>
-                  )}
-                  {item.installed && item.commandOrPath && (
-                    <div className="text-[10px] font-mono text-[#c7ff55] truncate">
-                      {item.commandOrPath}
-                    </div>
-                  )}
-                  {!item.installed && item.note && (
-                    <div className="text-[10.5px] text-amber-300 leading-snug">{item.note}</div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
+      {compact && report.allReady && !isInstalling && !expandedDetails && (
         <div className="text-[11px] font-mono text-[#c7ff55] flex flex-wrap items-center gap-3">
           {report.items.map((item) => (
             <span key={item.id} className="inline-flex items-center gap-1">
