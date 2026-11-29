@@ -1,13 +1,48 @@
+# Dependencies
 node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
-.vercel
-dist-electron/
-release/
-.aistudio/
 
+# Environment & secrets (do not push .env or .env.example)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Build & dev outputs
+dist/
+dev-dist/
+dist-electron/
+build/
+release/
+coverage/
+.vite/
+.turbo/
+.vercel/
+*.tsbuildinfo
+server.js
+
+# Runtime caches, cookies & downloaded desktop binaries
+desktop-addons/
+cookies.txt
+*.cookies.txt
+**/youtube-cookies.txt
+electron/resources/bin/*
+!electron/resources/bin/.gitkeep
+
+# Workspace-only docs, agent skills, lockfile & launcher clutter
+.agents/
+.aistudio/
+AGENTS.md
+DESIGN.md
+DESKTOP_BUILD.md
+VERCEL_DEPLOY.md
+security_spec.md
+firebase-blueprint.json
+firestore.rules.test.ts
+Jalankan-PaijoClip.bat
+bun.lock
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
