@@ -14,6 +14,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { createApiApp } from '../server/apiApp';
 import { registerDesktopCryptoBridge } from '../server/desktopVault';
@@ -72,6 +73,30 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Give 64-bit desktop renderer ample heap headroom for long video rendering without OOM crashes
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096');
+
+function detectDesktopInstallVariant(): 'installer' | 'portable' {
+  if (process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR) {
+    return 'portable';
+  }
+  try {
+    const exePath = app.getPath('exe') || '';
+    const exeName = path.basename(exePath).toLowerCase();
+    const exeDir = path.dirname(exePath);
+    if (exeName.includes('portable')) {
+      return 'portable';
+    }
+    if (exeDir && fs.existsSync(path.join(exeDir, 'Uninstall Paijo Clip.exe'))) {
+      return 'installer';
+    }
+    const tmpRoot = path.resolve(os.tmpdir()).toLowerCase();
+    if (exeDir && path.resolve(exeDir).toLowerCase().startsWith(tmpRoot + path.sep)) {
+      return 'portable';
+    }
+  } catch {
+    // ignore detection errors
+  }
+  return 'installer';
+}
 
 function loadDesktopEnv(appRoot: string): void {
   const userDataDir = app.getPath('userData');
@@ -469,16 +494,69 @@ ipcMain.on('paijo:cancel-update-download', () => {
   activeUpdateDownloadCtrl?.abort();
 });
 
+function resolveSafeDownloadedUpdatePath(filePath: string): string | null {
+  const clean = String(filePath || '').trim();
+  if (!clean) return null;
+  const downloadsDir = path.resolve(app.getPath('downloads'));
+  const resolved = path.resolve(clean);
+  if (!resolved.startsWith(downloadsDir + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+function isBlockedPrivateDownloadUrl(u: URL): boolean {
+  const localParsed = new URL(localServerOrigin);
+  if (u.origin === localParsed.origin) return false;
+  if (u.protocol !== 'https:') return true;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    host.startsWith('169.254.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^(fc|fd|fe80:)/i.test(host)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 ipcMain.handle('paijo:open-downloaded-update', async (_event, filePath: string) => {
-  if (!filePath || !fs.existsSync(filePath)) {
+  const safePath = resolveSafeDownloadedUpdatePath(filePath);
+  if (!safePath || !/\.exe$/i.test(safePath) || !fs.existsSync(safePath)) {
     return 'File update tidak ditemukan.';
   }
-  return shell.openPath(filePath);
+  return shell.openPath(safePath);
 });
 
+ipcMain.handle(
+  'paijo:launch-installer-and-quit',
+  async (_event, filePath: string): Promise<{ ok: boolean; error?: string }> => {
+    const safePath = resolveSafeDownloadedUpdatePath(filePath);
+    if (!safePath || !/\.exe$/i.test(safePath) || !fs.existsSync(safePath)) {
+      return { ok: false, error: 'File update tidak ditemukan.' };
+    }
+    const openErr = await shell.openPath(safePath);
+    if (openErr) {
+      return { ok: false, error: openErr };
+    }
+    setTimeout(() => {
+      app.quit();
+    }, 700);
+    return { ok: true };
+  }
+);
+
 ipcMain.handle('paijo:show-item-in-folder', async (_event, filePath: string) => {
-  if (filePath && fs.existsSync(filePath)) {
-    shell.showItemInFolder(filePath);
+  const safePath = resolveSafeDownloadedUpdatePath(filePath);
+  if (safePath && fs.existsSync(safePath)) {
+    shell.showItemInFolder(safePath);
     return true;
   }
   return false;
@@ -501,7 +579,7 @@ ipcMain.handle(
       const rawUrl = String(payload?.url || '').trim();
       const targetUrl = rawUrl.startsWith('/') ? new URL(rawUrl, localServerOrigin).toString() : rawUrl;
       const parsed = new URL(targetUrl);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || isBlockedPrivateDownloadUrl(parsed)) {
         throw new Error('URL unduhan update tidak valid.');
       }
 
@@ -512,7 +590,14 @@ ipcMain.handle(
               if (!s) return '';
               return s.startsWith('/') ? new URL(s, localServerOrigin).toString() : s;
             })
-            .filter((u) => /^https?:\/\//i.test(u))
+            .filter((u) => {
+              try {
+                const fu = new URL(u);
+                return (fu.protocol === 'https:' || fu.protocol === 'http:') && !isBlockedPrivateDownloadUrl(fu);
+              } catch {
+                return false;
+              }
+            })
         : [];
       const urlList = Array.from(new Set([targetUrl, ...fallbackUrls]));
 
@@ -520,9 +605,12 @@ ipcMain.handle(
         payload?.filename ||
         decodeURIComponent(path.basename(parsed.pathname) || 'Paijo-Clip-Update.exe');
       const safeFilename = (rawName.replace(/[\\/:*?"<>|]/g, '-') || 'Paijo-Clip-Update.exe').slice(0, 120);
-      const downloadsDir = app.getPath('downloads');
+      const downloadsDir = path.resolve(app.getPath('downloads'));
       await fs.promises.mkdir(downloadsDir, { recursive: true });
-      const finalPath = path.join(downloadsDir, safeFilename);
+      const finalPath = path.resolve(downloadsDir, safeFilename);
+      if (!finalPath.startsWith(downloadsDir + path.sep)) {
+        throw new Error('Nama file update tidak valid.');
+      }
       const serverSha256 = String(payload?.sha256 || '').trim().toLowerCase() || undefined;
 
       const dlResult =
@@ -705,6 +793,10 @@ async function tryFindIdenticalLocalFileAsync(
   return null;
 }
 
+ipcMain.handle('paijo:get-install-variant', () => {
+  return detectDesktopInstallVariant();
+});
+
 ipcMain.handle('paijo:ota-get-state', () => {
   const activeVersion = activeOtaMeta?.version || packagedVersion;
   const canRollback = Boolean(
@@ -715,6 +807,7 @@ ipcMain.handle('paijo:ota-get-state', () => {
   return {
     packagedVersion,
     activeVersion,
+    installVariant: detectDesktopInstallVariant(),
     otaActive: Boolean(activeOtaMeta && activeDistDir === otaCurrentDir),
     sourceOrigin: getSavedOtaSourceOrigin(),
     appliedAt: activeOtaMeta?.appliedAt,

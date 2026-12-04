@@ -304,22 +304,36 @@ export function createApiApp(): express.Express {
     return '';
   }
 
-  function resolveDesktopGithubRepo(overrideRepo?: string): string {
-    const candidates = [
+  const DEFAULT_DESKTOP_GITHUB_REPOS = [
+    'danendrapradana42-star/paijo-clipper',
+    'danendrapradana42-star/paijo-clip-v2-',
+  ];
+
+  function resolveDesktopGithubRepoCandidates(overrideRepo?: string): string[] {
+    const rawCandidates = [
       extractGithubRepoFromUrl(overrideRepo || ''),
       process.env.DESKTOP_GITHUB_REPO || '',
       process.env.VITE_DESKTOP_GITHUB_REPO || '',
+      process.env.GITHUB_REPOSITORY || '',
       process.env.VERCEL_GIT_REPO_OWNER && process.env.VERCEL_GIT_REPO_SLUG
         ? `${process.env.VERCEL_GIT_REPO_OWNER}/${process.env.VERCEL_GIT_REPO_SLUG}`
         : '',
+      ...DEFAULT_DESKTOP_GITHUB_REPOS,
     ];
-    for (const raw of candidates) {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of rawCandidates) {
       const clean = String(raw || '').trim();
-      if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean)) {
-        return clean;
+      if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean) && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        out.push(clean);
       }
     }
-    return '';
+    return out;
+  }
+
+  function resolveDesktopGithubRepo(overrideRepo?: string): string {
+    return resolveDesktopGithubRepoCandidates(overrideRepo)[0] || '';
   }
 
   function scanLocalDesktopArtifacts(): DesktopArtifactEntry[] {
@@ -678,15 +692,18 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const effectiveRepo = resolveDesktopGithubRepo(explicitRepo || packageUrlHint);
+    const repoCandidates = explicitRepo
+      ? [explicitRepo]
+      : resolveDesktopGithubRepoCandidates(packageUrlHint);
+    const effectiveRepo = repoCandidates[0] || '';
 
-    if (effectiveRepo) {
-      const gh = await fetchGithubDesktopArtifacts(effectiveRepo);
+    for (const repoCandidate of repoCandidates) {
+      const gh = await fetchGithubDesktopArtifacts(repoCandidate);
       if (gh.releaseUrl || gh.artifacts.length > 0) {
         const updateAvailable = compareSemver(gh.version, clientVersion) > 0;
         res.json({
           source: 'github',
-          repo: effectiveRepo,
+          repo: repoCandidate,
           clientVersion,
           serverVersion: currentVersion,
           latestVersion: gh.version,
@@ -700,12 +717,13 @@ export function createApiApp(): express.Express {
         });
         return;
       }
-      if (explicitRepo) {
-        res.status(404).json({
-          error: `Rilis resmi tidak ditemukan pada repositori "${explicitRepo}".`,
-        });
-        return;
-      }
+    }
+
+    if (explicitRepo) {
+      res.status(404).json({
+        error: `Rilis resmi tidak ditemukan pada repositori "${explicitRepo}".`,
+      });
+      return;
     }
 
     const merged = await resolveMergedDesktopArtifacts(effectiveRepo || undefined);
@@ -722,14 +740,20 @@ export function createApiApp(): express.Express {
     ) {
       try {
         const u = new URL(remoteOriginCandidate);
-        const host = u.hostname.toLowerCase();
-        const isLocalOrGithub =
+        const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        const isLocalOrPrivate =
           host === 'localhost' ||
-          host === '127.0.0.1' ||
           host === '0.0.0.0' ||
+          host === '::1' ||
           host.endsWith('.local') ||
-          host === 'github.com';
-        if (!isLocalOrGithub) {
+          host === 'github.com' ||
+          host.startsWith('127.') ||
+          host.startsWith('10.') ||
+          host.startsWith('192.168.') ||
+          host.startsWith('169.254.') ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+          /^(fc|fd|fe80:)/i.test(host);
+        if (!isLocalOrPrivate) {
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), 5000);
           const remoteRes = await fetch(`${u.origin}/api/desktop/info`, {

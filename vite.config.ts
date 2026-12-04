@@ -14,6 +14,7 @@ function detectBuildGithubRepo(): string {
   const fromEnv = [
     process.env.DESKTOP_GITHUB_REPO || '',
     process.env.VITE_DESKTOP_GITHUB_REPO || '',
+    process.env.GITHUB_REPOSITORY || '',
     process.env.VERCEL_GIT_REPO_OWNER && process.env.VERCEL_GIT_REPO_SLUG
       ? `${process.env.VERCEL_GIT_REPO_OWNER}/${process.env.VERCEL_GIT_REPO_SLUG}`
       : '',
@@ -34,7 +35,7 @@ function detectBuildGithubRepo(): string {
   } catch {
     // Ignore when .git or remote.origin.url is absent
   }
-  return '';
+  return 'danendrapradana42-star/paijo-clipper';
 }
 
 function detectBuildWebOrigin(): string {

@@ -16,12 +16,19 @@ import { AiApiKeyModal } from './components/AiApiKeyBox';
 import { AiVideoView } from './components/AiVideoView';
 import { ApiKeysView } from './components/ApiKeysView';
 import { DesktopDownloadView } from './components/DesktopDownloadView';
+import { DesktopUpdatePopupModal } from './components/DesktopUpdatePopupModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExportsView } from './components/ExportsView';
 import { HomeView } from './components/HomeView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { StudioView } from './components/StudioView';
 import { CLIENT_APP_VERSION, UpdatesView } from './components/UpdatesView';
+import {
+  checkDesktopGithubOrServerUpdate,
+  getSkippedUpdateVersion,
+  setSkippedUpdateVersion,
+  type AppUpdateCheckResult,
+} from './utils/desktopUpdater';
 import { LanguageSelector, useTranslation } from './i18n/LanguageContext';
 import { localizeServerMessage } from './i18n/serverMessageLocalizer';
 import type {
@@ -33,6 +40,7 @@ import type {
   ClipCandidate,
   ClipPeakThumbnail,
   ClipSegment,
+  DesktopInstallVariant,
   ExportFormat,
   ExportResolution,
   ExportedClipRecord,
@@ -184,6 +192,18 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [availableUpdateVer, setAvailableUpdateVer] = useState<string | null>(null);
+  const [desktopActiveVersion, setDesktopActiveVersion] = useState<string>(CLIENT_APP_VERSION);
+  const [desktopVariant, setDesktopVariant] = useState<DesktopInstallVariant>('installer');
+  const [githubCheckResult, setGithubCheckResult] = useState<AppUpdateCheckResult | null>(null);
+  const [otaUpdateAvailable, setOtaUpdateAvailable] = useState(false);
+  const [otaLatestVer, setOtaLatestVer] = useState('');
+  const [updatePopupOpen, setUpdatePopupOpen] = useState(false);
+  const dismissedSessionVerRef = useRef<string | null>(null);
+  const pendingUpdatePopupRef = useRef(false);
+  const lastAutoCheckAtRef = useRef(0);
+  const desktopActiveVersionRef = useRef(CLIENT_APP_VERSION);
+  const exportingRef = useRef(false);
+  const batchRunningRef = useRef(false);
   const byokConfig = useByokAiConfig();
   const [desktopCloudConfig, setDesktopCloudConfig] = useState<DesktopCloudConfigSummary | null>(null);
 
@@ -350,6 +370,103 @@ export default function App() {
     message: string;
   }>(() => ({ reachable: false, offline: false, message: t('app.firestoreChecking') }));
 
+  const maybeTriggerDesktopUpdatePopup = useCallback(
+    (candidateVersion: string | null | undefined) => {
+      if (!isRunningDesktop || !candidateVersion) return;
+      const skipped = getSkippedUpdateVersion();
+      if (skipped && compareVersions(candidateVersion, skipped) <= 0) return;
+      if (dismissedSessionVerRef.current === candidateVersion) return;
+      if (exportingRef.current || batchRunningRef.current) {
+        pendingUpdatePopupRef.current = true;
+        return;
+      }
+      pendingUpdatePopupRef.current = false;
+      setUpdatePopupOpen(true);
+    },
+    [isRunningDesktop]
+  );
+
+  const runDesktopAndGithubUpdateCheck = useCallback(
+    async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastAutoCheckAtRef.current < 10 * 60 * 1000) return;
+      lastAutoCheckAtRef.current = now;
+
+      let activeVer = CLIENT_APP_VERSION;
+      if (isRunningDesktop && window.paijoDesktop?.getOtaState) {
+        try {
+          const otaState = await window.paijoDesktop.getOtaState();
+          if (
+            otaState?.activeVersion &&
+            compareVersions(otaState.activeVersion, CLIENT_APP_VERSION) >= 0
+          ) {
+            activeVer = otaState.activeVersion;
+          }
+          if (otaState?.installVariant === 'portable' || otaState?.installVariant === 'installer') {
+            setDesktopVariant(otaState.installVariant);
+          }
+        } catch {
+          // ignore
+        }
+      } else if (isRunningDesktop && window.paijoDesktop?.getInstallVariant) {
+        try {
+          const v = await window.paijoDesktop.getInstallVariant();
+          if (v === 'portable' || v === 'installer') setDesktopVariant(v);
+        } catch {
+          // ignore
+        }
+      }
+      desktopActiveVersionRef.current = activeVer;
+      setDesktopActiveVersion(activeVer);
+
+      let highestFound: string | null = null;
+
+      if (isRunningDesktop && window.paijoDesktop?.checkDirectAppUpdate) {
+        try {
+          const otaRes = await window.paijoDesktop.checkDirectAppUpdate();
+          if (
+            otaRes?.ok &&
+            otaRes.updateAvailable &&
+            otaRes.latestVersion &&
+            compareVersions(otaRes.latestVersion, activeVer) > 0
+          ) {
+            setOtaUpdateAvailable(true);
+            setOtaLatestVer(otaRes.latestVersion);
+            highestFound = otaRes.latestVersion;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const ghRes = await checkDesktopGithubOrServerUpdate({
+        clientVersion: activeVer,
+      });
+      if (ghRes) {
+        setGithubCheckResult(ghRes);
+        if (
+          ghRes.updateAvailable &&
+          ghRes.latestVersion &&
+          compareVersions(ghRes.latestVersion, activeVer) > 0
+        ) {
+          if (!highestFound || compareVersions(ghRes.latestVersion, highestFound) > 0) {
+            highestFound = ghRes.latestVersion;
+          }
+        }
+      }
+
+      if (highestFound) {
+        setAvailableUpdateVer((prev) =>
+          prev && compareVersions(prev, highestFound!) >= 0 ? prev : highestFound!
+        );
+        if (isRunningDesktop) {
+          maybeTriggerDesktopUpdatePopup(highestFound);
+        }
+      }
+    },
+    [isRunningDesktop, maybeTriggerDesktopUpdatePopup]
+  );
+
   // Test Firestore connection on startup & listen to Firebase Auth state
   useEffect(() => {
     testFirestoreConnection().then(setFirestoreStatus);
@@ -365,10 +482,11 @@ export default function App() {
 
     const unsubReleases = subscribePublishedReleases((list) => {
       const latest = list[0];
-      if (latest && compareVersions(latest.version, CLIENT_APP_VERSION) > 0) {
-        setAvailableUpdateVer(latest.version);
-      } else {
-        setAvailableUpdateVer(null);
+      const baseVer = desktopActiveVersionRef.current || CLIENT_APP_VERSION;
+      if (latest && compareVersions(latest.version, baseVer) > 0) {
+        setAvailableUpdateVer((prev) =>
+          prev && compareVersions(prev, latest.version) >= 0 ? prev : latest.version
+        );
       }
       if (isRunningDesktop && latest?.packageUrl && /^https?:\/\//i.test(latest.packageUrl)) {
         try {
@@ -377,8 +495,20 @@ export default function App() {
             window.paijoDesktop
               ?.checkDirectAppUpdate?.({ origin: u.origin })
               .then((otaRes) => {
-                if (otaRes?.ok && otaRes.updateAvailable && otaRes.latestVersion) {
-                  setAvailableUpdateVer(otaRes.latestVersion);
+                if (
+                  otaRes?.ok &&
+                  otaRes.updateAvailable &&
+                  otaRes.latestVersion &&
+                  compareVersions(otaRes.latestVersion, baseVer) > 0
+                ) {
+                  setOtaUpdateAvailable(true);
+                  setOtaLatestVer(otaRes.latestVersion);
+                  setAvailableUpdateVer((prev) =>
+                    prev && compareVersions(prev, otaRes.latestVersion!) >= 0
+                      ? prev
+                      : otaRes.latestVersion!
+                  );
+                  maybeTriggerDesktopUpdatePopup(otaRes.latestVersion);
                 }
               })
               .catch(() => {});
@@ -387,53 +517,26 @@ export default function App() {
       }
     });
 
+    void runDesktopAndGithubUpdateCheck(true);
+
+    let intervalId: number | undefined;
+    const onFocus = () => {
+      void runDesktopAndGithubUpdateCheck(false);
+    };
     if (isRunningDesktop) {
-      window.paijoDesktop
-        ?.checkDirectAppUpdate?.()
-        .then((otaRes) => {
-          if (otaRes?.ok && otaRes.updateAvailable && otaRes.latestVersion) {
-            setAvailableUpdateVer(otaRes.latestVersion);
-          }
-        })
-        .catch(() => {});
+      intervalId = window.setInterval(() => {
+        void runDesktopAndGithubUpdateCheck(true);
+      }, 30 * 60 * 1000);
+      window.addEventListener('focus', onFocus);
     }
-
-    const savedRepo = (() => {
-      try {
-        return localStorage.getItem('autoclipper.update.githubRepo') || '';
-      } catch {
-        return '';
-      }
-    })().trim();
-    const autoRepo =
-      String(
-        import.meta.env.VITE_AUTO_GITHUB_REPO || import.meta.env.VITE_DESKTOP_GITHUB_REPO || ''
-      ).trim() || savedRepo;
-
-    fetch('/api/app/check-update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      cache: 'no-store',
-      body: JSON.stringify({
-        clientVersion: CLIENT_APP_VERSION,
-        githubRepo: isRunningDesktop ? undefined : autoRepo || undefined,
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { updateAvailable?: boolean; latestVersion?: string } | null) => {
-        if (data?.updateAvailable && data.latestVersion) {
-          setAvailableUpdateVer((prev) =>
-            prev && compareVersions(prev, data.latestVersion!) >= 0 ? prev : data.latestVersion!
-          );
-        }
-      })
-      .catch(() => {});
 
     return () => {
       unsubAuth();
       unsubReleases();
+      if (intervalId !== undefined) window.clearInterval(intervalId);
+      if (isRunningDesktop) window.removeEventListener('focus', onFocus);
     };
-  }, []);
+  }, [isRunningDesktop, maybeTriggerDesktopUpdatePopup, runDesktopAndGithubUpdateCheck, t]);
 
   // Desktop (.exe) must never stay on web-only Download App view
   useEffect(() => {
@@ -498,13 +601,18 @@ export default function App() {
     };
   }, []);
 
-  // Keep Windows desktop awake during active clip/batch exports
+  // Keep Windows desktop awake during active clip/batch exports & show deferred update popup afterwards
   useEffect(() => {
+    exportingRef.current = exporting;
+    batchRunningRef.current = batchRunning;
     window.paijoDesktop?.setRenderActive?.(exporting || batchRunning);
+    if (!exporting && !batchRunning && pendingUpdatePopupRef.current && availableUpdateVer) {
+      maybeTriggerDesktopUpdatePopup(availableUpdateVer);
+    }
     return () => {
       window.paijoDesktop?.setRenderActive?.(false);
     };
-  }, [exporting, batchRunning]);
+  }, [exporting, batchRunning, availableUpdateVer, maybeTriggerDesktopUpdatePopup]);
 
   const handleChangeCaptionSettings = useCallback((patch: Partial<CaptionSettings>) => {
     setCaptionSettings((prev) => ({ ...prev, ...patch }));
@@ -2842,7 +2950,7 @@ export default function App() {
                     availableUpdateVer ? 'font-bold text-[#c7ff55]' : 'text-[#8ca3cf]'
                   }`}
                 >
-                  v{availableUpdateVer || CLIENT_APP_VERSION}
+                  v{availableUpdateVer || desktopActiveVersion}
                 </span>
               </button>
             </div>
@@ -3453,6 +3561,57 @@ export default function App() {
           onClose={() => setApiKeyModalOpen(false)}
           onStatusMessage={setStatusMessage}
         />
+        {isRunningDesktop && (
+          <DesktopUpdatePopupModal
+            open={updatePopupOpen}
+            currentVersion={desktopActiveVersion}
+            latestVersion={
+              availableUpdateVer ||
+              githubCheckResult?.latestVersion ||
+              otaLatestVer ||
+              desktopActiveVersion
+            }
+            installedVariant={desktopVariant}
+            githubCheck={githubCheckResult}
+            otaAvailable={otaUpdateAvailable}
+            otaLatestVersion={otaLatestVer || undefined}
+            onDismissLater={() => {
+              const ver =
+                availableUpdateVer || githubCheckResult?.latestVersion || otaLatestVer;
+              if (ver) dismissedSessionVerRef.current = ver;
+              pendingUpdatePopupRef.current = false;
+              setUpdatePopupOpen(false);
+            }}
+            onSkipVersion={(ver) => {
+              setSkippedUpdateVersion(ver);
+              dismissedSessionVerRef.current = ver;
+              pendingUpdatePopupRef.current = false;
+              setUpdatePopupOpen(false);
+            }}
+            onOpenUpdatesView={() => {
+              const ver =
+                availableUpdateVer || githubCheckResult?.latestVersion || otaLatestVer;
+              if (ver) dismissedSessionVerRef.current = ver;
+              pendingUpdatePopupRef.current = false;
+              setUpdatePopupOpen(false);
+              setView('updates');
+            }}
+            onApplyOta={
+              otaUpdateAvailable && window.paijoDesktop?.applyDirectAppUpdate
+                ? async () => {
+                    const res = await window.paijoDesktop?.applyDirectAppUpdate?.();
+                    if (res?.ok) {
+                      setUpdatePopupOpen(false);
+                      window.paijoDesktop?.reloadApp?.();
+                    } else {
+                      setUpdatePopupOpen(false);
+                      setView('updates');
+                    }
+                  }
+                : undefined
+            }
+          />
+        )}
       </div>
     </ErrorBoundary>
   );

@@ -275,9 +275,12 @@ export interface PaijoOtaProgress {
   error?: string;
 }
 
+export type DesktopInstallVariant = 'installer' | 'portable';
+
 export interface PaijoOtaState {
   packagedVersion: string;
   activeVersion: string;
+  installVariant?: DesktopInstallVariant;
   otaActive: boolean;
   sourceOrigin: string;
   appliedAt?: string;
@@ -314,7 +317,9 @@ export interface PaijoDesktopBridge {
     cb: (progress: PaijoUpdateDownloadProgress) => void
   ) => () => void;
   openDownloadedUpdate?: (filePath: string) => Promise<string>;
+  launchInstallerAndQuit?: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   showItemInFolder?: (filePath: string) => Promise<boolean>;
+  getInstallVariant?: () => Promise<DesktopInstallVariant>;
   getOtaState?: () => Promise<PaijoOtaState>;
   setOtaSourceOrigin?: (origin: string) => Promise<{ ok: boolean; origin?: string; error?: string }>;
   checkDirectAppUpdate?: (payload?: { origin?: string }) => Promise<PaijoOtaCheckResult>;

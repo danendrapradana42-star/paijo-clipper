@@ -20,8 +20,11 @@ contextBridge.exposeInMainWorld('paijoDesktop', {
   },
   openDownloadedUpdate: (filePath: string) =>
     ipcRenderer.invoke('paijo:open-downloaded-update', filePath),
+  launchInstallerAndQuit: (filePath: string) =>
+    ipcRenderer.invoke('paijo:launch-installer-and-quit', filePath),
   showItemInFolder: (filePath: string) =>
     ipcRenderer.invoke('paijo:show-item-in-folder', filePath),
+  getInstallVariant: () => ipcRenderer.invoke('paijo:get-install-variant'),
   getOtaState: () => ipcRenderer.invoke('paijo:ota-get-state'),
   setOtaSourceOrigin: (origin: string) => ipcRenderer.invoke('paijo:ota-set-source', origin),
   checkDirectAppUpdate: (payload?: { origin?: string }) =>

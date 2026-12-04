@@ -1697,6 +1697,62 @@ const RULES: ServerMessageRule[] = [
         zh: '已阻止内部元数据地址访问。',
       }),
   },
+  {
+    pattern: /^URL unduhan update tidak valid\.?$/i,
+    translate: (_m, loc) =>
+      pick(loc, {
+        id: 'URL unduhan update tidak valid.',
+        en: 'Invalid update download URL.',
+        es: 'URL de descarga de actualización no válida.',
+        pt: 'URL de download da atualização inválida.',
+        fr: 'URL de téléchargement de mise à jour invalide.',
+        ja: '更新ダウンロード URL が無効です。',
+        ko: '유효하지 않은 업데이트 다운로드 URL입니다.',
+        zh: '更新下载链接无效。',
+      }),
+  },
+  {
+    pattern: /^Nama file update tidak valid\.?$/i,
+    translate: (_m, loc) =>
+      pick(loc, {
+        id: 'Nama file update tidak valid.',
+        en: 'Invalid update filename.',
+        es: 'Nombre de archivo de actualización no válido.',
+        pt: 'Nome do arquivo de atualização inválido.',
+        fr: 'Nom de fichier de mise à jour invalide.',
+        ja: '更新ファイル名が無効です。',
+        ko: '유효하지 않은 업데이트 파일 이름입니다.',
+        zh: '更新文件名无效。',
+      }),
+  },
+  {
+    pattern: /^File update tidak ditemukan\.?$/i,
+    translate: (_m, loc) =>
+      pick(loc, {
+        id: 'File update tidak ditemukan.',
+        en: 'Update file not found.',
+        es: 'No se encontró el archivo de actualización.',
+        pt: 'Arquivo de atualização não encontrado.',
+        fr: 'Fichier de mise à jour introuvable.',
+        ja: '更新ファイルが見つかりません。',
+        ko: '업데이트 파일을 찾을 수 없습니다.',
+        zh: '未找到更新文件。',
+      }),
+  },
+  {
+    pattern: /^Unduhan pembaruan lain sedang berlangsung\.?$/i,
+    translate: (_m, loc) =>
+      pick(loc, {
+        id: 'Unduhan pembaruan lain sedang berlangsung.',
+        en: 'Another update download is already in progress.',
+        es: 'Ya hay otra descarga de actualización en curso.',
+        pt: 'Outro download de atualização já está em andamento.',
+        fr: 'Un autre téléchargement de mise à jour est déjà en cours.',
+        ja: '別の更新ダウンロードがすでに進行中です。',
+        ko: '다른 업데이트 다운로드가 이미 진행 중입니다.',
+        zh: '另一项更新下载正在进行中。',
+      }),
+  },
 ];
 
 /**

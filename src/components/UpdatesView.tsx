@@ -45,6 +45,13 @@ import {
   type ReleaseStatus,
   type UpdateType,
 } from '../utils/firestoreSync';
+import {
+  checkDesktopGithubOrServerUpdate,
+  filterArtifactsForInstalledDesktop,
+  getAutoConfiguredGithubRepo,
+  sanitizeExternalHttpUrl,
+} from '../utils/desktopUpdater';
+import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
 
 export const CLIENT_APP_VERSION = '1.6.5';
 
@@ -136,7 +143,7 @@ export function UpdatesView({
   onSignOutGoogle,
   onBackHome,
 }: UpdatesViewProps) {
-  const { t, bcp47 } = useTranslation();
+  const { t, locale, bcp47 } = useTranslation();
 
   const changelog = useMemo(
     () => [
@@ -378,14 +385,14 @@ export function UpdatesView({
         setDlStage('error');
         setDlSpeedBps(0);
         setDownloadingArtId(null);
-        setDlError(prog.error || t('updates.dlUpdateFailed'));
+        setDlError(localizeServerMessage(prog.error, locale) || t('updates.dlUpdateFailed'));
       }
     });
     return () => {
       if (unsub) unsub();
       webDownloadAbortRef.current?.abort();
     };
-  }, [t]);
+  }, [locale, t]);
 
   // Load Desktop OTA state & listen to real-time in-app OTA progress
   useEffect(() => {
@@ -410,7 +417,7 @@ export function UpdatesView({
         setOtaRunning(false);
       } else if (prog.stage === 'error') {
         setOtaRunning(false);
-        setOtaError(prog.error || t('updates.otaErrorFallback'));
+        setOtaError(localizeServerMessage(prog.error, locale) || t('updates.otaErrorFallback'));
       }
     });
 
@@ -418,7 +425,7 @@ export function UpdatesView({
       active = false;
       if (unsubOta) unsubOta();
     };
-  }, [isRunningDesktop, t]);
+  }, [isRunningDesktop, locale, t]);
 
   // Subscribe to published updates in Firestore
   useEffect(() => {
@@ -454,9 +461,14 @@ export function UpdatesView({
     };
   }, [isDeveloperAdmin]);
 
+  const activeClientVersion =
+    otaState?.activeVersion && compareVersions(otaState.activeVersion, CLIENT_APP_VERSION) >= 0
+      ? otaState.activeVersion
+      : CLIENT_APP_VERSION;
+
   const latestCloudPublished = publishedReleases[0] || null;
   const cloudUpdateAvailable = Boolean(
-    latestCloudPublished && compareVersions(latestCloudPublished.version, CLIENT_APP_VERSION) > 0
+    latestCloudPublished && compareVersions(latestCloudPublished.version, activeClientVersion) > 0
   );
 
   const resolvedOtaOrigin = useMemo(() => {
@@ -490,15 +502,15 @@ export function UpdatesView({
         const res = await window.paijoDesktop.checkDirectAppUpdate({ origin: targetOrigin });
         setOtaCheckResult(res);
         if (!res.ok && res.error) {
-          setOtaError(res.error);
+          setOtaError(localizeServerMessage(res.error, locale));
         }
       } catch (err) {
-        setOtaError(err instanceof Error ? err.message : String(err));
+        setOtaError(localizeServerMessage(err instanceof Error ? err.message : String(err), locale));
       } finally {
         setOtaChecking(false);
       }
     },
-    [isRunningDesktop, resolvedOtaOrigin]
+    [isRunningDesktop, locale, resolvedOtaOrigin]
   );
 
   const handleApplyDirectOta = async () => {
@@ -518,7 +530,7 @@ export function UpdatesView({
       const res = await window.paijoDesktop.applyDirectAppUpdate({ origin: targetOrigin });
       if (!res.ok) {
         if (!/dibatalkan|cancel/i.test(res.error || '')) {
-          setOtaError(res.error || t('updates.otaApplyFailed'));
+          setOtaError(localizeServerMessage(res.error, locale) || t('updates.otaApplyFailed'));
         }
         setOtaRunning(false);
         return;
@@ -554,7 +566,7 @@ export function UpdatesView({
           await handleCheckDirectOta(resolvedOtaOrigin);
         }
 
-        const cleanRepo = useGithub ? githubRepo.trim() : '';
+        const cleanRepo = githubRepo.trim();
         if (useGithub && !cleanRepo) {
           setErrorMsg(t('updates.githubRepoRequired'));
           return;
@@ -565,40 +577,33 @@ export function UpdatesView({
           } catch {}
         }
 
-        const autoRepo = useGithub
-          ? String(
-              import.meta.env.VITE_AUTO_GITHUB_REPO || import.meta.env.VITE_DESKTOP_GITHUB_REPO || ''
-            ).trim()
-          : '';
-
-        const res = await fetch('/api/app/check-update', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          cache: 'no-store',
-          body: JSON.stringify({
-            clientVersion: CLIENT_APP_VERSION,
-            githubRepo: cleanRepo || autoRepo || undefined,
-            packageUrl: !useGithub ? latestCloudPublished?.packageUrl || undefined : undefined,
-          }),
+        const targetRepo = cleanRepo || getAutoConfiguredGithubRepo();
+        const data = await checkDesktopGithubOrServerUpdate({
+          clientVersion: activeClientVersion,
+          githubRepo: targetRepo || undefined,
+          packageUrl: !useGithub ? latestCloudPublished?.packageUrl || undefined : undefined,
         });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || t('updates.checkFailed'));
+        if (!data) {
+          throw new Error(t('updates.checkFailed'));
         }
         setCheckResult(data as UpdateCheckResult);
         await loadServerVersion();
       } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
+        setErrorMsg(
+          localizeServerMessage(err instanceof Error ? err.message : String(err), locale)
+        );
       } finally {
         setChecking(false);
       }
     },
     [
+      activeClientVersion,
       githubRepo,
       handleCheckDirectOta,
       isRunningDesktop,
       latestCloudPublished?.packageUrl,
       loadServerVersion,
+      locale,
       resolvedOtaOrigin,
       t,
     ]
@@ -642,7 +647,7 @@ export function UpdatesView({
       if (!res.ok) {
         if (!/dibatalkan|cancel/i.test(res.error || '')) {
           setDlStage('error');
-          setDlError(res.error || t('updates.dlUpdateFailed'));
+          setDlError(localizeServerMessage(res.error, locale) || t('updates.dlUpdateFailed'));
         } else {
           setDlStage('idle');
         }
@@ -655,9 +660,10 @@ export function UpdatesView({
       return;
     }
 
-    if (artifact.source === 'github' || (!artifact.sizeBytes && /^https?:\/\//i.test(artifact.downloadUrl))) {
+    const safeExternalUrl = sanitizeExternalHttpUrl(artifact.downloadUrl);
+    if (safeExternalUrl && (artifact.source === 'github' || !artifact.sizeBytes)) {
       const a = document.createElement('a');
-      a.href = artifact.downloadUrl;
+      a.href = safeExternalUrl;
       a.download = artifact.filename;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
@@ -789,20 +795,20 @@ export function UpdatesView({
     }
   };
 
-  const serverVersion = versionInfo?.version || CLIENT_APP_VERSION;
+  const serverVersion = versionInfo?.version || activeClientVersion;
   const serverHasNewer =
     Boolean(checkResult?.updateAvailable) ||
     cloudUpdateAvailable ||
-    (versionInfo?.version && compareVersions(versionInfo.version, CLIENT_APP_VERSION) > 0);
+    (versionInfo?.version && compareVersions(versionInfo.version, activeClientVersion) > 0);
 
   // Collect direct .exe update packages from server/GitHub check + Firestore published packageUrl
   const updateExeArtifacts = useMemo(() => {
     const out: DesktopArtifactInfo[] = [];
     const seenUrls = new Set<string>();
     const targetVer =
-      (latestCloudPublished && compareVersions(latestCloudPublished.version, CLIENT_APP_VERSION) > 0
+      (latestCloudPublished && compareVersions(latestCloudPublished.version, activeClientVersion) > 0
         ? latestCloudPublished.version
-        : checkResult?.latestVersion) || CLIENT_APP_VERSION;
+        : checkResult?.latestVersion) || activeClientVersion;
 
     const addArtifact = (art: DesktopArtifactInfo) => {
       if (!art.downloadUrl || seenUrls.has(art.downloadUrl)) return;
@@ -812,8 +818,8 @@ export function UpdatesView({
 
     const serverArtifacts = checkResult?.artifacts || [];
     for (const art of serverArtifacts) {
-      const artVer = art.version || checkResult?.latestVersion || CLIENT_APP_VERSION;
-      if (compareVersions(artVer, CLIENT_APP_VERSION) > 0 || checkResult?.updateAvailable) {
+      const artVer = art.version || checkResult?.latestVersion || activeClientVersion;
+      if (compareVersions(artVer, activeClientVersion) > 0 || checkResult?.updateAvailable) {
         addArtifact(art);
       }
     }
@@ -844,8 +850,13 @@ export function UpdatesView({
       });
     }
 
-    return out;
-  }, [checkResult, cloudUpdateAvailable, latestCloudPublished]);
+    const installedVariant = isRunningDesktop
+      ? otaState?.installVariant || 'installer'
+      : undefined;
+    return isRunningDesktop
+      ? filterArtifactsForInstalledDesktop(out, installedVariant)
+      : out;
+  }, [activeClientVersion, checkResult, cloudUpdateAvailable, isRunningDesktop, latestCloudPublished, otaState?.installVariant]);
 
   const dlProgressPct = dlTotalBytes > 0
     ? Math.min(100, Math.round((dlReceivedBytes / dlTotalBytes) * 100))
@@ -1151,11 +1162,23 @@ export function UpdatesView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.paijoDesktop?.openDownloadedUpdate?.(dlFilePath)}
+                      onClick={async () => {
+                        if (window.paijoDesktop?.launchInstallerAndQuit) {
+                          const res = await window.paijoDesktop.launchInstallerAndQuit(dlFilePath);
+                          if (!res.ok && res.error) {
+                            setDlStage('error');
+                            setDlError(localizeServerMessage(res.error, locale));
+                          }
+                        } else {
+                          await window.paijoDesktop?.openDownloadedUpdate?.(dlFilePath);
+                        }
+                      }}
                       className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-[#070e20] inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      {t('updates.runInstallerBtn')}
+                      {window.paijoDesktop?.launchInstallerAndQuit
+                        ? t('updates.runAndCloseBtn')
+                        : t('updates.runInstallerBtn')}
                     </button>
                   </div>
                 )}
@@ -1235,7 +1258,7 @@ export function UpdatesView({
                   <span>{t('updates.otaApplyVerBtn', { ver: latestCloudPublished.version })}</span>
                 </button>
               )}
-              {!isRunningDesktop && updateExeArtifacts.map((art) => (
+              {updateExeArtifacts.map((art) => (
                 <button
                   key={`${art.id}-${art.downloadUrl}`}
                   type="button"
@@ -1262,11 +1285,11 @@ export function UpdatesView({
                   {t('updates.applyNow')}
                 </button>
               )}
-              {latestCloudPublished.packageUrl && updateExeArtifacts.length === 0 && (
+              {sanitizeExternalHttpUrl(latestCloudPublished.packageUrl) && updateExeArtifacts.length === 0 && (
                 <a
-                  href={latestCloudPublished.packageUrl}
+                  href={sanitizeExternalHttpUrl(latestCloudPublished.packageUrl)!}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -1334,7 +1357,7 @@ export function UpdatesView({
                   </span>
                 ) : (
                   <span>
-                    {t('updates.upToDate')} (<span className="font-mono">v{CLIENT_APP_VERSION}</span>).
+                    {t('updates.upToDate')} (<span className="font-mono">v{activeClientVersion}</span>).
                   </span>
                 )}
               </div>
@@ -1350,7 +1373,7 @@ export function UpdatesView({
             )}
 
             <div className="flex flex-wrap items-center gap-2">
-              {!isRunningDesktop && checkResult.updateAvailable && updateExeArtifacts.map((art) => (
+              {checkResult.updateAvailable && updateExeArtifacts.map((art) => (
                 <button
                   key={`chk-${art.id}-${art.downloadUrl}`}
                   type="button"
@@ -1377,11 +1400,11 @@ export function UpdatesView({
                   {t('updates.applyServerNow')}
                 </button>
               )}
-              {!isRunningDesktop && checkResult.releaseUrl && (
+              {sanitizeExternalHttpUrl(checkResult.releaseUrl) && (
                 <a
-                  href={checkResult.releaseUrl}
+                  href={sanitizeExternalHttpUrl(checkResult.releaseUrl)!}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -1798,11 +1821,11 @@ export function UpdatesView({
                       </ul>
                     )}
 
-                    {rel.packageUrl && (
+                    {sanitizeExternalHttpUrl(rel.packageUrl) && (
                       <a
-                        href={rel.packageUrl}
+                        href={sanitizeExternalHttpUrl(rel.packageUrl)!}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-[11px] text-[#c7ff55] hover:underline"
                       >
                         <ExternalLink className="w-3 h-3" />
