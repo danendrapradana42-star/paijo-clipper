@@ -1,4 +1,5 @@
 import React from 'react';
+import { tActive } from '../i18n/translations';
 
 interface State {
   hasError: boolean;
@@ -14,7 +15,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: error?.message || 'Terjadi kesalahan pada tampilan aplikasi.',
+      message: error?.message || tActive('errorBoundary.defaultMsg'),
     };
   }
 
@@ -23,7 +24,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       return (
         <div className="min-h-screen bg-[#070e20] text-[#f1f5fc] flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-[#101d3d] border border-[#2a4173] rounded-xl p-6 space-y-4">
-            <h1 className="text-lg font-bold text-white">Studio mengalami gangguan tak terduga</h1>
+            <h1 className="text-lg font-bold text-white">{tActive('errorBoundary.title')}</h1>
             <p className="text-sm text-[#93a7cc] break-words">{this.state.message}</p>
             <button
               type="button"
@@ -32,7 +33,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               }}
               className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-sm font-bold transition-colors cursor-pointer"
             >
-              Pulihkan Studio
+              {tActive('errorBoundary.recover')}
             </button>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type { AudioEnvelopeData, ClipCandidate, SubtitleCue } from '../types/clipper';
 import { findGap } from './audioAnalyzer';
 import { formatClock } from './subtitles';
@@ -195,30 +196,30 @@ export function analyzeCues(
         let kw = 0;
         if (/[?？]/.test(text) || /\b(kenapa|bagaimana|gimana|apa|siapa|kapan)\b/.test(low)) {
           kw += 2;
-          reasons.push('Ada pertanyaan yang memberi hook.');
+          reasons.push(tActive('utils.clipHookQuestion'));
         }
         if (/\b(ternyata|tapi|tetapi|namun|padahal|justru|berbeda|sebaliknya)\b/.test(low)) {
           kw += 2;
-          reasons.push('Ada kontras atau perubahan arah cerita.');
+          reasons.push(tActive('utils.clipContrastReason'));
         }
         if (/\b(akhirnya|hasilnya|berhasil|gagal|terbukti|jadi|kesimpulannya)\b/.test(low)) {
           kw += 2;
-          reasons.push('Memuat hasil atau payoff.');
+          reasons.push(tActive('utils.clipPayoff'));
         }
         if (/\b(cara|tips|langkah|rahasia|trik|solusi|tutorial|pertama|kedua)\b/.test(low)) {
           kw += 1.5;
-          reasons.push('Memuat informasi praktis.');
+          reasons.push(tActive('utils.clipPractical'));
         }
         if (/\b\d+\b/.test(low)) {
           kw += 0.75;
-          reasons.push('Ada angka spesifik.');
+          reasons.push(tActive('utils.clipNumbers'));
         }
         if (kw < minKw) continue;
         const internal = sp[j] - sp[i];
         const edge = (Math.min(1, B[i]) + Math.min(1, B[j + 1])) / 2;
         const score = kw + 1.5 * edge - 1.5 * internal - (S[j].terminal || B[j + 1] >= 0.6 ? 0 : 1);
         if (internal === 0 && B[i] >= 0.45 && B[j + 1] >= 0.45) {
-          reasons.push('Awal dan akhir jatuh di jeda alami.');
+          reasons.push(tActive('utils.clipNaturalGap'));
         }
         const first = S.slice(i, j + 1).find((x) => x.text.length > 18)?.text || S[i].text;
         const finalStart = Math.round(st * 100) / 100;
@@ -247,7 +248,7 @@ export function analyzeCues(
     const duplicate = strong.some((x) => Math.abs(x.start - c.start) < 1 && Math.abs(x.end - c.end) < 1);
     if (!duplicate) {
       c.score -= 1.35;
-      c.reasons.push('Kandidat tambahan dengan kalimat utuh.');
+      c.reasons.push(tActive('utils.clipExtraFull'));
     }
   }
   expanded.sort((x, y) => y.score - x.score);
@@ -267,7 +268,7 @@ export function analyzeCues(
       const duplicate = strong.concat(expanded).some((x) => Math.abs(x.start - c.start) < 1 && Math.abs(x.end - c.end) < 1);
       if (!duplicate) {
         c.score -= 3;
-        c.reasons.push('Kandidat tambahan pada batas kalimat selesai.');
+        c.reasons.push(tActive('utils.clipExtraBoundary'));
       }
     }
     broad.sort((x, y) => y.score - x.score);
@@ -300,8 +301,8 @@ export function buildAudioEnvelopeClips(
         id: 'clip-1',
         start: 0,
         end: Math.round(duration * 100) / 100,
-        title: `Klip 1 · Bagian Utama (${formatClock(duration)})`,
-        reasons: ['Durasi video berada dalam rentang target klip; video utuh disiapkan dalam 9:16.'],
+        title: tActive('utils.clipMainTitle', { dur: formatClock(duration) }),
+        reasons: [tActive('utils.clipMainReason')],
         quote: '',
         score: 1,
         selected: true,
@@ -348,10 +349,10 @@ export function buildAudioEnvelopeClips(
       id: `clip-${idx}`,
       start: st,
       end: en,
-      title: `Klip ${idx} · Segmen ${formatClock(st)}–${formatClock(en)}`,
+      title: tActive('utils.clipSegTitle', { idx, range: `${formatClock(st)}–${formatClock(en)}` }),
       reasons: [
-        (usedGap ? 'Pemotongan tepat di jeda hening/napas audio.' : 'Pemotongan otomatis sesuai durasi target.') +
-          (options.audioEnv ? ` Kepadatan suara ±${Math.round(activity * 100)}%.` : ''),
+        (usedGap ? tActive('utils.clipGapReason') : tActive('utils.clipAutoReason')) +
+          (options.audioEnv ? tActive('utils.clipVoiceDensity', { pct: Math.round(activity * 100) }) : ''),
       ],
       quote: '',
       score: usedGap ? 1 + activity : activity,
@@ -369,7 +370,7 @@ export function buildAudioEnvelopeClips(
   return picked.map((c, i) => ({
     ...c,
     id: `clip-${i + 1}`,
-    title: `Klip ${i + 1} · Segmen ${formatClock(c.start)}–${formatClock(c.end)}`,
+    title: tActive('utils.clipSegTitle', { idx: i + 1, range: `${formatClock(c.start)}–${formatClock(c.end)}` }),
   }));
 }
 

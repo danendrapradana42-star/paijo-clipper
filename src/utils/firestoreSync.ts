@@ -14,6 +14,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from './firebase';
+import { tActive } from '../i18n/translations';
 
 export const DEVELOPER_ADMIN_EMAIL = 'danendrapradana44@gmail.com';
 
@@ -98,7 +99,7 @@ function mapReleaseDoc(id: string, d: Record<string, unknown>): AppReleaseDoc {
     baseVersion: String(d.baseVersion || '1.6.5'),
     updateType: d.updateType === 'major' ? 'major' : 'minor',
     status: d.status === 'published' ? 'published' : 'developing',
-    title: String(d.title || 'Pembaruan Paijo Clip'),
+    title: String(d.title || tActive('utils.fsDefaultTitle')),
     releaseNotes: String(d.releaseNotes || ''),
     changes: rawChanges
       .slice(0, 20)
@@ -170,7 +171,7 @@ export async function saveAppReleaseToFirestore(
 ): Promise<string> {
   const cleanVersion = params.version.trim();
   if (!isValidSemver(cleanVersion)) {
-    throw new Error('Format versi harus X.Y.Z (contoh: 1.6.6 atau 1.7.0).');
+    throw new Error(tActive('updates.verInvalid'));
   }
   const cleanBase = isValidSemver(params.baseVersion.trim()) ? params.baseVersion.trim() : '1.6.5';
   const safeId = (params.releaseId || versionToReleaseDocId(cleanVersion))
@@ -186,15 +187,17 @@ export async function saveAppReleaseToFirestore(
     .filter(Boolean)
     .slice(0, 20);
 
+  const defaultRelTitle = tActive('utils.fsReleaseTitle', { ver: cleanVersion });
+  const defaultRelNotes = tActive('utils.fsReleaseNoteFallback', { ver: cleanVersion });
   const mutableFields = {
     version: cleanVersion.slice(0, 24),
     baseVersion: cleanBase.slice(0, 24),
     updateType: params.updateType === 'major' ? 'major' : 'minor',
     status: params.status === 'published' ? 'published' : 'developing',
-    title: String(params.title || `Rilis v${cleanVersion}`).trim().slice(0, 160) || `Rilis v${cleanVersion}`,
+    title: String(params.title || defaultRelTitle).trim().slice(0, 160) || defaultRelTitle,
     releaseNotes:
-      String(params.releaseNotes || `Pembaruan aplikasi v${cleanVersion}`).trim().slice(0, 2000) ||
-      `Pembaruan aplikasi v${cleanVersion}`,
+      String(params.releaseNotes || defaultRelNotes).trim().slice(0, 2000) ||
+      defaultRelNotes,
     changes: cleanChanges,
     packageUrl: String(params.packageUrl || '').trim().slice(0, 500),
     buildTarget: String(params.buildTarget || 'web').trim().slice(0, 40) || 'web',

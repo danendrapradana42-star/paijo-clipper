@@ -1,4 +1,6 @@
 import { readApiJson } from './safeApiJson';
+import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
+import { tActive } from '../i18n/translations';
 import type { CloudAiProviderId } from '../types/clipper';
 
 export type ScriptEngineId =
@@ -45,6 +47,17 @@ export type LocalAiTierId =
 
 export type TierCompatibilityStatus = 'optimal' | 'limited' | 'heavy';
 
+export type GpuComputeBackend = 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'opencl' | 'cpu';
+
+export type GpuArchitecture =
+  | 'nvidia-cuda'
+  | 'amd-rdna-rocm'
+  | 'intel-arc-xe'
+  | 'apple-metal'
+  | 'arm-adreno-mali'
+  | 'generic-vulkan'
+  | 'cpu-integrated';
+
 export interface GpuDeviceInfo {
   name: string;
   vramMb: number;
@@ -52,6 +65,9 @@ export interface GpuDeviceInfo {
   vendor: 'nvidia' | 'amd' | 'intel' | 'apple' | 'other';
   dedicated: boolean;
   driverVersion?: string;
+  architecture?: GpuArchitecture;
+  supportedBackends?: GpuComputeBackend[];
+  unifiedMemory?: boolean;
 }
 
 export interface DesktopHardwareProfile {
@@ -70,6 +86,8 @@ export interface DesktopHardwareProfile {
   gpus: GpuDeviceInfo[];
   primaryGpuName: string;
   primaryGpuVendor: GpuDeviceInfo['vendor'];
+  primaryGpuArchitecture?: GpuArchitecture;
+  supportedGpuBackends?: GpuComputeBackend[];
   vramMb: number;
   vramGb: number;
   hasDedicatedGpu: boolean;
@@ -135,6 +153,8 @@ export interface ResourceBudget {
   maxSafeThreads: number;
   recommendedNumCtx: number;
   recommendedNumGpu: number;
+  preferredGpuBackend?: GpuComputeBackend;
+  gpuExecutionMode?: 'gpu_full' | 'gpu_hybrid' | 'cpu_only';
   recommendedMaxOutputTokens: number;
   keepAlive: string;
   isOverRamCap: boolean;
@@ -310,7 +330,7 @@ function buildCloudOnlyReport(cloudGeminiAvailable: boolean): LocalAiRuntimeRepo
     executionMode: 'cloud',
     desktopOnly: true,
     checkedAt: Date.now(),
-    builtinStory: { available: false, label: 'Khusus Aplikasi Desktop' },
+    builtinStory: { available: false, label: tActive('utils.localDesktopOnlyBuiltin') },
     ollama: { available: false, endpoint: 'http://127.0.0.1:11434', models: [] },
     openaiLocal: { available: false, endpoint: 'http://127.0.0.1:1234/v1', models: [] },
     cloudGemini: { available: cloudGeminiAvailable },
@@ -364,7 +384,7 @@ export async function detectLocalAiRuntime(options?: {
       const res = await fetch('/api/health');
       const health = await readApiJson<{ aiConfigured?: boolean }>(
         res,
-        'Gagal memeriksa status server.'
+        tActive('utils.localErrHealth')
       );
       cloudAvailable = Boolean(health.aiConfigured);
     } catch {
@@ -388,7 +408,7 @@ export async function detectLocalAiRuntime(options?: {
 
   const data = await readApiJson<LocalStatusPayload>(
     localRes,
-    'Gagal memeriksa mesin AI lokal.'
+    tActive('utils.localErrStatus')
   );
 
   let vsProfiles: VoiceStudioProfileItem[] = [];
@@ -396,7 +416,7 @@ export async function detectLocalAiRuntime(options?: {
     try {
       const vsData = await readApiJson<{ profiles?: VoiceStudioProfileItem[] }>(
         vsRes,
-        'Gagal membaca profil VoiceStudio.'
+        tActive('utils.localErrVoiceProfiles')
       );
       vsProfiles = Array.isArray(vsData.profiles) ? vsData.profiles : [];
     } catch {
@@ -546,7 +566,7 @@ export async function updateDesktopAiPolicy(payload: {
     tiers: EvaluatedLocalAiTier[];
     verdict: HardwareCompatibilityVerdict;
     resourceBudget: ResourceBudget;
-  }>(res, 'Gagal menyimpan kebijakan batas RAM AI Lokal.');
+  }>(res, tActive('utils.localErrPolicy'));
   clearLocalAiRuntimeCache();
   return data;
 }
@@ -555,7 +575,7 @@ export async function fetchDesktopCloudConfig(): Promise<DesktopCloudConfigSumma
   const res = await fetch('/api/desktop/cloud-config?mode=desktop');
   return readApiJson<DesktopCloudConfigSummary>(
     res,
-    'Gagal memuat konfigurasi Cloud AI Desktop.'
+    tActive('utils.localErrCloudCfg')
   );
 }
 
@@ -583,7 +603,7 @@ export async function saveDesktopCloudApiKey(
   });
   const data = await readApiJson<DesktopCloudConfigSummary>(
     res,
-    'Gagal menyimpan API Key Desktop.'
+    tActive('utils.localErrSaveKey')
   );
   clearLocalAiRuntimeCache();
   emitDesktopCloudUpdated(data);
@@ -596,7 +616,7 @@ export async function deleteDesktopCloudApiKey(): Promise<DesktopCloudConfigSumm
   });
   const data = await readApiJson<DesktopCloudConfigSummary>(
     res,
-    'Gagal menghapus API Key Desktop.'
+    tActive('utils.localErrDeleteKey')
   );
   clearLocalAiRuntimeCache();
   emitDesktopCloudUpdated(data);
@@ -623,7 +643,7 @@ export async function testDesktopCloudConnection(): Promise<{
     reply?: string;
     tokenUsage?: { promptTokens: number; outputTokens: number; totalTokens: number; model: string };
     cloudConfig: DesktopCloudConfigSummary;
-  }>(res, 'Uji koneksi AI Cloud gagal.');
+  }>(res, tActive('utils.localErrTestCloud'));
 }
 
 export async function resetDesktopTokenLedger(): Promise<DesktopCloudConfigSummary> {
@@ -632,7 +652,7 @@ export async function resetDesktopTokenLedger(): Promise<DesktopCloudConfigSumma
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ clientMode: 'desktop' }),
   });
-  const data = await readApiJson<DesktopCloudConfigSummary>(res, 'Gagal mereset penghitung token.');
+  const data = await readApiJson<DesktopCloudConfigSummary>(res, tActive('utils.localErrResetTokens'));
   emitDesktopCloudUpdated(data);
   return data;
 }
@@ -669,12 +689,14 @@ export type LiveHardwareTelemetry = {
     usagePct: number | null;
     temperatureC: number | null;
     sensorAvailable: boolean;
-    sensorSource: 'nvidia-smi' | 'windows-counter' | 'none';
+    sensorSource: 'nvidia-smi' | 'linux-drm' | 'windows-counter' | 'none';
   };
   budget: {
     maxSafeThreads: number;
     recommendedNumCtx: number;
     recommendedNumGpu: number;
+    preferredGpuBackend?: GpuComputeBackend;
+    gpuExecutionMode?: 'gpu_full' | 'gpu_hybrid' | 'cpu_only';
     keepAlive: string;
     preFlightBlocked: boolean;
   };
@@ -685,7 +707,7 @@ export async function fetchLiveHardwareTelemetry(options?: {
   tierId?: LocalAiTierId;
 }): Promise<LiveHardwareTelemetry> {
   if (!isDesktopRuntime()) {
-    throw new Error('Hardware monitor hanya tersedia di aplikasi Desktop.');
+    throw new Error(tActive('utils.localDesktopOnlyHwMon'));
   }
   const params = new URLSearchParams();
   params.set('mode', 'desktop');
@@ -693,7 +715,7 @@ export async function fetchLiveHardwareTelemetry(options?: {
   if (options?.tierId) params.set('tierId', options.tierId);
   const qs = params.toString();
   const res = await fetch(`/api/hardware/live${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
-  return readApiJson<LiveHardwareTelemetry>(res, 'Gagal membaca telemetri hardware real-time.');
+  return readApiJson<LiveHardwareTelemetry>(res, tActive('utils.localErrHwLive'));
 }
 
 // ---------- Fallback Addon Registry & Multi-Source Mirror Lookup ----------
@@ -965,7 +987,7 @@ export async function fetchAddonMirrorRegistry(
   if (!res.ok) return null;
   return readApiJson<DesktopAddonMirrorRegistryResponse>(
     res,
-    'Gagal memuat daftar mirror addon desktop.'
+    tActive('utils.localErrMirrors')
   );
 }
 
@@ -1016,5 +1038,422 @@ export function inspectWindowPaijoDesktopBridge(): {
     otaReady,
   };
 }
+
+// ---------- Direct Qwen2.5:3B GGUF Download, Verification & Management Utility ----------
+
+export const QWEN_3B_GGUF_SPEC = {
+  alias: 'qwen2.5:3b',
+  tierId: 'tier_compact_3b' as LocalAiTierId,
+  fileName: 'Qwen2.5-3B-Instruct-Q4_K_M.gguf',
+  minBytes: 1_750_000_000,
+  sizeLabel: '~1.9 GB (Mandiri GGUF)',
+  mirrors: [
+    'https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf',
+    'https://hf-mirror.com/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf',
+    'https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf',
+  ],
+} as const;
+
+export type Qwen3bGgufVerification = {
+  valid: boolean;
+  reason?: string;
+  filePath?: string;
+  fileName: string;
+  sizeBytes: number;
+  minBytes: number;
+  version?: number;
+  tensorCount?: number;
+  kvCount?: number;
+  fingerprint?: string;
+  checkedAt: number;
+};
+
+export type Qwen3bDownloadProgress = {
+  stage:
+    | 'idle'
+    | 'downloading_engine'
+    | 'downloading_model'
+    | 'verifying'
+    | 'done'
+    | 'error'
+    | 'cancelled';
+  pct: number;
+  receivedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec?: number;
+  speedText?: string;
+  activeMirror?: string;
+  error?: string;
+  updatedAt: number;
+};
+
+export type Qwen3bManagementStatus = {
+  alias: string;
+  fileName: string;
+  sizeLabel: string;
+  minBytes: number;
+  engineReady: boolean;
+  enginePath?: string;
+  modelInstalled: boolean;
+  modelPath?: string;
+  modelSizeBytes: number;
+  running: boolean;
+  endpoint: string;
+  independentOfOllama: boolean;
+  mirrors: string[];
+  verification: Qwen3bGgufVerification | null;
+  downloadJob: Qwen3bDownloadProgress;
+};
+
+export type Qwen3bStartResult = {
+  ok: boolean;
+  endpoint: string;
+  model: string;
+  verification: Qwen3bGgufVerification;
+};
+
+export function resolveQwen3bGgufMirrors(): string[] {
+  const fromRegistry = lookupAddonMirrorSources('gguf_model');
+  return Array.from(new Set([...fromRegistry, ...QWEN_3B_GGUF_SPEC.mirrors]));
+}
+
+export function verifyQwen3bFileFormatBytes(
+  headerBytes: Uint8Array,
+  totalSizeBytes?: number
+): { valid: boolean; version?: number; tensorCount?: number; kvCount?: number; reason?: string } {
+  if (!headerBytes || headerBytes.byteLength < 24) {
+    return { valid: false, reason: tActive('utils.ggufShortHeader') };
+  }
+  const magic = String.fromCharCode(
+    headerBytes[0],
+    headerBytes[1],
+    headerBytes[2],
+    headerBytes[3]
+  );
+  if (magic !== 'GGUF') {
+    return { valid: false, reason: tActive('utils.ggufBadMagic') };
+  }
+  const view = new DataView(headerBytes.buffer, headerBytes.byteOffset, headerBytes.byteLength);
+  const version = view.getUint32(4, true);
+  if (version < 1 || version > 10) {
+    return { valid: false, version, reason: tActive('utils.ggufBadVer', { ver: version }) };
+  }
+  const tensorCount = Number(view.getBigUint64(8, true));
+  const kvCount = Number(view.getBigUint64(16, true));
+  if (!Number.isFinite(tensorCount) || tensorCount <= 0 || tensorCount > 500_000 || kvCount > 500_000) {
+    return { valid: false, version, reason: tActive('utils.ggufBadMeta') };
+  }
+  if (typeof totalSizeBytes === 'number' && totalSizeBytes < QWEN_3B_GGUF_SPEC.minBytes) {
+    return {
+      valid: false,
+      version,
+      tensorCount,
+      kvCount,
+      reason: tActive('utils.ggufTooSmall', { mb: (totalSizeBytes / (1024 * 1024)).toFixed(1) }),
+    };
+  }
+  return { valid: true, version, tensorCount, kvCount };
+}
+
+export async function getQwen3bManagementStatus(options?: {
+  verify?: boolean;
+}): Promise<Qwen3bManagementStatus> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.qwenDesktopOnlyStatus'));
+  }
+  const qs = new URLSearchParams({ mode: 'desktop' });
+  if (options?.verify) qs.set('verify', '1');
+  const res = await fetch(`/api/desktop/llm/qwen3b/status?${qs.toString()}`, {
+    cache: 'no-store',
+  });
+  return readApiJson<Qwen3bManagementStatus>(
+    res,
+    tActive('utils.qwenErrStatus')
+  );
+}
+
+export async function startQwen3bDirectDownload(options?: {
+  includeEngine?: boolean;
+}): Promise<Qwen3bManagementStatus> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.qwenDesktopOnlyDl'));
+  }
+  const res = await fetch('/api/desktop/llm/qwen3b/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientMode: 'desktop',
+      includeEngine: options?.includeEngine !== false,
+    }),
+  });
+  return readApiJson<Qwen3bManagementStatus>(
+    res,
+    tActive('utils.qwenErrStartDl')
+  );
+}
+
+export async function cancelQwen3bDirectDownload(): Promise<Qwen3bManagementStatus> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.qwenDesktopOnlyCancel'));
+  }
+  const res = await fetch('/api/desktop/llm/qwen3b/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientMode: 'desktop' }),
+  });
+  return readApiJson<Qwen3bManagementStatus>(
+    res,
+    tActive('utils.qwenErrCancel')
+  );
+}
+
+export async function verifyQwen3bWeights(): Promise<Qwen3bManagementStatus> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.qwenDesktopOnlyVerify'));
+  }
+  const res = await fetch('/api/desktop/llm/qwen3b/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientMode: 'desktop' }),
+  });
+  clearLocalAiRuntimeCache();
+  return readApiJson<Qwen3bManagementStatus>(
+    res,
+    tActive('utils.qwenErrVerify')
+  );
+}
+
+export async function deleteQwen3bWeights(): Promise<Qwen3bManagementStatus> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.qwenDesktopOnlyDelete'));
+  }
+  const res = await fetch('/api/desktop/llm/qwen3b?mode=desktop', {
+    method: 'DELETE',
+  });
+  clearLocalAiRuntimeCache();
+  return readApiJson<Qwen3bManagementStatus>(
+    res,
+    tActive('utils.qwenErrDelete')
+  );
+}
+
+export async function startStandaloneQwen3b(): Promise<Qwen3bStartResult> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.qwenDesktopOnlyStart'));
+  }
+  const res = await fetch('/api/desktop/llm/qwen3b/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientMode: 'desktop' }),
+  });
+  clearLocalAiRuntimeCache();
+  return readApiJson<Qwen3bStartResult>(
+    res,
+    tActive('utils.qwenErrStart')
+  );
+}
+
+export function isStandaloneQwen3bReady(status: Qwen3bManagementStatus | null | undefined): boolean {
+  if (!status) return false;
+  return Boolean(
+    status.engineReady &&
+      status.modelInstalled &&
+      (!status.verification || status.verification.valid)
+  );
+}
+
+/**
+ * Fetches, verifies, and prepares Qwen2.5:3B GGUF weights + embedded llama-server
+ * so the Desktop application executes LLM tasks completely independently of Ollama.
+ */
+export async function installAndVerifyQwen3bGguf(options?: {
+  includeEngine?: boolean;
+  pollIntervalMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (status: Qwen3bManagementStatus) => void;
+}): Promise<Qwen3bManagementStatus> {
+  const pollMs = Math.max(350, options?.pollIntervalMs ?? 650);
+  let status = await startQwen3bDirectDownload({
+    includeEngine: options?.includeEngine !== false,
+  });
+  options?.onProgress?.(status);
+
+  while (
+    status.downloadJob.stage === 'downloading_engine' ||
+    status.downloadJob.stage === 'downloading_model' ||
+    status.downloadJob.stage === 'verifying'
+  ) {
+    if (options?.signal?.aborted) {
+      status = await cancelQwen3bDirectDownload();
+      options?.onProgress?.(status);
+      return status;
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+    status = await getQwen3bManagementStatus();
+    options?.onProgress?.(status);
+  }
+
+  if (status.downloadJob.stage === 'error') {
+    throw new Error(
+      status.downloadJob.error
+        ? localizeServerMessage(status.downloadJob.error)
+        : tActive('utils.qwenErrDlJob')
+    );
+  }
+
+  if (status.modelInstalled && !status.verification) {
+    status = await verifyQwen3bWeights();
+    options?.onProgress?.(status);
+  }
+
+  clearLocalAiRuntimeCache();
+  return status;
+}
+
+export type HardwareOptimizationReport = {
+  status: 'gpu_optimized' | 'cpu_fallback_with_notice' | 'cpu_only_no_gpu';
+  platformArch: string;
+  gpuDetected: boolean;
+  gpuName: string;
+  gpuVendor: string;
+  gpuArchitecture: string;
+  vramGb: number;
+  activeComputeBackend: GpuComputeBackend;
+  availableGpuBackends: GpuComputeBackend[];
+  recommendedNumGpu: number;
+  maxSafeThreads: number;
+  recommendedNumCtx: number;
+  llamaServerInstalled: boolean;
+  llamaSupportsGpu: boolean;
+  attemptedSteps: string[];
+  userNotice: string;
+};
+
+export type LocalAiPreflightReport = {
+  checkedAt: number;
+  serverless: boolean;
+  readyForQwen25: boolean;
+  readyForAnyLocalAi: boolean;
+  activeEnginePrediction: string;
+  qwen25ModelsDetected: string[];
+  embeddedQwen3b: {
+    engineInstalled: boolean;
+    enginePath?: string;
+    modelInstalled: boolean;
+    modelPath?: string;
+    verification: Qwen3bGgufVerification | null;
+  };
+  ollama: {
+    available: boolean;
+    endpoint: string;
+    models: string[];
+    hasQwen25: boolean;
+  };
+  openaiLocal: {
+    available: boolean;
+    endpoint: string;
+    models: string[];
+  };
+  builtinStoryAvailable: boolean;
+  hardwareOptimization: HardwareOptimizationReport;
+  ffmpeg: {
+    available: boolean;
+    optimized: boolean;
+    accelerators: string[];
+    encoders: string[];
+  };
+  inputValidation?: {
+    valid: boolean;
+    errors: string[];
+    warnings: string[];
+  };
+  recommendations: string[];
+};
+
+export function validateAiVideoScriptDraft(input: {
+  prompt: string;
+  targetDurationMin: number;
+  sceneCount: number;
+  aspectRatio: string;
+}): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const trimmed = String(input.prompt || '').trim();
+  if (!trimmed) {
+    errors.push(tActive('utils.valNeedPrompt'));
+  } else if (trimmed.length < 3) {
+    errors.push(tActive('utils.valMinPrompt'));
+  } else if (trimmed.length > 1200) {
+    errors.push(tActive('utils.valMaxPrompt'));
+  }
+  if (!Number.isFinite(input.targetDurationMin) || input.targetDurationMin < 5 || input.targetDurationMin > 10) {
+    errors.push(tActive('utils.valDurationRange'));
+  }
+  if (!Number.isFinite(input.sceneCount) || input.sceneCount < 15 || input.sceneCount > 45) {
+    errors.push(tActive('utils.valSceneRange'));
+  }
+  if (!['9:16', '16:9', '1:1', '4:5'].includes(input.aspectRatio)) {
+    errors.push(tActive('utils.valInvalidAspect'));
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+export async function optimizeDesktopHardware(options?: {
+  allowBinaryUpgrade?: boolean;
+  tierId?: LocalAiTierId;
+}): Promise<HardwareOptimizationReport> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.localDesktopOnlyGpuOpt'));
+  }
+  const res = await fetch('/api/desktop/hardware/optimize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientMode: 'desktop',
+      allowBinaryUpgrade: options?.allowBinaryUpgrade !== false,
+      ...(options?.tierId ? { tierId: options.tierId } : {}),
+    }),
+  });
+  clearLocalAiRuntimeCache();
+  return readApiJson<HardwareOptimizationReport>(
+    res,
+    tActive('utils.localErrGpuOpt')
+  );
+}
+
+export async function runLocalAiVideoPreflight(options?: {
+  tierId?: LocalAiTierId;
+  localEndpoint?: string;
+  verifyGguf?: boolean;
+  scriptInput?: {
+    prompt: string;
+    targetDurationMin: number;
+    sceneCount: number;
+    aspectRatio: string;
+    language: string;
+    videoType: string;
+    visualTheme: string;
+  };
+}): Promise<LocalAiPreflightReport> {
+  if (!isDesktopRuntime()) {
+    throw new Error(tActive('utils.localDesktopOnlyPreflight'));
+  }
+  const res = await fetch('/api/desktop/ai-video/preflight', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientMode: 'desktop',
+      ...(options?.tierId ? { tierId: options.tierId } : {}),
+      ...(options?.localEndpoint ? { localEndpoint: options.localEndpoint } : {}),
+      ...(options?.scriptInput ? { scriptInput: options.scriptInput } : {}),
+      verifyGguf: options?.verifyGguf !== false,
+    }),
+  });
+  return readApiJson<LocalAiPreflightReport>(
+    res,
+    tActive('utils.localErrPreflight')
+  );
+}
+
+
 
 

@@ -1,3 +1,6 @@
+import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
+import { tActive } from '../i18n/translations';
+
 export async function readApiJson<T extends Record<string, unknown>>(
   res: Response,
   fallbackError: string
@@ -15,13 +18,9 @@ export async function readApiJson<T extends Record<string, unknown>>(
   const looksHtml = /^<!doctype\b|^<html\b|^<head\b|^<body\b/i.test(trimmed);
   if (looksHtml) {
     if (res.status === 504 || res.status === 502 || res.status === 408) {
-      throw new Error(
-        `Server timeout saat memproses permintaan AI (HTTP ${res.status}). Coba pilih durasi lebih singkat atau ulangi beberapa saat lagi.`
-      );
+      throw new Error(tActive('utils.apiTimeout', { status: res.status }));
     }
-    throw new Error(
-      `Endpoint server mengembalikan halaman HTML bukan JSON (HTTP ${res.status}). Pastikan server API aktif atau deploy ulang dengan konfigurasi /api.`
-    );
+    throw new Error(tActive('utils.apiHtmlResp', { status: res.status }));
   }
 
   let data: T;
@@ -30,13 +29,14 @@ export async function readApiJson<T extends Record<string, unknown>>(
   } catch {
     throw new Error(
       res.ok
-        ? 'Respons server tidak valid saat membaca JSON.'
+        ? tActive('utils.apiInvalidJson')
         : `${fallbackError} (HTTP ${res.status})`
     );
   }
 
   if (!res.ok) {
-    const errMsg = typeof data.error === 'string' && data.error.trim() ? data.error : fallbackError;
+    const rawErr = typeof data.error === 'string' && data.error.trim() ? data.error : '';
+    const errMsg = rawErr ? localizeServerMessage(rawErr) : fallbackError;
     throw new Error(errMsg);
   }
 

@@ -1,3 +1,5 @@
+import { tActive } from '../i18n/translations';
+
 export interface DesktopArtifactInfo {
   id: 'setup-exe' | 'portable-exe' | string;
   kind: 'installer' | 'portable';
@@ -70,7 +72,7 @@ export async function downloadVerifiedChunkedExe(
     Array.from({ length: workers }, async () => {
       while (true) {
         if (callbacks.signal.aborted) {
-          throw new DOMException('Unduhan dibatalkan.', 'AbortError');
+          throw new DOMException(tActive('utils.dlAborted'), 'AbortError');
         }
         if (fellBackToFull) return;
         const pos = nextSegIdx++;
@@ -110,7 +112,7 @@ export async function downloadVerifiedChunkedExe(
               break;
             }
             if (buf.byteLength !== seg.expectedLen) {
-              throw new Error(`Ukuran bagian tidak cocok (${buf.byteLength} / ${seg.expectedLen} byte)`);
+              throw new Error(tActive('utils.dlPartMismatch', { got: buf.byteLength, expected: seg.expectedLen }));
             }
 
             chunkBuf = buf;
@@ -125,7 +127,7 @@ export async function downloadVerifiedChunkedExe(
         }
 
         if (!chunkBuf) {
-          throw lastErr instanceof Error ? lastErr : new Error('Gagal mengunduh bagian file .exe.');
+          throw lastErr instanceof Error ? lastErr : new Error(tActive('utils.dlPartFail'));
         }
 
         parts[seg.index] = chunkBuf;
@@ -148,18 +150,14 @@ export async function downloadVerifiedChunkedExe(
   parts.length = 0;
 
   if (finalBlob.size !== totalSize) {
-    throw new Error(
-      `Ukuran file tidak lengkap (${finalBlob.size} dari ${totalSize} byte). Silakan coba unduh ulang.`
-    );
+    throw new Error(tActive('utils.dlIncomplete', { got: finalBlob.size, total: totalSize }));
   }
 
   if (artifact.sha256 && typeof crypto !== 'undefined' && crypto.subtle) {
     const fullBuffer = await finalBlob.arrayBuffer();
     const actualHash = await computeSha256Hex(fullBuffer);
     if (actualHash.toLowerCase() !== artifact.sha256.toLowerCase()) {
-      throw new Error(
-        'Pemeriksaan integritas SHA-256 gagal karena file terpotong saat transfer. Klik Unduh Ulang.'
-      );
+      throw new Error(tActive('utils.dlShaFail'));
     }
   }
 

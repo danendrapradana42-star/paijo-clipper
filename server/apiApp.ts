@@ -24,7 +24,19 @@ import {
   translateLocalSubtitles,
   type LocalAiProvider,
 } from './localAi';
-import { getEmbeddedLlmStatus } from './localLlmRuntime';
+import {
+  cancelQwen3bDirectDownload,
+  deleteQwen3bWeights,
+  getEmbeddedLlmStatus,
+  getQwen3bManagementStatus,
+  optimizeDesktopHardwareForAi,
+  startAndVerifyQwen3bStandalone,
+  startQwen3bDirectDownload,
+} from './localLlmRuntime';
+import {
+  validateAiVideoScriptInput,
+  verifyLocalAiVideoPipelinePreflight,
+} from './localAiPreflight';
 import {
   buildHardwareVerdict,
   computeResourceBudget,
@@ -1091,6 +1103,14 @@ export function createApiApp(): express.Express {
             res.json({ cues: localWhisper.cues, engineUsed: localWhisper.engineUsed });
             return;
           }
+          const engines = await probeLocalAiEngines();
+          if (engines.binaries.whisper.available && !engines.binaries.whisperModel?.available) {
+            res.status(422).json({
+              error:
+                'Whisper CLI lokal sudah terpasang, tetapi model bahasa Whisper (ggml-*.bin) belum ditemukan. Unduh model lewat Paket Addon Desktop atau isi API Key AI.',
+            });
+            return;
+          }
           res.status(422).json({
             error:
               'Belum ada API Key AI dan Whisper CLI lokal tidak ditemukan. Isi API Key (Gemini, OpenAI, atau Groq) di menu Kunci API AI atau unggah file subtitle .srt/.vtt.',
@@ -1516,6 +1536,101 @@ export function createApiApp(): express.Express {
     res.json(cancelDesktopAddonsBundleInstall());
   });
 
+  // Direct Standalone Qwen2.5:3B GGUF Download, Verification & Management (Independent of Ollama)
+  app.get('/api/desktop/llm/qwen3b/status', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const verify = req.query.verify === '1' || req.query.verify === 'true';
+      const status = await getQwen3bManagementStatus({ verify });
+      res.json(status);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/llm/qwen3b/download', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const includeEngine = req.body?.includeEngine !== false;
+      const status = await startQwen3bDirectDownload({ includeEngine });
+      res.json(status);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/llm/qwen3b/cancel', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const status = await cancelQwen3bDirectDownload();
+      res.json(status);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/llm/qwen3b/verify', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const status = await getQwen3bManagementStatus({ verify: true });
+      res.json(status);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/llm/qwen3b/start', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const started = await startAndVerifyQwen3bStandalone();
+      res.json(started);
+    } catch (err: unknown) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete('/api/desktop/llm/qwen3b', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const status = await deleteQwen3bWeights();
+      res.json(status);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/hardware/optimize', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const allowBinaryUpgrade = req.body?.allowBinaryUpgrade !== false;
+      const tierId = parseValidTierId(req.body?.tierId);
+      const report = await optimizeDesktopHardwareForAi({ allowBinaryUpgrade, tierId });
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/desktop/ai-video/preflight', async (req, res) => {
+    if (rejectNonDesktopRequest(req, res)) return;
+    try {
+      const tierId = parseValidTierId(req.body?.tierId);
+      const customEndpoint =
+        typeof req.body?.localEndpoint === 'string' ? req.body.localEndpoint.trim() : undefined;
+      const scriptInput = req.body?.scriptInput ?? (req.body?.prompt !== undefined ? req.body : undefined);
+      const report = await verifyLocalAiVideoPipelinePreflight({
+        scriptInput,
+        tierId,
+        customEndpoint,
+        verifyGguf: req.body?.verifyGguf !== false,
+      });
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // Desktop FFmpeg In-App Installer & Direct Download Package
   app.get('/api/desktop/ffmpeg/download-status', (req, res) => {
     if (rejectNonDesktopRequest(req, res)) return;
@@ -1703,6 +1818,14 @@ export function createApiApp(): express.Express {
 
   // AI Video Text Generation Agent (Desktop: Local Built-in/Ollama/LM Studio or Gemini; Web: Gemini API Key only)
   app.post('/api/ai-video/text', async (req, res) => {
+    const reqAbortCtrl = new AbortController();
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        reqAbortCtrl.abort();
+      }
+    };
+    res.on('close', onResClose);
+
     try {
       const {
         prompt,
@@ -1719,26 +1842,33 @@ export function createApiApp(): express.Express {
         ramCapPct,
         clientMode = 'web',
       } = req.body ?? {};
-      const cleanPrompt = String(prompt || '').trim();
-      if (!cleanPrompt) {
-        res.status(400).json({ error: 'Masukkan topik atau deskripsi video terlebih dahulu.' });
+
+      const validation = validateAiVideoScriptInput({
+        prompt,
+        sceneCount,
+        targetDurationMin,
+        language,
+        visualTheme,
+        videoType,
+        aspectRatio,
+      });
+      if (!validation.valid) {
+        res.status(400).json({
+          error: validation.errors[0] || 'Format input naskah tidak valid.',
+          validationErrors: validation.errors,
+        });
         return;
       }
 
-      const safeMinutes = Math.max(5, Math.min(10, Number(targetDurationMin) || 5));
-      const targetTotalSec = Math.round(safeMinutes * 60);
-      const targetScenes = Math.max(15, Math.min(45, Number(sceneCount) || Math.round(safeMinutes * 4.2)));
+      const cleanPrompt = validation.normalized.prompt;
+      const safeMinutes = validation.normalized.targetDurationMin;
+      const targetTotalSec = validation.normalized.targetTotalSec;
+      const targetScenes = validation.normalized.sceneCount;
       const perSceneTarget = Math.max(12, Math.round(targetTotalSec / targetScenes));
-      const langCode = String(language || 'id').toLowerCase();
+      const langCode = validation.normalized.language;
       const langLabel = LANGUAGE_NAME_MAP[langCode] || 'Indonesian (Bahasa Indonesia)';
-      const safeTheme: AiTheme =
-        visualTheme === 'editorial' || visualTheme === 'tech' || visualTheme === 'minimal'
-          ? visualTheme
-          : 'cinematic';
-      const safeRatio =
-        aspectRatio === '16:9' || aspectRatio === '1:1' || aspectRatio === '4:5'
-          ? aspectRatio
-          : '9:16';
+      const safeTheme = validation.normalized.visualTheme;
+      const safeRatio = validation.normalized.aspectRatio;
       const framingLabel =
         safeRatio === '16:9'
           ? 'widescreen 16:9'
@@ -1761,16 +1891,32 @@ export function createApiApp(): express.Express {
       }
 
       if (provider === 'local_builtin') {
+        const hw = await scanDesktopHardware(false);
         const result = generateBuiltinLocalScript({
           prompt: cleanPrompt,
           targetScenes,
           targetTotalSec,
           language: langCode,
           visualTheme: safeTheme,
-          videoType: String(videoType || 'general'),
+          videoType: validation.normalized.videoType,
           aspectRatio: safeRatio,
         });
-        res.json(result);
+        const builtinFallbackReason =
+          hw.gpus.length > 0
+            ? `Mode AI Bawaan (CPU) dipilih; GPU ${hw.primaryGpuName} tidak digunakan untuk naskah ini.`
+            : undefined;
+        res.json({
+          ...result,
+          hardwareOptimization: {
+            usedGpu: false,
+            backendUsed: 'cpu',
+            gpuOffloadLayers: 0,
+            gpuName: hw.primaryGpuName,
+            gpuArchitecture: hw.primaryGpuArchitecture || 'cpu-integrated',
+            ...(builtinFallbackReason ? { fallbackReason: builtinFallbackReason } : {}),
+          },
+          ...(builtinFallbackReason ? { resourceNotice: builtinFallbackReason } : {}),
+        });
         return;
       }
 
@@ -1788,142 +1934,167 @@ export function createApiApp(): express.Express {
           keepAlive: budget.keepAlive,
         };
 
-        if (provider === 'local_ollama') {
-          if (budget.preFlightBlocked) {
-            res.status(409).json({
-              error: budget.blockReason,
-              code: 'RAM_LIMIT_EXCEEDED',
-              resourceBudget: budget,
-              hardware: hw,
-            });
-            return;
-          }
-          const liveEngines = await probeLocalAiEngines();
-          if (!liveEngines.ollama.available && getEmbeddedLlmStatus().available) {
-            const embeddedRes = await generateOpenAiCompatScript({
-              prompt: cleanPrompt,
-              targetScenes,
-              targetTotalSec,
-              safeMinutes,
-              language: langCode,
-              langLabel,
-              visualTheme: safeTheme,
-              videoType: String(videoType || 'general'),
-              aspectRatio: safeRatio,
-              model: String(localModel || '').trim() || undefined,
-              resourceLimit,
-            });
-            res.json({ ...embeddedRes, resourceBudgetApplied: budget });
-            return;
-          }
-          const result = await generateOllamaScript({
-            prompt: cleanPrompt,
-            targetScenes,
-            targetTotalSec,
-            safeMinutes,
-            language: langCode,
-            langLabel,
-            visualTheme: safeTheme,
-            videoType: String(videoType || 'general'),
-            aspectRatio: safeRatio,
-            endpoint: String(localEndpoint || '').trim() || undefined,
-            model: String(localModel || '').trim() || undefined,
-            resourceLimit,
-          });
-          res.json({ ...result, resourceBudgetApplied: budget });
-          return;
+        const notices: string[] = [];
+        if (budget.preFlightBlocked && budget.blockReason) {
+          notices.push(budget.blockReason);
         }
 
-        if (provider === 'local_openai') {
-          if (budget.preFlightBlocked) {
-            res.status(409).json({
-              error: budget.blockReason,
-              code: 'RAM_LIMIT_EXCEEDED',
-              resourceBudget: budget,
-              hardware: hw,
-            });
-            return;
-          }
-          const result = await generateOpenAiCompatScript({
-            prompt: cleanPrompt,
-            targetScenes,
-            targetTotalSec,
-            safeMinutes,
-            language: langCode,
-            langLabel,
-            visualTheme: safeTheme,
-            videoType: String(videoType || 'general'),
-            aspectRatio: safeRatio,
-            endpoint: String(localEndpoint || '').trim() || undefined,
-            model: String(localModel || '').trim() || undefined,
-            resourceLimit,
-          });
-          res.json({ ...result, resourceBudgetApplied: budget });
-          return;
-        }
+        const customEp = String(localEndpoint || '').trim();
+        const preferredModel = String(localModel || '').trim();
 
-        // local_auto with safety pre-flight RAM guard
-        if (!budget.preFlightBlocked) {
-          const status = await probeLocalAiEngines(String(localEndpoint || '').trim() || undefined);
-          if (status.ollama.available && status.ollama.models.length > 0) {
-            try {
-              const ollamaRes = await generateOllamaScript({
-                prompt: cleanPrompt,
-                targetScenes,
-                targetTotalSec,
-                safeMinutes,
-                language: langCode,
-                langLabel,
-                visualTheme: safeTheme,
-                videoType: String(videoType || 'general'),
-                aspectRatio: safeRatio,
-                endpoint: status.ollama.endpoint,
-                model: String(localModel || '').trim() || status.ollama.models[0],
-                resourceLimit,
-              });
-              res.json({ ...ollamaRes, resourceBudgetApplied: budget });
-              return;
-            } catch {
-              // Fall through to next local engine cleanly
+        const buildHwPayload = (execMeta?: {
+          usedGpu: boolean;
+          backendUsed: string;
+          gpuOffloadLayers: number;
+          fallbackReason?: string;
+        }) => {
+          const usedGpu = Boolean(execMeta?.usedGpu);
+          let fallbackReason = execMeta?.fallbackReason;
+          if (!usedGpu && hw.gpus.length > 0 && !fallbackReason) {
+            fallbackReason =
+              budget.recommendedNumGpu <= 0
+                ? `GPU ${hw.primaryGpuName} (${hw.vramGb} GB VRAM) tidak mencukupi untuk offload penuh tier ini; berjalan optimal pada ${budget.maxSafeThreads} thread CPU.`
+                : `GPU ${hw.primaryGpuName} belum dapat diaktifkan pada runtime LLM; sistem memakai ${budget.maxSafeThreads} thread CPU.`;
+          }
+          if (fallbackReason) {
+            notices.push(fallbackReason);
+          }
+          return {
+            usedGpu,
+            backendUsed: execMeta?.backendUsed || (usedGpu ? budget.preferredGpuBackend : 'cpu'),
+            gpuOffloadLayers: execMeta?.gpuOffloadLayers ?? 0,
+            gpuName: hw.primaryGpuName,
+            gpuArchitecture: hw.primaryGpuArchitecture || 'cpu-integrated',
+            ...(fallbackReason ? { fallbackReason } : {}),
+          };
+        };
+
+        if (!budget.preFlightBlocked && activeTier !== 'tier_instant_builtin') {
+          const status = await probeLocalAiEngines(customEp || undefined);
+          const attemptOrder: Array<'ollama' | 'openai'> =
+            provider === 'local_openai'
+              ? ['openai', 'ollama']
+              : ['ollama', 'openai'];
+
+          for (const candidate of attemptOrder) {
+            if (reqAbortCtrl.signal.aborted) return;
+
+            if (candidate === 'ollama') {
+              const ollamaCustomEp =
+                provider === 'local_ollama' && customEp && !customEp.endsWith('/v1')
+                  ? customEp
+                  : '';
+              const shouldTryOllama =
+                provider === 'local_ollama' ||
+                (status.ollama.available && status.ollama.models.length > 0);
+              if (!shouldTryOllama || (!status.ollama.available && provider !== 'local_ollama')) {
+                continue;
+              }
+              try {
+                const ollamaRes = await generateOllamaScript({
+                  prompt: cleanPrompt,
+                  targetScenes,
+                  targetTotalSec,
+                  safeMinutes,
+                  language: langCode,
+                  langLabel,
+                  visualTheme: safeTheme,
+                  videoType: validation.normalized.videoType,
+                  aspectRatio: safeRatio,
+                  endpoint: ollamaCustomEp || status.ollama.endpoint || undefined,
+                  model: preferredModel || status.ollama.models[0] || undefined,
+                  resourceLimit,
+                  signal: reqAbortCtrl.signal,
+                });
+                const hardwareOptimization = buildHwPayload(ollamaRes.hardwareOptimization);
+                res.json({
+                  ...ollamaRes,
+                  hardwareOptimization,
+                  resourceBudgetApplied: budget,
+                  ...(notices.length ? { resourceNotice: Array.from(new Set(notices)).join(' · ') } : {}),
+                });
+                return;
+              } catch (err) {
+                if ((err as { name?: string })?.name === 'AbortError' || reqAbortCtrl.signal.aborted) {
+                  return;
+                }
+                notices.push(
+                  `Ollama tidak dapat dipakai (${err instanceof Error ? err.message : String(err)})`
+                );
+              }
+            }
+
+            if (candidate === 'openai') {
+              const hasEmbedded = getEmbeddedLlmStatus().available;
+              const shouldTryOpenAi =
+                provider === 'local_openai' || status.openaiLocal.available || hasEmbedded;
+              if (!shouldTryOpenAi) continue;
+              try {
+                const openAiRes = await generateOpenAiCompatScript({
+                  prompt: cleanPrompt,
+                  targetScenes,
+                  targetTotalSec,
+                  safeMinutes,
+                  language: langCode,
+                  langLabel,
+                  visualTheme: safeTheme,
+                  videoType: validation.normalized.videoType,
+                  aspectRatio: safeRatio,
+                  endpoint: customEp || (status.openaiLocal.available ? status.openaiLocal.endpoint : undefined),
+                  model: preferredModel || status.openaiLocal.models[0] || undefined,
+                  resourceLimit,
+                  signal: reqAbortCtrl.signal,
+                });
+                const hardwareOptimization = buildHwPayload(openAiRes.hardwareOptimization);
+                res.json({
+                  ...openAiRes,
+                  hardwareOptimization,
+                  resourceBudgetApplied: budget,
+                  ...(notices.length ? { resourceNotice: Array.from(new Set(notices)).join(' · ') } : {}),
+                });
+                return;
+              } catch (err) {
+                if ((err as { name?: string })?.name === 'AbortError' || reqAbortCtrl.signal.aborted) {
+                  return;
+                }
+                notices.push(
+                  `LLM Mandiri/OpenAI lokal tidak tersedia (${err instanceof Error ? err.message : String(err)})`
+                );
+              }
             }
           }
-          if (status.openaiLocal.available) {
-            try {
-              const openAiRes = await generateOpenAiCompatScript({
-                prompt: cleanPrompt,
-                targetScenes,
-                targetTotalSec,
-                safeMinutes,
-                language: langCode,
-                langLabel,
-                visualTheme: safeTheme,
-                videoType: String(videoType || 'general'),
-                aspectRatio: safeRatio,
-                endpoint: status.openaiLocal.endpoint,
-                model: String(localModel || '').trim() || status.openaiLocal.models[0],
-                resourceLimit,
-              });
-              res.json({ ...openAiRes, resourceBudgetApplied: budget });
-              return;
-            } catch {
-              // Fall through to built-in offline engine cleanly
-            }
-          }
         }
 
+        if (reqAbortCtrl.signal.aborted) return;
+
+        // Always succeed cleanly using Paijo Built-in Local Story AI on Desktop if heavy local LLM is unavailable/blocked
         const builtinRes = generateBuiltinLocalScript({
           prompt: cleanPrompt,
           targetScenes,
           targetTotalSec,
           language: langCode,
           visualTheme: safeTheme,
-          videoType: String(videoType || 'general'),
+          videoType: validation.normalized.videoType,
           aspectRatio: safeRatio,
         });
+        const fallbackHw = buildHwPayload({
+          usedGpu: false,
+          backendUsed: 'cpu',
+          gpuOffloadLayers: 0,
+          fallbackReason:
+            hw.gpus.length > 0
+              ? `GPU ${hw.primaryGpuName} tidak terpakai karena runtime LLM lokal belum siap; sistem mengoptimalkan ${budget.maxSafeThreads} thread CPU.`
+              : undefined,
+        });
+        const uniqueNotices = Array.from(new Set(notices));
+        const noticeText = uniqueNotices.length
+          ? `${uniqueNotices.join(' · ')}. Dialihkan otomatis ke AI Bawaan Desktop agar pembuatan naskah tetap berjalan.`
+          : undefined;
         res.json({
           ...builtinRes,
+          hardwareOptimization: fallbackHw,
           resourceBudgetApplied: budget,
-          ...(budget.preFlightBlocked ? { resourceNotice: budget.blockReason } : {}),
+          ...(noticeText ? { resourceNotice: noticeText } : {}),
         });
         return;
       }
@@ -2062,8 +2233,13 @@ Return valid JSON object with fields:
         ...(tokenUsage ? { tokenUsage } : {}),
       });
     } catch (err: unknown) {
+      if (reqAbortCtrl.signal.aborted) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `Pembuatan naskah AI gagal: ${msg}` });
+    } finally {
+      res.off('close', onResClose);
     }
   });
 
@@ -2307,7 +2483,12 @@ Strict rules:
           language: langCode,
           provider: vProvider,
         });
-        setCachedTts(cacheKey, localRes);
+        if (
+          vProvider !== 'local_auto' ||
+          (localRes.engineUsed !== 'builtin-cadence-offline' && localRes.engineUsed !== 'local-cadence')
+        ) {
+          setCachedTts(cacheKey, localRes);
+        }
         res.json(localRes);
         return;
       }
@@ -3059,12 +3240,17 @@ Kutipan segmen: ${snippet}`;
 
       if (!cloudCreds) {
         if (!isWebMode) {
-          const localRes = await translateLocalSubtitles({
-            cues: safeCues,
-            targetLanguage: targetLang,
-            glossary,
-          });
-          res.json(localRes);
+          try {
+            const localRes = await translateLocalSubtitles({
+              cues: safeCues,
+              targetLanguage: targetLang,
+              glossary,
+            });
+            res.json(localRes);
+          } catch (localErr: unknown) {
+            const localMsg = localErr instanceof Error ? localErr.message : String(localErr);
+            res.status(422).json({ error: localMsg });
+          }
           return;
         }
         res.status(400).json({

@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type {
   AudioEnvelopeData,
   ClipCandidate,
@@ -84,7 +85,7 @@ export function resolveClipTimelineSegments(
             }
           }
           if (teaserEnd - pk >= 1.5) {
-            ordered.push({ kind: 'teaser', s: pk, e: teaserEnd, note: 'Hook 5 dtk' });
+            ordered.push({ kind: 'teaser', s: pk, e: teaserEnd, note: tActive('studio.hook5sBadge') });
           }
         }
       }
@@ -116,13 +117,13 @@ export function resolveClipTimelineSegments(
   const leadDur = hStart - start;
   if (leadDur >= 6) {
     return accumulateSegments([
-      { kind: 'teaser', s: hStart, e: hEnd, note: 'Hook 5 dtk' },
+      { kind: 'teaser', s: hStart, e: hEnd, note: tActive('studio.hook5sBadge') },
       { kind: 'main', s: start, e: end },
     ]);
   }
 
   return accumulateSegments([
-    { kind: 'teaser', s: hStart, e: hEnd, note: 'Hook 5 dtk' },
+    { kind: 'teaser', s: hStart, e: hEnd, note: tActive('studio.hook5sBadge') },
     { kind: 'main', s: start, e: end },
   ]);
 }
@@ -204,7 +205,7 @@ export function buildDeadAirTrimmedSegments(
       kept.push({
         s: Math.round(cursor * 100) / 100,
         e: Math.round(c.cutStart * 100) / 100,
-        note: `Ucapan #${kept.length + 1}`,
+        note: tActive('studio.speechSegLabel', { num: kept.length + 1 }),
       });
     }
     cursor = Math.max(cursor, c.cutEnd);
@@ -213,7 +214,7 @@ export function buildDeadAirTrimmedSegments(
     kept.push({
       s: Math.round(cursor * 100) / 100,
       e: Math.round(end * 100) / 100,
-      note: `Ucapan #${kept.length + 1}`,
+      note: tActive('studio.speechSegLabel', { num: kept.length + 1 }),
     });
   }
 

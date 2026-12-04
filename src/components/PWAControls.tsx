@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -7,6 +8,7 @@ interface PWAInstallButtonProps {
 }
 
 export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
+  const { t } = useTranslation();
   const isRunningDesktop = typeof window !== 'undefined' && Boolean(window.paijoDesktop?.isDesktop);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
@@ -36,7 +38,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
         }
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span>Pasang App Web</span>
+        <span>{t('pwa.installWebApp')}</span>
       </button>
     );
   }
@@ -54,7 +56,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
           }
         >
           <Smartphone className="w-3.5 h-3.5 text-[#ff8224] shrink-0" />
-          <span>Pasang di iPhone/iPad</span>
+          <span>{t('pwa.installIos')}</span>
         </button>
 
         {showGuide && (
@@ -71,12 +73,12 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 id="pwa-ios-title" className="text-sm font-bold text-[#f1f5fc]">
-                  Pasang Paijo Clip di iOS Safari
+                  {t('pwa.iosTitle')}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setShowGuide(false)}
-                  aria-label="Tutup panduan instalasi"
+                  aria-label={t('pwa.closeGuide')}
                   className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-md bg-[#16264d] text-[#dce6f7] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -84,13 +86,18 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
               </div>
               <ol className="space-y-2 text-xs text-[#dce6f7] leading-relaxed list-decimal list-inside">
                 <li>
-                  Ketuk tombol <strong className="text-[#c7ff55] inline-flex items-center gap-1"><Share className="w-3 h-3" /> Share</strong> di bilah Safari.
+                  {t('pwa.iosStep1Pre')}{' '}
+                  <strong className="text-[#c7ff55] inline-flex items-center gap-1">
+                    <Share className="w-3 h-3" /> {t('pwa.iosStep1Bold')}
+                  </strong>{' '}
+                  {t('pwa.iosStep1Post')}
                 </li>
                 <li>
-                  Gulir ke bawah lalu pilih <strong className="text-white">Add to Home Screen</strong>.
+                  {t('pwa.iosStep2Pre')} <strong className="text-white">{t('pwa.iosStep2Bold')}</strong>.
                 </li>
                 <li>
-                  Konfirmasi <strong className="text-[#ff8224]">Add</strong> untuk membuka Paijo Clip layar penuh tanpa bilah peramban.
+                  {t('pwa.iosStep3Pre')} <strong className="text-[#ff8224]">{t('pwa.iosStep3Bold')}</strong>{' '}
+                  {t('pwa.iosStep3Post')}
                 </li>
               </ol>
               <button
@@ -98,7 +105,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                 onClick={() => setShowGuide(false)}
                 className="w-full min-h-[44px] py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-extrabold cursor-pointer"
               >
-                Mengerti
+                {t('pwa.gotIt')}
               </button>
             </div>
           </div>
@@ -111,6 +118,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
 }
 
 export function OfflineIndicator() {
+  const { t } = useTranslation();
   const isOnline = useOnlineStatus();
 
   if (isOnline) return null;
@@ -122,7 +130,7 @@ export function OfflineIndicator() {
       className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-[#101d3d] border border-[#ff8224] px-3 py-2 text-xs font-semibold text-[#f1f5fc] shadow-lg"
     >
       <WifiOff className="w-3.5 h-3.5 text-[#ff8224] shrink-0" />
-      <span>Mode Offline: Editor klip &amp; studio lokal tetap berjalan.</span>
+      <span>{t('pwa.offlineNotice')}</span>
     </div>
   );
 }

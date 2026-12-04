@@ -23,6 +23,7 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { StudioView } from './components/StudioView';
 import { CLIENT_APP_VERSION, UpdatesView } from './components/UpdatesView';
 import { LanguageSelector, useTranslation } from './i18n/LanguageContext';
+import { localizeServerMessage } from './i18n/serverMessageLocalizer';
 import type {
   AiAspectRatio,
   AppView,
@@ -30,6 +31,7 @@ import type {
   BatchQueueItem,
   CaptionSettings,
   ClipCandidate,
+  ClipPeakThumbnail,
   ClipSegment,
   ExportFormat,
   ExportResolution,
@@ -89,6 +91,10 @@ import {
   retimeCues,
 } from './utils/subtitles';
 import { exportSingleClip, supportedExportMime } from './utils/videoExporter';
+import {
+  captureHighestContrastPeakThumbnail,
+  createThumbnailFilename,
+} from './utils/peakThumbnail';
 import { readApiJson } from './utils/safeApiJson';
 import { getByokFetchHeaders, getProviderPreset, useByokAiConfig } from './utils/byokStore';
 import {
@@ -126,6 +132,7 @@ function loadSavedPrefs() {
       gamingSplitConfig: GamingSplitConfig;
       hookOverlay: HookOverlaySettings;
       watermark: WatermarkSettings;
+      autoPeakThumbnail: boolean;
     }>;
   } catch {
     return null;
@@ -146,6 +153,13 @@ function parseClipLengthRange(val: string): { minDur: number; maxDur: number } {
     minDur: parts[0] || 60,
     maxDur: parts[1] || 90,
   };
+}
+
+interface StudioHistorySnapshot {
+  clips: ClipCandidate[];
+  cues: SubtitleCue[];
+  captionSettings: CaptionSettings;
+  hookOverlay: HookOverlaySettings;
 }
 
 export default function App() {
@@ -252,6 +266,9 @@ export default function App() {
   const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(
     saved?.captionSettings ? { ...DEFAULT_CAPTION_SETTINGS, ...saved.captionSettings } : DEFAULT_CAPTION_SETTINGS
   );
+  const [undoStack, setUndoStack] = useState<StudioHistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<StudioHistorySnapshot[]>([]);
+  const [studioSaved, setStudioSaved] = useState(true);
   const [hookOverlay, setHookOverlay] = useState<HookOverlaySettings>(
     saved?.hookOverlay ? { ...DEFAULT_HOOK_OVERLAY_SETTINGS, ...saved.hookOverlay } : DEFAULT_HOOK_OVERLAY_SETTINGS
   );
@@ -271,12 +288,26 @@ export default function App() {
 
   // Export & Gallery State
   const [activeProjectId, setActiveProjectId] = useState(() => `proj-${Date.now()}`);
+  const [autoPeakThumbnail, setAutoPeakThumbnail] = useState<boolean>(
+    saved?.autoPeakThumbnail !== undefined ? Boolean(saved.autoPeakThumbnail) : true
+  );
+  const [clipThumbnails, setClipThumbnails] = useState<Record<string, ClipPeakThumbnail>>({});
+  const [capturingThumbnailId, setCapturingThumbnailId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportProgressPct, setExportProgressPct] = useState(0);
   const [exportProgressLabel, setExportProgressLabel] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [latestDownloads, setLatestDownloads] = useState<
-    Array<{ url: string; filename: string; rangeText: string; ext: string }>
+    Array<{
+      url: string;
+      filename: string;
+      rangeText: string;
+      ext: string;
+      thumbnailUrl?: string;
+      thumbnailFilename?: string;
+      thumbnailPeakSec?: number;
+      thumbnailContrastScore?: number;
+    }>
   >([]);
   const [latestExportRecords, setLatestExportRecords] = useState<ExportedClipRecord[]>([]);
   const [exportedRecords, setExportedRecords] = useState<ExportedClipRecord[]>([]);
@@ -317,7 +348,7 @@ export default function App() {
     reachable: boolean;
     offline: boolean;
     message: string;
-  }>({ reachable: false, offline: false, message: 'Memeriksa koneksi Firestore…' });
+  }>(() => ({ reachable: false, offline: false, message: t('app.firestoreChecking') }));
 
   // Test Firestore connection on startup & listen to Firebase Auth state
   useEffect(() => {
@@ -326,7 +357,7 @@ export default function App() {
       setFbUser(user);
       setAuthReady(true);
       if (user && !user.emailVerified) {
-        setAuthError('Email akun Google belum terverifikasi untuk akses Firestore.');
+        setAuthError(t('app.firestoreUnverifiedEmail'));
       } else {
         setAuthError('');
       }
@@ -431,6 +462,7 @@ export default function App() {
           gamingSplitConfig,
           hookOverlay,
           watermark: safeWatermark,
+          autoPeakThumbnail,
         })
       );
     } catch {}
@@ -445,6 +477,7 @@ export default function App() {
     gamingSplitConfig,
     hookOverlay,
     watermark,
+    autoPeakThumbnail,
   ]);
 
   // Hydrate persisted exported videos from IndexedDB on startup
@@ -475,15 +508,172 @@ export default function App() {
 
   const handleChangeCaptionSettings = useCallback((patch: Partial<CaptionSettings>) => {
     setCaptionSettings((prev) => ({ ...prev, ...patch }));
+    setStudioSaved(false);
   }, []);
 
   const handleChangeHookOverlay = useCallback((patch: Partial<HookOverlaySettings>) => {
     setHookOverlay((prev) => ({ ...prev, ...patch }));
+    setStudioSaved(false);
   }, []);
 
   const handleChangeWatermark = useCallback((patch: Partial<WatermarkSettings>) => {
     setWatermark((prev) => ({ ...prev, ...patch }));
+    setStudioSaved(false);
   }, []);
+
+  const latestStudioRef = useRef<StudioHistorySnapshot>({
+    clips,
+    cues,
+    captionSettings,
+    hookOverlay,
+  });
+  latestStudioRef.current = { clips, cues, captionSettings, hookOverlay };
+
+  const pushHistoryCheckpoint = useCallback(() => {
+    const cur = latestStudioRef.current;
+    const snap: StudioHistorySnapshot = {
+      clips: cur.clips.map((c) => ({
+        ...c,
+        reasons: [...c.reasons],
+        segments: c.segments ? c.segments.map((s) => ({ ...s })) : undefined,
+        mutedWords: c.mutedWords ? [...c.mutedWords] : undefined,
+        gamingCrop: c.gamingCrop ? { ...c.gamingCrop } : undefined,
+      })),
+      cues: cur.cues.map((q) => ({ ...q })),
+      captionSettings: { ...cur.captionSettings },
+      hookOverlay: { ...cur.hookOverlay },
+    };
+    setUndoStack((prev) => [...prev.slice(-29), snap]);
+    setRedoStack([]);
+    setStudioSaved(false);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (!prev.length) return prev;
+      const target = prev[prev.length - 1];
+      const cur = latestStudioRef.current;
+      const redoSnap: StudioHistorySnapshot = {
+        clips: cur.clips.map((c) => ({
+          ...c,
+          reasons: [...c.reasons],
+          segments: c.segments ? c.segments.map((s) => ({ ...s })) : undefined,
+          mutedWords: c.mutedWords ? [...c.mutedWords] : undefined,
+          gamingCrop: c.gamingCrop ? { ...c.gamingCrop } : undefined,
+        })),
+        cues: cur.cues.map((q) => ({ ...q })),
+        captionSettings: { ...cur.captionSettings },
+        hookOverlay: { ...cur.hookOverlay },
+      };
+      setRedoStack((r) => [...r.slice(-29), redoSnap]);
+      setClips(target.clips);
+      setCues(target.cues);
+      setTranscriptEditorText(cuesToPreviewText(target.cues));
+      setCaptionSettings(target.captionSettings);
+      setHookOverlay(target.hookOverlay);
+      setStudioSaved(false);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (!prev.length) return prev;
+      const target = prev[prev.length - 1];
+      const cur = latestStudioRef.current;
+      const undoSnap: StudioHistorySnapshot = {
+        clips: cur.clips.map((c) => ({
+          ...c,
+          reasons: [...c.reasons],
+          segments: c.segments ? c.segments.map((s) => ({ ...s })) : undefined,
+          mutedWords: c.mutedWords ? [...c.mutedWords] : undefined,
+          gamingCrop: c.gamingCrop ? { ...c.gamingCrop } : undefined,
+        })),
+        cues: cur.cues.map((q) => ({ ...q })),
+        captionSettings: { ...cur.captionSettings },
+        hookOverlay: { ...cur.hookOverlay },
+      };
+      setUndoStack((u) => [...u.slice(-29), undoSnap]);
+      setClips(target.clips);
+      setCues(target.cues);
+      setTranscriptEditorText(cuesToPreviewText(target.cues));
+      setCaptionSettings(target.captionSettings);
+      setHookOverlay(target.hookOverlay);
+      setStudioSaved(false);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const handleSaveStudioProject = useCallback(() => {
+    try {
+      const safeWatermark: WatermarkSettings =
+        watermark.imageDataUrl && watermark.imageDataUrl.length > 260_000
+          ? { ...watermark, imageDataUrl: '' }
+          : watermark;
+      localStorage.setItem(
+        PREFS_KEY,
+        JSON.stringify({
+          captionSettings,
+          clipLengthRange,
+          clipLimit,
+          studioAspectRatio,
+          framingMode,
+          exportFormat,
+          exportResolution,
+          gamingSplitConfig,
+          hookOverlay,
+          watermark: safeWatermark,
+          autoPeakThumbnail,
+        })
+      );
+    } catch {}
+    setStudioSaved(true);
+    setStatusMessage(t('nle.savedNotice'));
+  }, [
+    captionSettings,
+    clipLengthRange,
+    clipLimit,
+    studioAspectRatio,
+    framingMode,
+    exportFormat,
+    exportResolution,
+    gamingSplitConfig,
+    hookOverlay,
+    watermark,
+    autoPeakThumbnail,
+    t,
+  ]);
+
+  useEffect(() => {
+    if (view !== 'studio') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && e.shiftKey) {
+          e.preventDefault();
+          handleRedo();
+        } else if (key === 'z') {
+          e.preventDefault();
+          handleUndo();
+        } else if (key === 'y') {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view, handleUndo, handleRedo]);
 
   const handleRegisterExport = useCallback((rec: ExportedClipRecord) => {
     setExportedRecords((prev) => [rec, ...prev]);
@@ -511,11 +701,15 @@ export default function App() {
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError('Login Google dibatalkan.');
+        setAuthError(t('app.googleSignInCancelled'));
       } else if (code === 'auth/popup-blocked') {
-        setAuthError('Popup login diblokir browser. Izinkan popup untuk situs ini.');
+        setAuthError(t('app.googlePopupBlocked'));
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
+        setAuthError(
+          t('app.googleSignInFailed', {
+            message: err instanceof Error ? err.message : String(err),
+          })
+        );
       }
     }
   };
@@ -525,7 +719,11 @@ export default function App() {
     try {
       await signOutFirebase();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Gagal keluar dari akun.');
+      setAuthError(
+        t('app.googleSignOutFailed', {
+          message: err instanceof Error ? err.message : String(err),
+        })
+      );
     }
   };
 
@@ -579,7 +777,7 @@ export default function App() {
       }
     ): Promise<{ ok: boolean; duration: number; env: AudioEnvelopeData | null; clips: ClipCandidate[]; error?: string }> => {
       const vid = videoRef.current;
-      if (!vid) return { ok: false, duration: 0, env: null, clips: [], error: 'Elemen video belum siap.' };
+      if (!vid) return { ok: false, duration: 0, env: null, clips: [], error: t('app.videoNotReady') };
 
       vid.pause();
       window.clearInterval(transcribeTimerRef.current);
@@ -598,8 +796,12 @@ export default function App() {
       setActiveProjectId(`proj-${nextLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${Date.now()}`);
       setLatestDownloads([]);
       setLatestExportRecords([]);
+      setClipThumbnails({});
+      setUndoStack([]);
+      setRedoStack([]);
+      setStudioSaved(true);
       setExportProgressPct(0);
-      setStatusMessage('Memuat metadata video…');
+      setStatusMessage(t('app.loadingVideoMeta'));
 
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
@@ -633,11 +835,11 @@ export default function App() {
               duration: 0,
               w: 0,
               h: 0,
-              error: 'Browser gagal membuka format video ini. Gunakan MP4 H.264 atau WebM.',
+              error: t('app.videoFormatError'),
             });
           };
           const timer = window.setTimeout(
-            () => finish({ ok: false, duration: 0, w: 0, h: 0, error: 'Timeout memuat metadata video.' }),
+            () => finish({ ok: false, duration: 0, w: 0, h: 0, error: t('app.videoMetaTimeout') }),
             25000
           );
           vid.addEventListener('loadedmetadata', onLoaded, { once: true });
@@ -648,7 +850,7 @@ export default function App() {
       );
 
       if (!metaRes.ok) {
-        setStatusMessage(metaRes.error || 'Video gagal dibuka.');
+        setStatusMessage(metaRes.error || t('app.videoLoadError'));
         return { ok: false, duration: 0, env: null, clips: [], error: metaRes.error };
       }
 
@@ -660,7 +862,7 @@ export default function App() {
         setStudioTab('clips');
       }
 
-      setStatusMessage('Menganalisis gelombang audio & jeda alami…');
+      setStatusMessage(t('app.analyzingAudio'));
       const env = await decodeVideoAudioEnvelope(file);
       setAudioEnv(env);
 
@@ -682,20 +884,25 @@ export default function App() {
 
       if (generatedClips.length > 0) {
         vid.currentTime = generatedClips[0].start;
-        setStatusMessage(`${generatedClips.length} kandidat klip siap. Tekan Putar untuk pratinjau atau langsung ekspor.`);
+        setStatusMessage(
+          t('app.clipsReadyFromVideo', {
+            count: generatedClips.length,
+            dur: formatClock(metaRes.duration),
+          })
+        );
       } else {
-        setStatusMessage('Video dimuat. Sesuaikan durasi klip jika belum ada potongan yang cocok.');
+        setStatusMessage(t('app.clipsReadyManual'));
       }
 
       return { ok: true, duration: metaRes.duration, env, clips: generatedClips };
     },
-    [cues, subtitleMode, clipLengthRange, clipLimit, recomputeClips]
+    [cues, subtitleMode, clipLengthRange, clipLimit, recomputeClips, t]
   );
 
   const handleEnqueueFiles = (fileList: FileList | File[], opts?: { enqueueOnly?: boolean }) => {
     const valid = Array.from(fileList).filter(isSupportedVideoFile);
     if (!valid.length) {
-      setStatusMessage('Pilih minimal satu file video yang didukung (MP4, WebM, MOV, MKV).');
+      setStatusMessage(t('app.pickMinOneVideo'));
       return;
     }
 
@@ -712,7 +919,7 @@ export default function App() {
         name: f.name,
         size: f.size,
         status: 'queued',
-        statusText: 'Menunggu antrean',
+        statusText: t('app.batchQueued'),
         progress: 0,
         clipsCount: 0,
         exportedCount: 0,
@@ -732,9 +939,10 @@ export default function App() {
       const text = await file.text();
       const parsed = retimeCues(cleanCues(parseSubs(text)), audioEnv);
       if (!parsed.length) {
-        setStatusMessage('File subtitle tidak berisi baris timecode yang terbaca.');
+        setStatusMessage(t('app.subtitleEmpty', { name: file.name }));
         return;
       }
+      pushHistoryCheckpoint();
       setImportedSubName(file.name);
       setCues(parsed);
       setTranscriptEditorText(cuesToPreviewText(parsed));
@@ -750,12 +958,10 @@ export default function App() {
           limit: clipLimit,
         });
         setClips(nextClips);
-        setStatusMessage(`Subtitle ${file.name} (${parsed.length} baris) diterapkan · ${nextClips.length} klip siap.`);
-      } else {
-        setStatusMessage(`Subtitle ${file.name} (${parsed.length} baris) siap dipakai.`);
       }
+      setStatusMessage(t('app.subtitleLoaded', { count: parsed.length, name: file.name }));
     } catch (err) {
-      setStatusMessage(`Gagal membaca file subtitle: ${err instanceof Error ? err.message : String(err)}`);
+      setStatusMessage(err instanceof Error ? err.message : t('app.subtitleReadFail'));
     }
   };
 
@@ -771,7 +977,7 @@ export default function App() {
     setTranscribeElapsedSec(0);
     setTranscribeStageLabel('');
     setTranscribeError('');
-    setStatusMessage('Pembuatan subtitle dibatalkan. Klik Buat Subtitle Otomatis / Buat Ulang kapan saja.');
+    setStatusMessage(t('app.transcribeCancelled'));
   };
 
   const handleRunAiTranscribe = async () => {
@@ -788,9 +994,9 @@ export default function App() {
     setTranscribeElapsedSec(0);
     setTranscribeEstimatedSec(est);
     setTranscribeProgressPct(8);
-    setTranscribeStageLabel('Mengekstrak audio lokal…');
+    setTranscribeStageLabel(t('app.transcribePreparing'));
     setAiTranscribing(true);
-    setStatusMessage('Mengekstrak audio 16kHz untuk transkripsi AI…');
+    setStatusMessage(t('app.transcribeStarting'));
 
     let elapsed = 0;
     let phase: 'extract' | 'upload' = 'extract';
@@ -808,33 +1014,34 @@ export default function App() {
     try {
       const { chunks } = await extractWavChunksForTranscription(activeFile, ctrl.signal, 60);
       if (ctrl.signal.aborted) {
-        throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+        throw new DOMException(t('app.transcribeCancelled'), 'AbortError');
       }
 
       phase = 'upload';
       const combinedCues: SubtitleCue[] = [];
+      let lastEngineUsed = '';
       for (let i = 0; i < chunks.length; i++) {
         if (ctrl.signal.aborted) {
-          throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+          throw new DOMException(t('app.transcribeCancelled'), 'AbortError');
         }
         const chunk = chunks[i];
         const partProgress = 36 + Math.round((i / Math.max(1, chunks.length)) * 56);
         setTranscribeProgressPct((prev) => Math.max(prev, partProgress));
         const sttModeLabel =
           isRunningDesktop && !hasActiveUserApiKey
-            ? 'Whisper Lokal'
+            ? t('app.whisperLocalLabel')
             : activeApiProviderLabel
               ? `AI (${activeApiProviderLabel})`
               : 'AI';
         setTranscribeStageLabel(
           chunks.length > 1
-            ? `Mentranskrip bagian ${i + 1}/${chunks.length} (${sttModeLabel})…`
-            : `Mentranskrip ucapan (${sttModeLabel})…`
+            ? t('app.transcribePartLabel', { cur: i + 1, total: chunks.length, mode: sttModeLabel })
+            : t('app.transcribeSingleLabel', { mode: sttModeLabel })
         );
         setStatusMessage(
           chunks.length > 1
-            ? `Memproses bagian audio ${i + 1} dari ${chunks.length} via ${sttModeLabel}…`
-            : `Memproses transkrip audio via ${sttModeLabel}…`
+            ? t('app.transcribePartMsg', { cur: i + 1, total: chunks.length, mode: sttModeLabel })
+            : t('app.transcribeSingleMsg', { mode: sttModeLabel })
         );
 
         const res = await fetch('/api/transcribe', {
@@ -852,17 +1059,18 @@ export default function App() {
         });
 
         const rawText = await res.text();
-        let data: { cues?: SubtitleCue[]; error?: string } = {};
+        let data: { cues?: SubtitleCue[]; engineUsed?: string; error?: string } = {};
         try {
           data = JSON.parse(rawText);
         } catch {
           throw new Error(
             res.ok
-              ? 'Respons server tidak valid saat membaca hasil subtitle.'
-              : `Server mengembalikan error (${res.status}). Silakan coba buat ulang.`
+              ? t('app.transcribeInvalidResp')
+              : t('app.transcribeServerErr', { status: res.status })
           );
         }
-        if (!res.ok) throw new Error(data.error || 'Transkripsi AI gagal.');
+        if (!res.ok) throw new Error(data.error || t('app.transcribeFailed'));
+        if (data.engineUsed) lastEngineUsed = String(data.engineUsed);
 
         for (const cue of data.cues || []) {
           combinedCues.push({
@@ -875,12 +1083,18 @@ export default function App() {
 
       const cleaned = retimeCues(cleanCues(combinedCues), audioEnv);
       if (!cleaned.length) {
-        throw new Error('Tidak ada ucapan yang terdeteksi dari audio. Coba ulangi atau unggah .srt/.vtt.');
+        throw new Error(t('app.transcribeNoSpeech'));
       }
 
+      pushHistoryCheckpoint();
       setTranscribeProgressPct(100);
       setTranscribeError('');
-      setImportedSubName('Transkripsi AI (Gemini)');
+      const subLabel = lastEngineUsed.startsWith('local-whisper')
+        ? t('app.transcribeLabelLocal')
+        : activeApiProviderLabel
+          ? t('app.transcribeLabelAi', { provider: activeApiProviderLabel })
+          : t('app.transcribeLabelAi', { provider: 'Gemini' });
+      setImportedSubName(subLabel);
       setCues(cleaned);
       setTranscriptEditorText(cuesToPreviewText(cleaned));
       const nextClips = recomputeClips({
@@ -892,11 +1106,13 @@ export default function App() {
         limit: clipLimit,
       });
       setClips(nextClips);
-      setStatusMessage(`Transkripsi AI selesai (${cleaned.length} baris) · ${nextClips.length} klip ditemukan.`);
+      setStatusMessage(
+        t('app.transcribeDone', { mode: subLabel, count: cleaned.length })
+      );
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError' || ctrl.signal.aborted) {
         setTranscribeError('');
-        setStatusMessage('Pembuatan subtitle dibatalkan.');
+        setStatusMessage(t('app.transcribeCancelled'));
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         setTranscribeError(msg);
@@ -958,14 +1174,14 @@ export default function App() {
       configured?: boolean;
       lineCount?: number;
       updatedAt?: number;
-    }>(res, 'Gagal menyimpan cookies YouTube.');
+    }>(res, t('app.ytCookiesSaveFail'));
     setYoutubeCookiesStatus({
       configured: Boolean(data.configured),
       lineCount: Number(data.lineCount) || 0,
       updatedAt: data.updatedAt,
     });
     setYtStatusMsg(
-      `Cookies YouTube aktif (${Number(data.lineCount) || 0} baris) untuk unduhan yt-dlp.`
+      t('app.ytCookiesActiveMsg', { count: Number(data.lineCount) || 0 })
     );
     setYtStatusTone('ok');
   };
@@ -976,19 +1192,19 @@ export default function App() {
       configured?: boolean;
       lineCount?: number;
       updatedAt?: number;
-    }>(res, 'Gagal menghapus cookies YouTube.');
+    }>(res, t('app.ytCookiesClearFail'));
     setYoutubeCookiesStatus({
       configured: Boolean(data.configured),
       lineCount: Number(data.lineCount) || 0,
       updatedAt: data.updatedAt,
     });
-    setYtStatusMsg('Cookies YouTube dihapus.');
+    setYtStatusMsg(t('app.ytCookiesCleared'));
     setYtStatusTone('idle');
   };
 
   const handleInstallLinkEngine = async () => {
     setLinkEngineState((prev) => ({ ...prev, installing: true }));
-    setYtStatusMsg('Memasang Engine Link (yt-dlp) untuk TikTok, Instagram, YouTube & platform lain…');
+    setYtStatusMsg(t('app.engineInstalling'));
     setYtStatusTone('idle');
     try {
       const res = await fetch('/api/links/engine/install', { method: 'POST' });
@@ -996,7 +1212,7 @@ export default function App() {
         ready?: boolean;
         serverless?: boolean;
         download?: { error?: string };
-      }>(res, 'Gagal memasang Engine Link.');
+      }>(res, t('app.engineInstallFailed'));
       setLinkEngineState({
         checked: true,
         ready: Boolean(data.ready),
@@ -1004,11 +1220,11 @@ export default function App() {
         installing: false,
       });
       if (data.ready) {
-        setYtStatusMsg('Engine Link (yt-dlp) siap digunakan untuk YouTube, TikTok, Instagram, Facebook, X & lainnya.');
+        setYtStatusMsg(t('app.engineInstallReady'));
         setYtStatusTone('ok');
       } else {
         setYtStatusMsg(
-          data.download?.error || 'Serverless web tidak mendukung pemasangan yt-dlp permanen.'
+          data.download?.error || t('app.ytServerlessUnsupported')
         );
         setYtStatusTone('error');
       }
@@ -1026,9 +1242,7 @@ export default function App() {
       lastInspectKeyRef.current = '';
       setYtPreview(null);
       if (rawUrl.trim().length > 8) {
-        setYtStatusMsg(
-          'Pastikan link diawali https:// atau http:// (YouTube, TikTok, Instagram Reels, Facebook, X, Vimeo, atau URL .mp4).'
-        );
+        setYtStatusMsg(t('app.ytLinkInvalid'));
         setYtStatusTone('error');
       } else {
         setYtStatusMsg('');
@@ -1046,8 +1260,8 @@ export default function App() {
         id: `batch-${urls.length}`,
         url: urls[0],
         platform: 'other',
-        platformLabel: `${urls.length} Link Batch`,
-        title: `${urls.length} link video siap diimpor ke Antrean Batch`,
+        platformLabel: t('app.linkBatchTitle', { count: urls.length }),
+        title: t('app.linkBatchPreviewDesc', { count: urls.length }),
         channel: platforms.join(' · '),
         thumbnail: '',
         duration: 0,
@@ -1055,7 +1269,7 @@ export default function App() {
         state: 'ready',
       });
       setYtStatusMsg(
-        `${urls.length} link video terdeteksi (${platforms.join(', ')}). Klik + Antrean Batch untuk mengunduh berurutan.`
+        t('app.ytLinkReadyBatch', { count: urls.length, platforms: platforms.join(', ') })
       );
       setYtStatusTone('ok');
       return;
@@ -1072,7 +1286,7 @@ export default function App() {
       canonicalUrl: parsed.canonicalUrl,
       platform: parsed.platform,
       platformLabel: parsed.platformLabel,
-      title: `Memeriksa link ${parsed.platformLabel}…`,
+      title: t('app.ytLinkInspectTitle', { platform: parsed.platformLabel }),
       channel: parsed.platformLabel,
       thumbnail:
         parsed.platform === 'youtube' && parsed.idHint
@@ -1084,7 +1298,7 @@ export default function App() {
       canDownloadDirect: false,
       state: 'loading',
     });
-    setYtStatusMsg(`Memeriksa metadata ${parsed.platformLabel}…`);
+    setYtStatusMsg(t('app.ytLinkInspectMeta', { platform: parsed.platformLabel }));
     setYtStatusTone('idle');
 
     ytInspectTimerRef.current = window.setTimeout(async () => {
@@ -1112,7 +1326,7 @@ export default function App() {
           ytDlpReady?: boolean;
           canDownloadDirect: boolean;
           heatmap?: HeatmapPoint[];
-        }>(res, `Gagal memeriksa link ${parsed.platformLabel}.`);
+        }>(res, t('app.linkInspectFailed'));
 
         if (lastInspectKeyRef.current !== inspectKey) return;
 
@@ -1150,18 +1364,16 @@ export default function App() {
 
         if (data.canDownloadDirect) {
           setYtStatusMsg(
-            `${pLabel} siap diunduh${data.subtitlesAvailable ? ' (subtitle otomatis tersedia)' : ''}. Klik Import ke Studio atau + Antrean Batch.`
+            data.subtitlesAvailable
+              ? t('app.linkAutoSubsAvail', { title: data.title || pLabel })
+              : t('app.linkReadyDownload', { title: data.title || pLabel })
           );
           setYtStatusTone('ok');
         } else if (linkEngineState.serverless) {
-          setYtStatusMsg(
-            `Metadata ${pLabel} terbaca. Unduhan link multi-platform membutuhkan aplikasi Desktop atau server Node lokal.`
-          );
+          setYtStatusMsg(t('app.ytLinkMetaReadDesktop', { platform: pLabel }));
           setYtStatusTone('idle');
         } else {
-          setYtStatusMsg(
-            `Metadata ${pLabel} terbaca. Engine Link (yt-dlp) akan dipasang otomatis saat Anda klik Import.`
-          );
+          setYtStatusMsg(t('app.ytLinkMetaReadInstall', { platform: pLabel }));
           setYtStatusTone('idle');
         }
       } catch (err) {
@@ -1182,7 +1394,7 @@ export default function App() {
     activeLinkJobIdRef.current = null;
     setYtImporting(false);
     setLinkImportProgress({ active: false, pct: 0, stage: '' });
-    setYtStatusMsg('Impor link video dibatalkan.');
+    setYtStatusMsg(t('app.linkCancelled'));
     setYtStatusTone('idle');
   };
 
@@ -1193,9 +1405,7 @@ export default function App() {
   ) => {
     const urls = extractMultipleVideoUrls(rawUrl);
     if (!urls.length) {
-      setYtStatusMsg(
-        'Link video tidak valid. Tempel link YouTube, TikTok, Instagram Reels, Facebook, X, Vimeo, atau URL .mp4.'
-      );
+      setYtStatusMsg(t('app.ytLinkInvalid'));
       setYtStatusTone('error');
       return;
     }
@@ -1215,11 +1425,11 @@ export default function App() {
         const parsed = detectVideoPlatform(targetUrl);
         const prefix = urls.length > 1 ? `[${i + 1}/${urls.length}] ` : '';
 
-        setYtStatusMsg(`${prefix}Menyiapkan unduhan ${parsed.platformLabel}…`);
+        setYtStatusMsg(`${prefix}${t('app.ytLinkPrep', { platform: parsed.platformLabel })}`);
         setLinkImportProgress({
           active: true,
           pct: 4,
-          stage: `${prefix}Menyiapkan ${parsed.platformLabel}…`,
+          stage: `${prefix}${t('app.ytLinkPrep', { platform: parsed.platformLabel })}`,
         });
 
         const startRes = await fetch('/api/links/import', {
@@ -1248,7 +1458,7 @@ export default function App() {
             subtitleLabel?: string;
             heatmap?: HeatmapPoint[];
           };
-        }>(startRes, `Gagal memulai unduhan ${parsed.platformLabel}.`);
+        }>(startRes, t('app.ytLinkStartFail', { platform: parsed.platformLabel }));
 
         activeLinkJobIdRef.current = job.jobId;
 
@@ -1263,19 +1473,19 @@ export default function App() {
           setLinkImportProgress({
             active: true,
             pct: Number(job.progressPct) || 5,
-            stage: `${prefix}${job.stageLabel || 'Mengunduh video…'}`,
+            stage: `${prefix}${localizeServerMessage(job.stageLabel, locale) || t('home.downloadingVideo')}`,
             speedText: job.speedText,
             etaText: job.etaText,
             jobId: job.jobId,
           });
-          setYtStatusMsg(`${prefix}${job.stageLabel || 'Mengunduh video…'}`);
+          setYtStatusMsg(`${prefix}${localizeServerMessage(job.stageLabel, locale) || t('home.downloadingVideo')}`);
 
           await new Promise((r) => setTimeout(r, 450));
           if (linkImportCancelRef.current) break;
 
           const pollRes = await fetch(`/api/links/jobs/${encodeURIComponent(job.jobId)}`);
           if (!pollRes.ok) {
-            throw new Error('Status unduhan tidak ditemukan.');
+            throw new Error(t('app.ytLinkStatusMissing'));
           }
           job = await pollRes.json();
         }
@@ -1285,17 +1495,20 @@ export default function App() {
           break;
         }
         if (job.status === 'error' || !job.result?.fileUrl) {
-          throw new Error(job.error || `Gagal mengunduh video ${parsed.platformLabel}.`);
+          throw new Error(
+            localizeServerMessage(job.error, locale) ||
+              t('app.ytLinkDlFailPlatform', { platform: parsed.platformLabel })
+          );
         }
 
         setLinkImportProgress({
           active: true,
           pct: 96,
-          stage: `${prefix}Memuat file ke sesi lokal…`,
+          stage: `${prefix}${t('app.ytLinkLoadingSession')}`,
         });
 
         const fileRes = await fetch(job.result.fileUrl);
-        if (!fileRes.ok) throw new Error('Gagal membaca file hasil unduhan.');
+        if (!fileRes.ok) throw new Error(t('app.ytLinkReadDlFail'));
         const blob = await fileRes.blob();
         const videoFile = new File(
           [blob],
@@ -1313,7 +1526,11 @@ export default function App() {
         if (effectiveMode === 'batch') {
           handleEnqueueFiles([videoFile], { enqueueOnly: true });
           setYtStatusMsg(
-            `${job.result.platformLabel} ditambahkan ke Antrean Batch (${addedCount}/${urls.length}).`
+            t('app.ytLinkAddedBatch', {
+              platform: job.result.platformLabel,
+              done: addedCount,
+              total: urls.length,
+            })
           );
           setYtStatusTone('ok');
         } else {
@@ -1323,9 +1540,13 @@ export default function App() {
             setTranscriptEditorText(cuesToPreviewText(parsedSubs));
           }
           setYtStatusMsg(
-            `${job.result.platformLabel} dimuat ke Studio${
-              parsedSubs.length > 0 ? ` (${parsedSubs.length} baris subtitle)` : ''
-            }!`
+            t('app.ytLinkLoadedStudio', {
+              platform: job.result.platformLabel,
+              sub:
+                parsedSubs.length > 0
+                  ? t('app.ytLinkLoadedStudioSub', { count: parsedSubs.length })
+                  : '',
+            })
           );
           setYtStatusTone('ok');
           refreshLinkEngineStatus();
@@ -1340,7 +1561,7 @@ export default function App() {
       if (effectiveMode === 'batch' && addedCount > 0 && !linkImportCancelRef.current) {
         refreshLinkEngineStatus();
         setYtStatusMsg(
-          `${addedCount} video dari link berhasil masuk ke Antrean Batch. Klik Proses Berurutan di bawah.`
+          t('app.ytLinkBatchAllDone', { count: addedCount })
         );
         setYtStatusTone('ok');
       }
@@ -1362,8 +1583,8 @@ export default function App() {
     setAiFindingHighlights(true);
     setStatusMessage(
       compilationMode
-        ? 'Merangkai beberapa momen puncak menjadi 1 klip kompilasi AI…'
-        : 'Menganalisis momen viral, skor Hook/Flow/Value & heatmap dengan AI…'
+        ? t('app.aiCompilingClips')
+        : t('app.aiAnalyzingViral')
     );
     try {
       const audioSignals = buildAudioBurstSignals(cues, audioEnv);
@@ -1386,11 +1607,11 @@ export default function App() {
       });
       const data = await readApiJson<{ clips?: unknown[] }>(
         res,
-        'Deteksi momen viral AI gagal.'
+        t('app.aiHighlightsFailed')
       );
       const rawClips = Array.isArray(data.clips) ? data.clips : [];
       if (!rawClips.length) {
-        setStatusMessage('AI tidak menemukan segmen viral baru di transkrip ini. Coba ubah rentang durasi.');
+        setStatusMessage(t('app.aiNoViralSegments'));
         return;
       }
 
@@ -1478,9 +1699,9 @@ export default function App() {
             id: `ai-comp-${i + 1}-${Math.round(compStart * 10)}`,
             start: compStart,
             end: compEnd,
-            title: item.title,
+            title: item.isCompilation ? localizeServerMessage(item.title, locale) : item.title,
             hook: item.hook,
-            reasons: [item.reason],
+            reasons: [localizeServerMessage(item.reason, locale)],
             quote: quotes.join(' / ').slice(0, 220),
             score: item.score,
             hookScore: item.hookScore,
@@ -1524,7 +1745,7 @@ export default function App() {
           end: Math.round(end * 100) / 100,
           title: item.title,
           hook: item.hook,
-          reasons: [item.reason],
+          reasons: [localizeServerMessage(item.reason, locale)],
           quote,
           score: item.score,
           hookScore: item.hookScore,
@@ -1539,14 +1760,15 @@ export default function App() {
 
       if (mapped.length) {
         mapped.sort((a, b) => a.start - b.start);
+        pushHistoryCheckpoint();
         setClips(mapped);
         setStatusMessage(
           compilationMode
-            ? `1 klip kompilasi (${mapped[0].segments?.length || 1} segmen) siap diputar & diekspor.`
-            : `${mapped.length} momen viral terbaik ditemukan & diselaraskan dengan jeda napas.`
+            ? t('app.aiCompClipReady', { count: mapped[0].segments?.length || 1 })
+            : t('app.aiViralFound', { count: mapped.length })
         );
       } else {
-        setStatusMessage('Hasil momen viral AI terlalu pendek; daftar klip sebelumnya tetap dipertahankan.');
+        setStatusMessage(t('app.aiViralTooShort'));
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -1569,7 +1791,7 @@ export default function App() {
       .trim();
     const transcriptText = overlappingText || target.quote || target.hook || target.title;
 
-    setStatusMessage('Menulis ulang judul & hook pembuka dengan AI…');
+    setStatusMessage(t('app.aiHookRewriting'));
     try {
       const res = await fetch('/api/clips/rewrite-hook', {
         method: 'POST',
@@ -1585,9 +1807,10 @@ export default function App() {
       });
       const data = await readApiJson<{ title?: string; hook?: string }>(
         res,
-        'Gagal menulis ulang judul hook AI.'
+        t('app.aiHookFailed')
       );
       if (data.title) {
+        pushHistoryCheckpoint();
         setClips((prev) =>
           prev.map((c) =>
             c.id === clipId
@@ -1599,7 +1822,7 @@ export default function App() {
               : c
           )
         );
-        setStatusMessage(`Judul hook baru diterapkan: "${data.title}"`);
+        setStatusMessage(t('app.aiHookApplied', { title: data.title }));
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -1611,8 +1834,101 @@ export default function App() {
   const handleUpdateClipControls = useCallback(
     (id: string, patch: Partial<ClipCandidate>) => {
       setClips((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+      setStudioSaved(false);
     },
     []
+  );
+
+  const handleUpdateCues = useCallback((nextCues: SubtitleCue[]) => {
+    setCues(nextCues);
+    setTranscriptEditorText(cuesToPreviewText(nextCues));
+    setStudioSaved(false);
+  }, []);
+
+  const handleAddClipAtPlayhead = useCallback(
+    (atSec: number): string | null => {
+      const maxDur = videoDuration > 0 ? videoDuration : Math.max(atSec + 30, 60);
+      const start = Math.round(Math.max(0, Math.min(Math.max(0, maxDur - 5), atSec)) * 100) / 100;
+      const end = Math.round(Math.min(maxDur, start + Math.min(25, Math.max(5, maxDur - start))) * 100) / 100;
+      if (end - start < 2) return null;
+      pushHistoryCheckpoint();
+      const newId = `clip-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const num = clips.length + 1;
+      const overlappingText = cues
+        .filter((q) => q.end > start && q.start < end)
+        .map((q) => q.text)
+        .join(' ')
+        .trim()
+        .slice(0, 140);
+      const newClip: ClipCandidate = {
+        id: newId,
+        start,
+        end,
+        title: `${t('nle.newClipBtn')} #${num} · ${formatClock(start)}`,
+        hook: overlappingText || `${t('studio.clipWord')} ${num}`,
+        reasons: [t('utils.clipNaturalGap')],
+        quote: overlappingText,
+        score: 82,
+        peakSec: Math.round(((start + end) / 2) * 10) / 10,
+        selected: true,
+      };
+      setClips((prev) => [...prev, newClip]);
+      setStatusMessage(t('nle.clipAddedNotice', { time: formatClock(start) }));
+      return newId;
+    },
+    [videoDuration, clips.length, cues, pushHistoryCheckpoint, t]
+  );
+
+  const handleDeleteClip = useCallback(
+    (id: string) => {
+      const target = clips.find((c) => c.id === id);
+      if (!target) return;
+      pushHistoryCheckpoint();
+      setClips((prev) => prev.filter((c) => c.id !== id));
+      setStatusMessage(t('nle.deletedClipNotice', { title: target.title }));
+    },
+    [clips, pushHistoryCheckpoint, t]
+  );
+
+  const handleSplitClipAtPlayhead = useCallback(
+    (id: string, atSec: number): boolean => {
+      const target = clips.find((c) => c.id === id);
+      if (!target) return false;
+      const baseSegs =
+        target.segments && target.segments.length > 0
+          ? target.segments.map((s) => ({ ...s }))
+          : [{ s: target.start, e: target.end }];
+      const segIdx = baseSegs.findIndex((seg) => atSec > seg.s + 1.0 && atSec < seg.e - 1.0);
+      if (segIdx < 0) return false;
+      const seg = baseSegs[segIdx];
+      const leftEnd = Math.round((atSec - 0.04) * 100) / 100;
+      const rightStart = Math.round((atSec + 0.04) * 100) / 100;
+      if (leftEnd - seg.s < 0.8 || seg.e - rightStart < 0.8) return false;
+      const nextSegs: ClipSegment[] = [
+        ...baseSegs.slice(0, segIdx),
+        { s: seg.s, e: leftEnd, note: seg.note },
+        { s: rightStart, e: seg.e, note: seg.note },
+        ...baseSegs.slice(segIdx + 1),
+      ];
+      pushHistoryCheckpoint();
+      setClips((prev) =>
+        prev.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                segments: nextSegs,
+                start: nextSegs[0].s,
+                end: nextSegs[nextSegs.length - 1].e,
+              }
+            : c
+        )
+      );
+      setStatusMessage(
+        t('nle.splitDoneClip', { time: formatClock(atSec), count: nextSegs.length })
+      );
+      return true;
+    },
+    [clips, pushHistoryCheckpoint, t]
   );
 
   const handleRemoveDeadAir = useCallback(
@@ -1621,9 +1937,10 @@ export default function App() {
       if (!target) return false;
       const trimmed = buildDeadAirTrimmedSegments(target.start, target.end, audioEnv);
       if (!trimmed) {
-        setStatusMessage('Tidak ada jeda hening >= 1.2 detik yang cukup panjang di klip ini.');
+        setStatusMessage(t('app.noDeadAirFound'));
         return false;
       }
+      pushHistoryCheckpoint();
       setClips((prev) =>
         prev.map((c) =>
           c.id === id
@@ -1635,19 +1952,22 @@ export default function App() {
         )
       );
       setStatusMessage(
-        `Jeda hening dipotong (${trimmed.segments.length} segmen, ~${trimmed.savedSec} dtk dihemat).`
+        t('app.deadAirSegmentsCut', {
+          segs: trimmed.segments.length,
+          saved: trimmed.savedSec,
+        })
       );
       return true;
     },
-    [clips, audioEnv]
+    [clips, audioEnv, pushHistoryCheckpoint, t]
   );
 
   const handleTranslateSubtitles = async (targetLanguage: string, glossaryText: string) => {
     if (!cues.length) {
-      throw new Error('Belum ada subtitle untuk diterjemahkan.');
+      throw new Error(t('app.noSubtitlesYet'));
     }
     setTranslatingSubtitles(true);
-    setStatusMessage(`Menerjemahkan ${cues.length} baris subtitle ke ${targetLanguage}…`);
+    setStatusMessage(t('app.translatingSubs', { count: cues.length, lang: targetLanguage }));
     try {
       const res = await fetch('/api/clips/translate-subtitles', {
         method: 'POST',
@@ -1661,7 +1981,7 @@ export default function App() {
       });
       const data = await readApiJson<{ cues?: SubtitleCue[] }>(
         res,
-        'Gagal menerjemahkan subtitle.'
+        t('app.translateSubsFailed')
       );
       const nextCues = Array.isArray(data.cues)
         ? cleanCues(
@@ -1673,11 +1993,14 @@ export default function App() {
           )
         : [];
       if (!nextCues.length) {
-        throw new Error('Hasil terjemahan subtitle kosong.');
+        throw new Error(t('app.translateSubsFailed'));
       }
+      pushHistoryCheckpoint();
       setCues(nextCues);
       setTranscriptEditorText(cuesToPreviewText(nextCues));
-      setStatusMessage(`Subtitle diterjemahkan ke ${targetLanguage} (${nextCues.length} baris).`);
+      setStatusMessage(
+        t('app.subtitlesTranslated', { count: nextCues.length, lang: targetLanguage })
+      );
     } finally {
       setTranslatingSubtitles(false);
     }
@@ -1712,7 +2035,7 @@ export default function App() {
     const target =
       (activeClipId && clips.find((c) => c.id === activeClipId)) || clips[0] || null;
     if (!target) {
-      return 'Pilih atau buat klip terlebih dahulu.';
+      return t('app.selectClipFirst');
     }
 
     const localPlan = parseLocalStudioEditCommand(cleanCmd);
@@ -1721,8 +2044,9 @@ export default function App() {
         const ok = handleRemoveDeadAir(target.id);
         return ok
           ? localPlan.summary
-          : 'Tidak ada jeda hening >= 1.2 detik yang dapat dipangkas di klip ini.';
+          : t('app.noDeadAirFound');
       }
+      pushHistoryCheckpoint();
       if (localPlan.nudge) {
         const { edge, deltaSec } = localPlan.nudge;
         setClips((prev) =>
@@ -1757,8 +2081,8 @@ export default function App() {
         );
         const msg =
           changed > 0
-            ? `${localPlan.summary} (${changed} baris diperbarui)`
-            : `Kata "${localPlan.replaceWord.from}" tidak ditemukan di transkrip subtitle.`;
+            ? t('app.transcriptLinesUpdated', { count: changed, summary: localPlan.summary })
+            : t('app.wordNotFoundInTranscript', { from: localPlan.replaceWord.from });
         setStatusMessage(msg);
         return msg;
       }
@@ -1781,10 +2105,11 @@ export default function App() {
         action?: string;
         summary?: string;
         params?: Record<string, unknown>;
-      }>(res, 'Perintah edit AI gagal diproses.');
+      }>(res, t('app.aiEditFailed'));
 
       const p = data.params || {};
-      const summary = String(data.summary || 'Perintah edit diterapkan.');
+      const summary = String(data.summary || t('app.aiEditApplied', { summary: cleanCmd }));
+      pushHistoryCheckpoint();
       switch (data.action) {
         case 'nudge': {
           const edge = p.edge === 'start' ? 'start' : 'end';
@@ -1825,7 +2150,7 @@ export default function App() {
           const ok = handleRemoveDeadAir(target.id);
           return ok
             ? summary
-            : 'Tidak ada jeda hening >= 1.2 detik yang dapat dipangkas di klip ini.';
+            : t('app.noDeadAirFound');
         }
         case 'mute_words': {
           const words = Array.isArray(p.words)
@@ -1877,6 +2202,60 @@ export default function App() {
     }
   };
 
+  const handleCaptureClipThumbnail = useCallback(
+    async (
+      clipId: string,
+      filenameHint?: string,
+      cutOverride?: ClipCandidate,
+      envOverride?: AudioEnvelopeData | null
+    ): Promise<ClipPeakThumbnail | null> => {
+      const vid = videoRef.current;
+      const targetClip = cutOverride || clips.find((c) => c.id === clipId);
+      if (!vid || !targetClip) return null;
+
+      setCapturingThumbnailId(targetClip.id);
+      try {
+        const thumb = await captureHighestContrastPeakThumbnail({
+          videoEl: vid,
+          cut: targetClip,
+          aspectRatio: studioAspectRatio,
+          framingMode,
+          manualPanX,
+          gamingCrop: targetClip.gamingCrop || gamingSplitConfig,
+          watermark,
+          heatmap: videoHeatmap,
+          audioEnv: envOverride !== undefined ? envOverride : audioEnv,
+          filenameHint: filenameHint || targetClip.title,
+        });
+        if (thumb) {
+          setClipThumbnails((prev) => ({ ...prev, [targetClip.id]: thumb }));
+          setStatusMessage(
+            t('app.peakThumbSelected', {
+              time: formatClock(thumb.peakSec),
+              score: thumb.contrastScore,
+            })
+          );
+        }
+        return thumb;
+      } catch {
+        return null;
+      } finally {
+        setCapturingThumbnailId((cur) => (cur === targetClip.id ? null : cur));
+      }
+    },
+    [
+      clips,
+      studioAspectRatio,
+      framingMode,
+      manualPanX,
+      gamingSplitConfig,
+      watermark,
+      videoHeatmap,
+      audioEnv,
+      t,
+    ]
+  );
+
   const handleStartExport = async () => {
     const vid = videoRef.current;
     const chosen = clips.filter((c) => c.selected);
@@ -1889,7 +2268,7 @@ export default function App() {
     setLatestDownloads([]);
     setLatestExportRecords([]);
     setExportProgressPct(0);
-    setExportProgressLabel('Menyiapkan ekspor klip');
+    setExportProgressLabel(t('app.exportPreparing'));
 
     const totalClipDur = chosen.reduce(
       (acc, c) =>
@@ -1898,7 +2277,7 @@ export default function App() {
       0
     );
     let doneDur = 0;
-    const projectName = activeLabel || activeFile?.name || 'Projek Paijo Clip';
+    const projectName = activeLabel || activeFile?.name || t('app.exportDefaultProject');
     const stem = projectName
       .replace(/\.[^.]+$/, '')
       .replace(/[\\/:*?"<>|]/g, '-');
@@ -1911,6 +2290,29 @@ export default function App() {
           0.5,
           totalTimelineDuration(resolveClipTimelineSegments(cut, vid.duration))
         );
+
+        let clipThumb: ClipPeakThumbnail | null = clipThumbnails[cut.id] || null;
+        if (autoPeakThumbnail && !clipThumb) {
+          setExportProgressLabel(t('app.exportScanningPeak', { title: cut.title }));
+          clipThumb = await captureHighestContrastPeakThumbnail({
+            videoEl: vid,
+            cut,
+            aspectRatio: studioAspectRatio,
+            framingMode,
+            manualPanX,
+            gamingCrop: cut.gamingCrop || gamingSplitConfig,
+            watermark,
+            heatmap: videoHeatmap,
+            audioEnv,
+            filenameHint: `${stem}-clip-${String(i + 1).padStart(2, '0')}`,
+            signal: ctrl.signal,
+          }).catch(() => null);
+          if (clipThumb) {
+            setClipThumbnails((prev) => ({ ...prev, [cut.id]: clipThumb! }));
+          }
+        }
+        if (ctrl.signal.aborted) break;
+
         const res = await exportSingleClip({
           videoEl: vid,
           cut,
@@ -1935,13 +2337,18 @@ export default function App() {
               ((doneDur + ratio * cutExpectedDur) / Math.max(0.5, totalClipDur)) * 100
             );
             setExportProgressPct(pct);
-            setExportProgressLabel(`Mengekspor klip ${i + 1}/${chosen.length}`);
-            setStatusMessage(`Klip ${i + 1}/${chosen.length} · ${clockText}`);
+            setExportProgressLabel(t('app.exportClipProgress', { cur: i + 1, total: chosen.length }));
+            setStatusMessage(
+              t('app.exportClipClock', { cur: i + 1, total: chosen.length, clock: clockText })
+            );
           },
         });
 
         doneDur += res.durationSec;
         const filename = `${stem}-clip-${String(i + 1).padStart(2, '0')}.${res.ext}`;
+        const thumbFilename = clipThumb
+          ? createThumbnailFilename(filename)
+          : undefined;
         const rangeText = `${formatClock(cut.start)}–${formatClock(cut.end)}`;
         const record: ExportedClipRecord = {
           id: `exp-${Date.now()}-${i}`,
@@ -1958,9 +2365,33 @@ export default function App() {
           hook: cut.hook,
           captionText: cut.quote,
           aspectRatio: studioAspectRatio,
+          ...(clipThumb
+            ? {
+                thumbnailDataUrl: clipThumb.dataUrl,
+                thumbnailFilename: thumbFilename,
+                thumbnailPeakSec: clipThumb.peakSec,
+                thumbnailContrastScore: clipThumb.contrastScore,
+              }
+            : {}),
           createdAt: Date.now(),
         };
-        setLatestDownloads((prev) => [...prev, { url: res.url, filename, rangeText, ext: res.ext }]);
+        setLatestDownloads((prev) => [
+          ...prev,
+          {
+            url: res.url,
+            filename,
+            rangeText,
+            ext: res.ext,
+            ...(clipThumb
+              ? {
+                  thumbnailUrl: clipThumb.dataUrl,
+                  thumbnailFilename: thumbFilename,
+                  thumbnailPeakSec: clipThumb.peakSec,
+                  thumbnailContrastScore: clipThumb.contrastScore,
+                }
+              : {}),
+          },
+        ]);
         setLatestExportRecords((prev) => [...prev, record]);
         setExportedRecords((prev) => [record, ...prev]);
         void saveExportRecordToDb(record, res.blob);
@@ -1968,8 +2399,10 @@ export default function App() {
 
       if (!ctrl.signal.aborted) {
         setExportProgressPct(100);
-        setExportProgressLabel('Ekspor selesai · semua klip siap');
-        setStatusMessage(`Selesai · ${chosen.length} klip masuk ke folder "${projectName}" & siap diunduh.`);
+        setExportProgressLabel(t('app.exportDoneAll'));
+        setStatusMessage(
+          t('app.exportDoneFolder', { count: chosen.length, project: projectName })
+        );
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -1988,14 +2421,14 @@ export default function App() {
 
     const mime = supportedExportMime(exportFormat);
     if (batchGoal === 'auto-export' && !mime) {
-      setBatchBannerText('Browser belum mendukung MediaRecorder untuk ekspor otomatis.');
+      setBatchBannerText(t('app.batchNoRecorder'));
       return;
     }
 
     batchStopRef.current = false;
     setBatchRunning(true);
     setBatchGlobalPct(0);
-    setBatchBannerText(`Memulai antrean batch (${pending.length} video)…`);
+    setBatchBannerText(t('app.batchStarting', { count: pending.length }));
 
     const updateItem = (id: string, patch: Partial<BatchQueueItem>) => {
       setBatchQueue((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
@@ -2008,8 +2441,10 @@ export default function App() {
       const basePct = (idx / pending.length) * 100;
       const stepSpan = 100 / pending.length;
 
-      updateItem(item.id, { status: 'loading', statusText: 'Memuat video…', progress: 12 });
-      setBatchBannerText(`Video ${idx + 1}/${pending.length}: memuat ${item.name}`);
+      updateItem(item.id, { status: 'loading', statusText: t('app.batchLoadingVideo'), progress: 12 });
+      setBatchBannerText(
+        t('app.batchBannerLoad', { cur: idx + 1, total: pending.length, name: item.name })
+      );
       setBatchGlobalPct(basePct + stepSpan * 0.1);
 
       const loadRes = await loadVideoIntoStudio(item.file, {
@@ -2021,7 +2456,9 @@ export default function App() {
       if (!loadRes.ok || batchStopRef.current) {
         updateItem(item.id, {
           status: batchStopRef.current ? 'stopped' : 'error',
-          statusText: batchStopRef.current ? 'Dihentikan' : loadRes.error || 'Gagal memuat video',
+          statusText: batchStopRef.current
+            ? t('app.batchStoppedLabel')
+            : loadRes.error || t('app.batchFailLoad'),
         });
         if (batchStopRef.current) break;
         continue;
@@ -2029,7 +2466,7 @@ export default function App() {
 
       updateItem(item.id, {
         status: 'analyzing',
-        statusText: `${loadRes.clips.length} klip disiapkan`,
+        statusText: t('app.batchClipsPrepped', { count: loadRes.clips.length }),
         clipsCount: loadRes.clips.length,
         progress: 45,
       });
@@ -2047,14 +2484,35 @@ export default function App() {
           const cut = loadRes.clips[ci];
           updateItem(item.id, {
             status: 'exporting',
-            statusText: `Mengekspor klip ${ci + 1}/${loadRes.clips.length}`,
+            statusText: t('app.batchExportingClip', { cur: ci + 1, total: loadRes.clips.length }),
             progress: 45 + ((ci + 1) / loadRes.clips.length) * 50,
           });
           setBatchBannerText(
-            `Video ${idx + 1}/${pending.length}: mengekspor klip ${ci + 1}/${loadRes.clips.length} (${item.name})`
+            t('app.batchBannerExport', {
+              cur: idx + 1,
+              total: pending.length,
+              clip: ci + 1,
+              clipTotal: loadRes.clips.length,
+              name: item.name,
+            })
           );
 
           try {
+            let batchThumb: ClipPeakThumbnail | null = null;
+            if (autoPeakThumbnail) {
+              batchThumb = await captureHighestContrastPeakThumbnail({
+                videoEl: vid,
+                cut,
+                aspectRatio: studioAspectRatio,
+                framingMode,
+                manualPanX,
+                gamingCrop: cut.gamingCrop || gamingSplitConfig,
+                watermark,
+                audioEnv: loadRes.env,
+                filenameHint: `${stem}-clip-${String(ci + 1).padStart(2, '0')}`,
+                signal: ctrl.signal,
+              }).catch(() => null);
+            }
             const res = await exportSingleClip({
               videoEl: vid,
               cut,
@@ -2093,6 +2551,14 @@ export default function App() {
               hook: cut.hook,
               captionText: cut.quote,
               aspectRatio: studioAspectRatio,
+              ...(batchThumb
+                ? {
+                    thumbnailDataUrl: batchThumb.dataUrl,
+                    thumbnailFilename: createThumbnailFilename(filename),
+                    thumbnailPeakSec: batchThumb.peakSec,
+                    thumbnailContrastScore: batchThumb.contrastScore,
+                  }
+                : {}),
               createdAt: Date.now(),
             };
             setExportedRecords((prev) => [batchRecord, ...prev]);
@@ -2101,26 +2567,26 @@ export default function App() {
             if (batchStopRef.current) break;
             updateItem(item.id, {
               status: 'error',
-              statusText: err instanceof Error ? err.message : 'Gagal ekspor',
+              statusText: err instanceof Error ? err.message : t('app.batchExportFailShort'),
             });
           }
         }
         exportAbortRef.current = null;
         if (batchStopRef.current) {
-          updateItem(item.id, { status: 'stopped', statusText: 'Dihentikan pengguna' });
+          updateItem(item.id, { status: 'stopped', statusText: t('app.batchStoppedUser') });
           break;
         }
         updateItem(item.id, {
           status: 'done',
           progress: 100,
           exportedCount: expOk,
-          statusText: `Selesai · ${expOk} klip diekspor`,
+          statusText: t('app.batchDoneExported', { count: expOk }),
         });
       } else {
         updateItem(item.id, {
           status: 'done',
           progress: 100,
-          statusText: `Siap di Studio · ${loadRes.clips.length} klip`,
+          statusText: t('app.batchReadyStudio', { count: loadRes.clips.length }),
         });
       }
 
@@ -2130,16 +2596,16 @@ export default function App() {
 
     setBatchRunning(false);
     if (batchStopRef.current) {
-      setBatchBannerText(`Antrean dihentikan · ${completed} dari ${pending.length} video selesai.`);
+      setBatchBannerText(t('app.batchStoppedSummary', { done: completed, total: pending.length }));
     } else {
-      setBatchBannerText(`Batch selesai · ${completed} dari ${pending.length} video berhasil diproses.`);
+      setBatchBannerText(t('app.batchDoneSummary', { done: completed, total: pending.length }));
     }
   };
 
   const handleStopBatch = () => {
     batchStopRef.current = true;
     exportAbortRef.current?.abort();
-    setBatchBannerText('Menghentikan antrean batch…');
+    setBatchBannerText(t('app.batchStoppingShort'));
   };
 
   const navigateStudio = (tab: StudioTab) => {
@@ -2172,12 +2638,12 @@ export default function App() {
     ],
     exports: [t('nav.exports'), t('crumb.exportsSub', { count: exportedRecords.length })],
     apikeys: [
-      'Kunci API AI',
+      t('nav.apiKeys'),
       isRunningDesktop
         ? hasActiveUserApiKey
-          ? `Platform API: ${activeApiProviderLabel}`
-          : 'AI Lokal Optimal (Tanpa Key)'
-        : 'Pengaturan API AI Pribadi',
+          ? t('app.apiHeaderPlatform', { provider: activeApiProviderLabel })
+          : t('app.apiHeaderLocalOptimal')
+        : t('app.apiHeaderPersonalSub'),
     ],
     download: [t('nav.downloadApp'), t('crumb.downloadSub')],
     updates: [t('nav.updates'), `Paijo Clip v${CLIENT_APP_VERSION}`],
@@ -2185,9 +2651,15 @@ export default function App() {
 
   const [crumbTitle, crumbSub] = breadcrumbMap[view];
 
+  const isNleView = view === 'studio' || view === 'aivideo';
+
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#070e20] text-[#f1f5fc] grid grid-cols-1 lg:grid-cols-[236px_minmax(0,1fr)]">
+      <div
+        className={`min-h-screen bg-[#070e20] text-[#f1f5fc] grid grid-cols-1 lg:grid-cols-[236px_minmax(0,1fr)] ${
+          isNleView ? 'lg:h-screen lg:overflow-hidden' : ''
+        }`}
+      >
         {/* Hidden shared media element for preview & export */}
         <video
           ref={videoRef}
@@ -2230,7 +2702,7 @@ export default function App() {
             </button>
           </div>
 
-          <nav aria-label="Studio Navigation" className="flex-1 overflow-y-auto pr-0.5 space-y-3">
+          <nav aria-label={t('app.navStudioAria')} className="flex-1 overflow-y-auto pr-0.5 space-y-3">
             <div className="space-y-1">
               <button
                 type="button"
@@ -2318,7 +2790,7 @@ export default function App() {
                 }`}
               >
                 <KeyRound className={`w-4 h-4 shrink-0 ${view === 'apikeys' ? 'text-[#ff6b00]' : ''}`} />
-                <span className="truncate">Kunci API AI</span>
+                <span className="truncate">{t('nav.apiKeys')}</span>
                 <span
                   className={`ml-auto font-mono text-[11px] truncate max-w-[68px] ${
                     hasActiveUserApiKey ? 'text-emerald-300 font-bold' : 'text-[#8ca3cf]'
@@ -2327,8 +2799,8 @@ export default function App() {
                   {hasActiveUserApiKey
                     ? activeApiProviderLabel
                     : isRunningDesktop
-                      ? 'Lokal'
-                      : 'Opsional'}
+                      ? t('app.localTag')
+                      : t('app.optionalTag')}
                 </span>
               </button>
 
@@ -2395,7 +2867,7 @@ export default function App() {
         </aside>
 
         {/* Main Workspace */}
-        <div className="min-w-0 flex flex-col">
+        <div className={`min-w-0 flex flex-col ${isNleView ? 'lg:min-h-0 lg:overflow-hidden' : ''}`}>
           {/* Streamlined Mobile Header (never crowds on 375px; Language & PWA live inside drawer) */}
           <div className="lg:hidden flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-30">
             <button
@@ -2426,8 +2898,8 @@ export default function App() {
                     setApiKeyModalOpen(true);
                   }
                 }}
-                aria-label="Kunci API AI"
-                title="Atur Kunci API AI pribadi atau kelola mode AI Lokal Optimal"
+                aria-label={t('nav.apiKeys')}
+                title={t('app.navKeysTip')}
                 className={`min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
                   hasActiveUserApiKey
                     ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
@@ -2439,8 +2911,8 @@ export default function App() {
                   {hasActiveUserApiKey
                     ? activeApiProviderLabel
                     : isRunningDesktop
-                      ? 'AI Lokal'
-                      : 'API'}
+                      ? t('app.localAiShort')
+                      : t('app.apiShort')}
                 </span>
               </button>
               <button
@@ -2454,7 +2926,11 @@ export default function App() {
           </div>
 
           {/* Desktop Top Bar */}
-          <header className="hidden lg:flex items-center justify-between gap-6 px-8 py-3 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-20">
+          <header
+            className={`hidden lg:flex items-center justify-between gap-6 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-20 shrink-0 ${
+              isNleView ? 'px-5 py-2' : 'px-8 py-3'
+            }`}
+          >
             <div className="flex items-center gap-2 text-xs text-[#93a7cc] min-w-0">
               <strong className="text-white font-bold whitespace-nowrap">{crumbTitle}</strong>
               <span aria-hidden="true" className="text-[#3a5285]">/</span>
@@ -2478,10 +2954,10 @@ export default function App() {
               >
                 <KeyRound className="w-3.5 h-3.5 text-[#ff8224]" />
                 {hasActiveUserApiKey
-                  ? `API: ${activeApiProviderLabel}`
+                  ? t('app.apiHeaderBadge', { provider: activeApiProviderLabel })
                   : isRunningDesktop
-                    ? 'AI Lokal Optimal'
-                    : 'API Key AI'}
+                    ? t('app.localAiOptimalShort')
+                    : t('app.apiKeyAiShort')}
               </button>
               {view === 'studio' ? (
                 <button
@@ -2503,7 +2979,13 @@ export default function App() {
             </div>
           </header>
 
-          <main className="w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 flex-1 min-w-0">
+          <main
+            className={
+              isNleView
+                ? 'w-full max-w-[1720px] mx-auto px-2.5 sm:px-4 py-2 flex-1 min-w-0 lg:min-h-0 flex flex-col lg:overflow-hidden'
+                : 'w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 flex-1 min-w-0'
+            }
+          >
             {view === 'home' && (
               <HomeView
                 activeFile={activeFile}
@@ -2621,12 +3103,16 @@ export default function App() {
                     typeof textOverride === 'string' ? textOverride : transcriptEditorText;
                   const { cues: parsed, bad } = parseEditedTranscript(sourceText);
                   if (!parsed.length) {
-                    setStatusMessage('Tidak ada baris subtitle bertimecode yang valid.');
+                    setStatusMessage(t('app.subInvalidTimecode'));
                     return;
                   }
+                  pushHistoryCheckpoint();
                   setCues(parsed);
                   setStatusMessage(
-                    `Subtitle diperbarui (${parsed.length} baris${bad ? `, ${bad} baris dilewati` : ''}).`
+                    t('app.subUpdatedCount', {
+                      count: parsed.length,
+                      skipped: bad ? t('app.subSkippedSuffix', { bad }) : '',
+                    })
                   );
                 }}
                 onDownloadSrt={() => {
@@ -2657,6 +3143,7 @@ export default function App() {
                 onChangeClipLengthRange={(val) => {
                   setClipLengthRange(val);
                   if (videoReady && videoDuration > 0) {
+                    pushHistoryCheckpoint();
                     setClips(
                       recomputeClips({
                         duration: videoDuration,
@@ -2673,6 +3160,7 @@ export default function App() {
                 onChangeClipLimit={(lim) => {
                   setClipLimit(lim);
                   if (videoReady && videoDuration > 0) {
+                    pushHistoryCheckpoint();
                     setClips(
                       recomputeClips({
                         duration: videoDuration,
@@ -2694,6 +3182,7 @@ export default function App() {
                 heatmap={videoHeatmap}
                 onReanalyzeClips={() => {
                   if (!videoReady || videoDuration <= 0) return;
+                  pushHistoryCheckpoint();
                   const next = recomputeClips({
                     duration: videoDuration,
                     currentCues: cues,
@@ -2703,17 +3192,21 @@ export default function App() {
                     limit: clipLimit,
                   });
                   setClips(next);
-                  setStatusMessage(`${next.length} kandidat klip diperbarui.`);
+                  setStatusMessage(
+                    t('app.reanalyzeDone', { count: next.length, label: clipLengthRange })
+                  );
                 }}
                 aiFindingHighlights={aiFindingHighlights}
                 onFindAiHighlights={handleFindAiHighlights}
                 clips={clips}
-                onToggleClip={(id) =>
+                onToggleClip={(id) => {
+                  setStudioSaved(false);
                   setClips((prev) =>
                     prev.map((c) => (c.id === id ? { ...c, selected: !c.selected } : c))
-                  )
-                }
-                onToggleHookTeaser={(id) =>
+                  );
+                }}
+                onToggleHookTeaser={(id) => {
+                  pushHistoryCheckpoint();
                   setClips((prev) =>
                     prev.map((c) => {
                       if (c.id !== id) return c;
@@ -2728,23 +3221,26 @@ export default function App() {
                         peakSec: defaultPeak,
                       };
                     })
-                  )
-                }
-                onUpdateClipTitle={(id, title) =>
+                  );
+                }}
+                onUpdateClipTitle={(id, title) => {
+                  setStudioSaved(false);
                   setClips((prev) =>
                     prev.map((c) => (c.id === id ? { ...c, title } : c))
-                  )
-                }
-                onUpdateClipPeak={(id, peakSec) =>
+                  );
+                }}
+                onUpdateClipPeak={(id, peakSec) => {
+                  setStudioSaved(false);
                   setClips((prev) =>
                     prev.map((c) => {
                       if (c.id !== id) return c;
                       const clamped = Math.max(c.start, Math.min(c.end - 1, peakSec));
                       return { ...c, peakSec: Math.round(clamped * 10) / 10 };
                     })
-                  )
-                }
-                onUpdateClipSegments={(id, nextSegs) =>
+                  );
+                }}
+                onUpdateClipSegments={(id, nextSegs) => {
+                  pushHistoryCheckpoint();
                   setClips((prev) =>
                     prev.map((c) => {
                       if (c.id !== id || !nextSegs.length) return c;
@@ -2757,8 +3253,8 @@ export default function App() {
                         end: sortedEnd,
                       };
                     })
-                  )
-                }
+                  );
+                }}
                 onUpdateClipControls={handleUpdateClipControls}
                 onRemoveDeadAir={handleRemoveDeadAir}
                 onTranslateSubtitles={handleTranslateSubtitles}
@@ -2767,7 +3263,8 @@ export default function App() {
                 runningAiEditCmd={runningAiEditCmd}
                 onRewriteClipHook={handleRewriteClipHook}
                 rewritingClipHookId={rewritingClipHookId}
-                onNudgeClip={(id, edge, delta) =>
+                onNudgeClip={(id, edge, delta) => {
+                  pushHistoryCheckpoint();
                   setClips((prev) =>
                     prev.map((c) => {
                       if (c.id !== id) return c;
@@ -2779,9 +3276,10 @@ export default function App() {
                       const nextEnd = Math.min(maxDur, Math.max(c.start + 2, c.end + delta));
                       return { ...c, end: Math.round(nextEnd * 100) / 100 };
                     })
-                  )
-                }
-                onSetClipRange={(id, nextStart, nextEnd) =>
+                  );
+                }}
+                onSetClipRange={(id, nextStart, nextEnd) => {
+                  setStudioSaved(false);
                   setClips((prev) =>
                     prev.map((c) => {
                       if (c.id !== id) return c;
@@ -2794,8 +3292,8 @@ export default function App() {
                         end: Math.round(safeEnd * 100) / 100,
                       };
                     })
-                  )
-                }
+                  );
+                }}
                 captionSettings={captionSettings}
                 onChangeCaptionSettings={handleChangeCaptionSettings}
                 hookOverlay={hookOverlay}
@@ -2812,15 +3310,17 @@ export default function App() {
                 onChangeGamingSplitConfig={setGamingSplitConfig}
                 onApplyGamingCropCurrentClip={(id, cfg) => {
                   setGamingSplitConfig(cfg);
+                  pushHistoryCheckpoint();
                   setClips((prev) =>
                     prev.map((c) => (c.id === id ? { ...c, gamingCrop: cfg } : c))
                   );
-                  setStatusMessage('Area crop Gaming Split-Screen disimpan untuk klip aktif.');
+                  setStatusMessage(t('app.gamingCropSavedClip'));
                 }}
                 onApplyGamingCropAllClips={(cfg) => {
                   setGamingSplitConfig(cfg);
+                  pushHistoryCheckpoint();
                   setClips((prev) => prev.map((c) => ({ ...c, gamingCrop: cfg })));
-                  setStatusMessage(`Area crop Gaming Split-Screen diterapkan ke semua ${clips.length} klip.`);
+                  setStatusMessage(t('app.gamingCropAllCount', { count: clips.length }));
                 }}
                 manualPanX={manualPanX}
                 onChangeManualPanX={setManualPanX}
@@ -2832,10 +3332,28 @@ export default function App() {
                 statusMessage={statusMessage || t('status.initial')}
                 onStartExport={handleStartExport}
                 onStopExport={() => exportAbortRef.current?.abort()}
+                autoPeakThumbnail={autoPeakThumbnail}
+                onChangeAutoPeakThumbnail={setAutoPeakThumbnail}
+                clipThumbnails={clipThumbnails}
+                capturingThumbnailId={capturingThumbnailId}
+                onCaptureClipThumbnail={(clipId, hint) => {
+                  void handleCaptureClipThumbnail(clipId, hint);
+                }}
                 latestDownloads={latestDownloads}
                 latestExportRecords={latestExportRecords}
                 audioEnv={audioEnv}
                 onChangeSourceHome={() => setView('home')}
+                canUndo={undoStack.length > 0}
+                canRedo={redoStack.length > 0}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onCheckpointHistory={pushHistoryCheckpoint}
+                studioSaved={studioSaved}
+                onSaveProject={handleSaveStudioProject}
+                onUpdateCues={handleUpdateCues}
+                onAddClipAtPlayhead={handleAddClipAtPlayhead}
+                onDeleteClip={handleDeleteClip}
+                onSplitClipAtPlayhead={handleSplitClipAtPlayhead}
               />
             )}
 
@@ -2847,7 +3365,7 @@ export default function App() {
                 onOpenApiKeyMenu={() => setView('apikeys')}
                 onSendToStudio={async (file, srtText, title) => {
                   const parsed = parseSubs(srtText);
-                  setImportedSubName('Subtitle Video AI');
+                  setImportedSubName(t('app.aiVideoSubsLabel'));
                   setSubtitleMode('external');
                   await loadVideoIntoStudio(file, { label: title, initialCues: parsed });
                 }}

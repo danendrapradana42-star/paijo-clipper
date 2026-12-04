@@ -14,6 +14,8 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
+import type { TranslationKey } from '../i18n/translations';
 import type {
   AiAspectRatio,
   AiTransitionStyle,
@@ -114,6 +116,7 @@ interface SparklineChartProps {
   fillColor: string;
   ceilingPct?: number;
   ariaLabel: string;
+  waitingText: string;
 }
 
 function SparklineChart({
@@ -123,6 +126,7 @@ function SparklineChart({
   fillColor,
   ceilingPct,
   ariaLabel,
+  waitingText,
 }: SparklineChartProps) {
   const width = 260;
   const height = 46;
@@ -166,7 +170,7 @@ function SparklineChart({
         aria-label={ariaLabel}
         className="h-[46px] w-full rounded bg-[#070e20] border border-[#1e3159]/80 flex items-center justify-center text-[10.5px] font-mono text-[#8ca3cf]"
       >
-        Menunggu sampel…
+        {waitingText}
       </div>
     );
   }
@@ -244,46 +248,14 @@ function SparklineChart({
   );
 }
 
-const PIPELINE_STAGE_SPECS: Array<{
+const PIPELINE_STAGE_META: Array<{
   id: Exclude<AiPipelineStage, 'idle' | 'preview'>;
   step: string;
-  label: string;
-  cpuFocus: string;
-  gpuFocus: string;
-  ramFocus: string;
 }> = [
-  {
-    id: 'script',
-    step: '1',
-    label: 'Naskah AI',
-    cpuFocus: 'Tokenisasi & thread LLM',
-    gpuFocus: 'Layer offload LLM',
-    ramFocus: 'Bobot model + KV-Cache',
-  },
-  {
-    id: 'visuals',
-    step: '2',
-    label: 'Frame 9:16',
-    cpuFocus: 'Komposisi teks & layout',
-    gpuFocus: 'Kanvas 2D / GPU tekstur',
-    ramFocus: 'Buffer bitmap 720×1280',
-  },
-  {
-    id: 'voice',
-    step: '3',
-    label: 'Suara AI',
-    cpuFocus: 'Sintesis WAV / TTS worker',
-    gpuFocus: 'Minimal / Audio DSP',
-    ramFocus: 'Antrean trek audio adegan',
-  },
-  {
-    id: 'render',
-    step: '4',
-    label: 'Render Video',
-    cpuFocus: 'Muxing frame & audio gain',
-    gpuFocus: '30 FPS WebCodecs / Canvas',
-    ramFocus: 'Chunk rekaman WebM/MP4',
-  },
+  { id: 'script', step: '1' },
+  { id: 'visuals', step: '2' },
+  { id: 'voice', step: '3' },
+  { id: 'render', step: '4' },
 ];
 
 export function HardwareMonitor({
@@ -304,6 +276,7 @@ export function HardwareMonitor({
   isDesktop,
   onOpenTierSelector,
 }: HardwareMonitorProps) {
+  const { t } = useTranslation();
   const [liveData, setLiveData] = useState<LiveHardwareTelemetry | null>(null);
   const [history, setHistory] = useState<TelemetrySample[]>([]);
   const [baseline, setBaseline] = useState<IdleBaseline | null>(null);
@@ -447,12 +420,12 @@ export function HardwareMonitor({
       }
     } catch (err) {
       setFetchError(
-        err instanceof Error ? err.message : 'Gagal membaca telemetri hardware.'
+        err instanceof Error ? err.message : t('hw.fetchError')
       );
     } finally {
       setFetching(false);
     }
-  }, [isDesktop, ramCapPct, activeTierId]);
+  }, [isDesktop, ramCapPct, activeTierId, t]);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -557,7 +530,7 @@ export function HardwareMonitor({
 
   return (
     <section
-      aria-label="Hardware Monitor Pemrosesan Video AI"
+      aria-label={t('hw.ariaSection')}
       className="bg-[#101d3d] border border-[#1e3159] rounded-xl overflow-hidden"
     >
       {/* Single-elevation top header bar */}
@@ -571,16 +544,16 @@ export function HardwareMonitor({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-bold text-white whitespace-nowrap">
-                Hardware Monitor Real-Time
+                {t('hw.title')}
               </h3>
               <span className="text-xs text-[#93a7cc] font-mono tabular-nums truncate">
                 {isPipelineActive
-                  ? `Aktif · ${pipelineStageLabel}`
-                  : 'Siaga (Mengukur Baseline Idle)'}
+                  ? t('hw.activePrefix', { stage: pipelineStageLabel })
+                  : t('hw.idleStandby')}
               </span>
             </div>
             <div className="text-[11px] text-[#93a7cc] flex flex-wrap items-center gap-1.5 mt-0.5 font-mono tabular-nums">
-              <span>Desktop Lokal</span>
+              <span>{t('hw.desktopLocal')}</span>
               <span aria-hidden="true">·</span>
               <span>{activeEngineLabel}</span>
               {activeModelLabel ? (
@@ -590,7 +563,7 @@ export function HardwareMonitor({
                 </>
               ) : null}
               <span aria-hidden="true">·</span>
-              <span>Plafon RAM {effectiveCap}%</span>
+              <span>{t('hw.ramCeiling', { cap: effectiveCap })}</span>
             </div>
           </div>
         </div>
@@ -600,7 +573,7 @@ export function HardwareMonitor({
           {/* Segmented poll interval control */}
           <div
             role="group"
-            aria-label="Interval refresh hardware monitor"
+            aria-label={t('hw.ariaInterval')}
             className="inline-flex items-center p-0.5 rounded-lg bg-[#070e20] border border-[#1e3159]"
           >
             {([1000, 2000, 5000] as const).map((ms) => {
@@ -630,12 +603,12 @@ export function HardwareMonitor({
             {pollingActive ? (
               <>
                 <Pause className="w-3 h-3 text-[#c7ff55]" />
-                Jeda
+                {t('hw.pause')}
               </>
             ) : (
               <>
                 <Play className="w-3 h-3 text-[#ff6b00]" />
-                Lanjut
+                {t('hw.resume')}
               </>
             )}
           </button>
@@ -643,18 +616,18 @@ export function HardwareMonitor({
           <button
             type="button"
             onClick={handleResetBaseline}
-            title="Atur ulang acuan idle saat ini"
+            title={t('hw.resetBaselineTip')}
             className="px-2.5 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
-            Reset Baseline
+            {t('hw.resetBaseline')}
           </button>
 
           <button
             type="button"
             disabled={fetching}
             onClick={() => void pollOnce()}
-            aria-label="Segarkan telemetri hardware"
+            aria-label={t('hw.refreshAria')}
             className="p-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] disabled:opacity-50 shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
@@ -666,7 +639,7 @@ export function HardwareMonitor({
             aria-expanded={expanded}
             className="px-2.5 py-1.5 rounded-lg bg-[#0c1733] hover:bg-[#16264d] border border-[#1e3159] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {expanded ? 'Ringkas' : 'Detail'}
+            {expanded ? t('hw.collapse') : t('hw.expand')}
             {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
@@ -684,7 +657,7 @@ export function HardwareMonitor({
             onClick={() => void pollOnce()}
             className="px-2.5 py-1 rounded bg-red-900/50 hover:bg-red-900 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Coba Lagi
+            {t('hw.retry')}
           </button>
         </div>
       )}
@@ -696,7 +669,7 @@ export function HardwareMonitor({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
               <Cpu className="w-3.5 h-3.5 text-[#c7ff55] shrink-0" />
-              CPU Utilization
+              {t('hw.cpuUtil')}
             </span>
             <span className="font-mono tabular-nums text-sm font-extrabold text-white">
               {liveData ? `${cpuUsage.toFixed(1)}%` : '--'}
@@ -715,12 +688,13 @@ export function HardwareMonitor({
             valueSelector={(s) => s.cpuPct}
             strokeColor="#c7ff55"
             fillColor="rgba(199, 255, 85, 0.14)"
-            ariaLabel="Grafik penggunaan CPU real-time"
+            ariaLabel={t('hw.cpuChartAria')}
+            waitingText={t('hw.waitingSample')}
           />
 
           <div className="space-y-1 text-[11px] font-mono tabular-nums text-[#93a7cc]">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-sans">Dampak Pipeline:</span>
+              <span className="font-sans">{t('hw.pipelineImpact')}</span>
               <span
                 className={
                   isPipelineActive && cpuDeltaPct > 3
@@ -729,12 +703,12 @@ export function HardwareMonitor({
                 }
               >
                 {baseline
-                  ? `${formatSignedDelta(cpuDeltaPct, '%')} vs idle`
-                  : 'Menghitung idle…'}
+                  ? t('hw.vsIdle', { delta: formatSignedDelta(cpuDeltaPct, '%') })
+                  : t('hw.calcIdle')}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-sans">Proses App · Batas Thread:</span>
+              <span className="font-sans">{t('hw.appThreadLimit')}</span>
               <span className="text-[#dce6f7]">
                 {liveData
                   ? `${liveData.cpu.processCpuPct.toFixed(1)}% · ${liveData.budget.maxSafeThreads}/${liveData.cpu.cores} thread`
@@ -742,7 +716,7 @@ export function HardwareMonitor({
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-sans">Puncak · Load 1m:</span>
+              <span className="font-sans">{t('hw.peakLoad1m')}</span>
               <span className="text-[#dce6f7]">
                 {peakStats.peakCpu.toFixed(1)}% · {liveData ? liveData.cpu.loadAvg1m.toFixed(2) : '--'}
               </span>
@@ -755,12 +729,12 @@ export function HardwareMonitor({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
               <MonitorCheck className="w-3.5 h-3.5 text-[#ff6b00] shrink-0" />
-              {liveData?.gpu.sensorAvailable ? 'GPU & VRAM Live' : 'GPU / Canvas Pipeline'}
+              {liveData?.gpu.sensorAvailable ? t('hw.gpuLive') : t('hw.gpuCanvas')}
             </span>
             <span className="font-mono tabular-nums text-sm font-extrabold text-white">
               {liveData?.gpu.sensorAvailable && liveData.gpu.usagePct !== null
                 ? `${liveData.gpu.usagePct}%`
-                : `${frameMetrics.renderLoadPct}% load`}
+                : t('hw.loadSuffix', { pct: frameMetrics.renderLoadPct })}
             </span>
           </div>
 
@@ -776,31 +750,32 @@ export function HardwareMonitor({
             valueSelector={(s) => s.gpuPct ?? s.renderLoadPct}
             strokeColor="#ff6b00"
             fillColor="rgba(255, 107, 0, 0.16)"
-            ariaLabel="Grafik beban GPU dan compositor render real-time"
+            ariaLabel={t('hw.gpuChartAria')}
+            waitingText={t('hw.waitingSample')}
           />
 
           <div className="space-y-1 text-[11px] font-mono tabular-nums text-[#93a7cc]">
             <div className="flex items-center justify-between gap-2">
               <span className="font-sans truncate" title={liveData?.gpu.name}>
-                Perangkat GPU:
+                {t('hw.gpuDevice')}
               </span>
               <span className="text-[#dce6f7] truncate max-w-[165px]" title={liveData?.gpu.name}>
-                {liveData ? liveData.gpu.name : 'Memindai…'}
+                {liveData ? liveData.gpu.name : t('hw.scanning')}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-sans">VRAM · Layer AI:</span>
+              <span className="font-sans">{t('hw.vramLayers')}</span>
               <span className="text-[#dce6f7]">
                 {liveData && liveData.gpu.vramUsedMb !== null && liveData.gpu.vramTotalMb > 0
-                  ? `${(liveData.gpu.vramUsedMb / 1024).toFixed(1)}/${liveData.gpu.vramTotalGb} GB`
+                  ? `${(liveData.gpu.vramUsedMb / 1024).toFixed(1)}/${liveData.gpu.vramTotalGb} GB (${(liveData.budget.preferredGpuBackend || 'gpu').toUpperCase()})`
                   : liveData?.gpu.vramTotalGb
-                    ? `${liveData.gpu.vramTotalGb} GB · ${liveData.budget.recommendedNumGpu} layer`
-                    : `${liveData?.budget.recommendedNumGpu ?? 0} offload layer`}
+                    ? `${liveData.gpu.vramTotalGb} GB · ${liveData.budget.recommendedNumGpu} layer (${(liveData.budget.preferredGpuBackend || 'cpu').toUpperCase()})`
+                    : `${liveData?.budget.recommendedNumGpu ?? 0} layer (${(liveData?.budget.preferredGpuBackend || 'cpu').toUpperCase()})`}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="font-sans">
-                {gpuDeltaPct !== null ? 'Dampak GPU · Suhu:' : 'Frame Compositor:'}
+                {gpuDeltaPct !== null ? t('hw.gpuTempImpact') : t('hw.compositorFrame')}
               </span>
               <span className="text-[#dce6f7]">
                 {gpuDeltaPct !== null
@@ -818,7 +793,7 @@ export function HardwareMonitor({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
               <MemoryStick className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              RAM Sistem
+              {t('hw.ramSystem')}
             </span>
             <span className="font-mono tabular-nums text-sm font-extrabold text-white">
               {liveData
@@ -835,7 +810,7 @@ export function HardwareMonitor({
             <div
               className="absolute top-0 bottom-0 w-0.5 bg-white/90"
               style={{ left: `min(${effectiveCap}%, calc(100% - 2px))` }}
-              title={`Plafon RAM ${effectiveCap}%`}
+              title={t('hw.ramCeiling', { cap: effectiveCap })}
             />
           </div>
 
@@ -849,12 +824,13 @@ export function HardwareMonitor({
                 : 'rgba(52, 211, 153, 0.14)'
             }
             ceilingPct={effectiveCap}
-            ariaLabel="Grafik penggunaan RAM real-time dengan batas plafon aman"
+            ariaLabel={t('hw.ramChartAria')}
+            waitingText={t('hw.waitingSample')}
           />
 
           <div className="space-y-1 text-[11px] font-mono tabular-nums text-[#93a7cc]">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-sans">Dampak RAM · RSS:</span>
+              <span className="font-sans">{t('hw.ramRssImpact')}</span>
               <span
                 className={
                   Math.abs(ramDeltaMb) > 120 || Math.abs(rssDeltaMb) > 40
@@ -864,21 +840,21 @@ export function HardwareMonitor({
               >
                 {baseline
                   ? `${formatSignedDelta(ramDeltaMb, 'MB', 0)} sys · ${formatSignedDelta(rssDeltaMb, 'MB', 0)} srv`
-                  : 'Menghitung idle…'}
+                  : t('hw.calcIdle')}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-sans">JS Heap (Canvas/Video):</span>
+              <span className="font-sans">{t('hw.jsHeap')}</span>
               <span className="text-[#dce6f7]">
                 {browserHeap.usedMb !== null
                   ? `${browserHeap.usedMb} MB${
                       heapDeltaMb !== null ? ` (${formatSignedDelta(heapDeltaMb, 'MB', 1)})` : ''
                     }`
-                  : 'Dilindungi Browser'}
+                  : t('hw.browserProtected')}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-sans">Sisa di Bawah Plafon {effectiveCap}%:</span>
+              <span className="font-sans">{t('hw.headroomBelow', { cap: effectiveCap })}</span>
               <span
                 className={
                   liveData?.ram.isOverCap ? 'text-red-300 font-bold' : 'text-emerald-300 font-semibold'
@@ -898,19 +874,29 @@ export function HardwareMonitor({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Gauge className="w-3.5 h-3.5 text-[#c7ff55] shrink-0" />
               <span className="font-bold text-white">
-                Dampak Pipeline Pembuatan Video AI
+                {t('hw.pipelineSectionTitle')}
               </span>
               <span className="text-[#93a7cc] font-mono tabular-nums text-[11px]">
                 {sceneCount > 0
-                  ? `${sceneCount} adegan · ${Math.round(totalDurationSec)}s · ${visualEffect} / ${transitionStyle} · ${exportFormat.toUpperCase()}`
-                  : `Preset siap · ${visualEffect} / ${transitionStyle} · ${exportFormat.toUpperCase()}`}
+                  ? t('hw.scenesSummary', {
+                      scenes: sceneCount,
+                      dur: Math.round(totalDurationSec),
+                      fx: visualEffect,
+                      tr: transitionStyle,
+                      fmt: exportFormat.toUpperCase(),
+                    })
+                  : t('hw.presetReady', {
+                      fx: visualEffect,
+                      tr: transitionStyle,
+                      fmt: exportFormat.toUpperCase(),
+                    })}
               </span>
             </div>
 
             <div className="flex items-center gap-2">
               {isPipelineActive && (
                 <span className="text-[11px] font-mono tabular-nums font-bold text-[#ff8224]">
-                  {Math.round(pipelineProgressPct)}% berjalan
+                  {t('hw.runningPct', { pct: Math.round(pipelineProgressPct) })}
                 </span>
               )}
               {onOpenTierSelector && (
@@ -920,7 +906,7 @@ export function HardwareMonitor({
                   className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <SlidersHorizontal className="w-3 h-3" />
-                  Sesuaikan Tier &amp; Beban
+                  {t('hw.adjustTierBtn')}
                 </button>
               )}
             </div>
@@ -928,15 +914,20 @@ export function HardwareMonitor({
 
           {/* 4-Stage Pipeline Attribution Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
-            {PIPELINE_STAGE_SPECS.map((spec) => {
+            {PIPELINE_STAGE_META.map((spec) => {
               const isStageActive = pipelineStage === spec.id;
               const ratioSpec = getAiAspectRatioSpec(aspectRatio);
+              const stagePrefix = `hw.stage${spec.step}`;
               const stageLabel =
-                spec.id === 'visuals' ? `Frame ${ratioSpec.label}` : spec.label;
+                spec.id === 'visuals'
+                  ? t('hw.stage2Label', { ratio: ratioSpec.label })
+                  : t(`${stagePrefix}Label` as TranslationKey);
+              const cpuFocusText = t(`${stagePrefix}Cpu` as TranslationKey);
+              const gpuFocusText = t(`${stagePrefix}Gpu` as TranslationKey);
               const ramFocusText =
                 spec.id === 'visuals'
-                  ? `Buffer bitmap ${ratioSpec.width}×${ratioSpec.height}`
-                  : spec.ramFocus;
+                  ? t('hw.stage2Ram', { dims: `${ratioSpec.width}×${ratioSpec.height}` })
+                  : t(`${stagePrefix}Ram` as TranslationKey);
               return (
                 <div
                   key={spec.id}
@@ -959,15 +950,15 @@ export function HardwareMonitor({
                         isStageActive ? 'text-[#ff8224] font-bold' : 'text-[#8ca3cf]'
                       }`}
                     >
-                      {isStageActive ? 'AKTIF' : 'Siaga'}
+                      {isStageActive ? t('hw.statusActive') : t('hw.statusIdle')}
                     </span>
                   </div>
                   <div className="text-[10.5px] text-[#93a7cc] leading-snug space-y-0.5">
                     <div>
-                      <span className="text-[#dce6f7]">CPU:</span> {spec.cpuFocus}
+                      <span className="text-[#dce6f7]">CPU:</span> {cpuFocusText}
                     </div>
                     <div>
-                      <span className="text-[#dce6f7]">GPU:</span> {spec.gpuFocus}
+                      <span className="text-[#dce6f7]">GPU:</span> {gpuFocusText}
                     </div>
                     <div>
                       <span className="text-[#dce6f7]">RAM:</span> {ramFocusText}
@@ -981,18 +972,21 @@ export function HardwareMonitor({
           {/* Footer hardware guard & warning if RAM approaches ceiling */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#93a7cc] font-mono tabular-nums pt-1 border-t border-[#1e3159]/80">
             <span>
-              Guard Desktop: Konteks {liveData?.budget.recommendedNumCtx ?? 3072} token · Auto-unload{' '}
-              {liveData?.budget.keepAlive ?? '90s'} · Puncak sesi CPU {peakStats.peakCpu.toFixed(1)}% / RAM{' '}
-              {peakStats.peakRam.toFixed(0)}%
+              {t('hw.guardSummary', {
+                ctx: liveData?.budget.recommendedNumCtx ?? 3072,
+                keep: liveData?.budget.keepAlive ?? '90s',
+                cpu: peakStats.peakCpu.toFixed(1),
+                ram: peakStats.peakRam.toFixed(0),
+              })}
             </span>
             {liveData?.ram.isOverCap ? (
               <span className="text-red-300 font-bold">
-                Peringatan: RAM melewati plafon {effectiveCap}%, LLM berat ditahan demi stabilitas OS
+                {t('hw.overCapWarn', { cap: effectiveCap })}
               </span>
             ) : (
               <span className="text-emerald-300">
-                Stabil di bawah plafon {effectiveCap}%
-                {pipelineBusy ? ' · Pemantauan aktif berjalan' : ''}
+                {t('hw.stableBelowCap', { cap: effectiveCap })}
+                {pipelineBusy ? t('hw.activeMonitoring') : ''}
               </span>
             )}
           </div>

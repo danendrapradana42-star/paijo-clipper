@@ -1,3 +1,14 @@
+import {
+  extraId,
+  extraEn,
+  extraEs,
+  extraPt,
+  extraFr,
+  extraJa,
+  extraKo,
+  extraZh,
+} from './extraTranslations';
+
 export type AppLocale = 'id' | 'en' | 'es' | 'pt' | 'fr' | 'ja' | 'ko' | 'zh';
 
 export interface AppLanguageMeta {
@@ -45,7 +56,7 @@ export function detectInitialLocale(): AppLocale {
   return 'id';
 }
 
-const id = {
+const baseId = {
   // Navigation & App Shell
   'nav.home': 'Beranda',
   'nav.aiVideo': 'Video AI Otomatis',
@@ -462,9 +473,9 @@ const id = {
   'download.step3': '03. Pilih video lokal atau buat Video AI 5–10 menit; seluruh proses pemotongan & ekspor 9:16 berjalan mulus secara lokal.',
 } as const;
 
-export type TranslationKey = keyof typeof id;
+export type BaseTranslationKey = keyof typeof baseId;
 
-const en: Record<TranslationKey, string> = {
+const baseEn: Record<BaseTranslationKey, string> = {
   'nav.home': 'Home',
   'nav.aiVideo': 'AI Video Maker',
   'nav.studio': '9:16 Studio Editor',
@@ -872,7 +883,7 @@ const en: Record<TranslationKey, string> = {
   'download.step3': '03. Load local videos or generate 5–10 min AI videos; all 9:16 clipping and rendering runs smoothly on your PC.',
 };
 
-const es: Record<TranslationKey, string> = {
+const baseEs: Record<BaseTranslationKey, string> = {
   'nav.home': 'Inicio',
   'nav.aiVideo': 'Video AI Automático',
   'nav.studio': 'Editor Studio 9:16',
@@ -936,7 +947,7 @@ const es: Record<TranslationKey, string> = {
   'home.sessionEmptyInfo': 'Sube un video arriba para comenzar a recortar en 9:16 localmente',
   'home.modeNone': 'Sin Subtítulos',
   'home.modeExternal': 'Archivo de Subtítulos',
-  'home.modeAuto': 'Auto / AI Opt-in',
+  'home.modeAuto': 'Auto / IA Opcional',
   'home.ctaEditStudio': 'Editar y Exportar en Studio →',
   'home.ctaOpenStudio': 'Abrir Editor Studio',
 
@@ -962,7 +973,7 @@ const es: Record<TranslationKey, string> = {
   'studio.sourceTitle': 'Fuente de Subtítulos y Cortes',
   'studio.sourceDesc': 'Usa análisis local de pausas, importa .srt/.vtt o activa la transcripción AI.',
   'studio.changeVideo': 'Cambiar Video',
-  'studio.modeAuto': 'Auto (Local / AI)',
+  'studio.modeAuto': 'Auto (Local / IA)',
   'studio.modeExternal': 'Archivo .srt / .vtt',
   'studio.modeNone': 'Sin Subtítulos',
   'studio.extSubTitle': 'Subtítulos Externos (.srt / .vtt)',
@@ -1068,7 +1079,7 @@ const es: Record<TranslationKey, string> = {
   'ai.step3Desc': 'Haz clic en 2. Renderizar Visuales y luego en 3. Generar Voz AI (o graba con micrófono). Revisa con Vista Previa.',
   'ai.step4Title': '04. Componer, Renderizar y Descargar',
   'ai.step4Desc': 'Elige efectos, transiciones y formato WebM, luego haz clic en 4. Componer y Renderizar Video.',
-  'ai.guideNote': 'Nota: Videos de 5–10 minutos combinan 22–42 escenas en tiempo real en el navegador. Pulsa Cancelar en cualquier momento.',
+  'ai.guideNote': 'Nota: Los videos de 5–10 minutos combinan 22–42 escenas y se renderizan en tiempo real en tu navegador. Pulsa Cancelar en cualquier momento.',
   'ai.stage1Title': '1. Guion y Escenas (IA Local y Nube)',
   'ai.stage1Desc': 'Escribe el tema; AI crea un guion de 5 a 10 minutos con marcas de tiempo.',
   'ai.runAllBtn': 'Ejecutar Todo (1→4)',
@@ -1280,7 +1291,7 @@ const es: Record<TranslationKey, string> = {
   'download.step3': '03. Sube videos locales o crea videos IA de 5–10 min con fluidez local.',
 };
 
-const pt: Record<TranslationKey, string> = {
+const basePt: Record<BaseTranslationKey, string> = {
   'nav.home': 'Início',
   'nav.aiVideo': 'Vídeo AI Automático',
   'nav.studio': 'Editor Studio 9:16',
@@ -1344,7 +1355,7 @@ const pt: Record<TranslationKey, string> = {
   'home.sessionEmptyInfo': 'Envie um vídeo acima para iniciar cortes 9:16 localmente',
   'home.modeNone': 'Sem Legendas',
   'home.modeExternal': 'Arquivo de Legenda',
-  'home.modeAuto': 'Auto / AI Opt-in',
+  'home.modeAuto': 'Auto / IA Opcional',
   'home.ctaEditStudio': 'Editar e Exportar no Studio →',
   'home.ctaOpenStudio': 'Abrir Editor Studio',
 
@@ -1476,7 +1487,7 @@ const pt: Record<TranslationKey, string> = {
   'ai.step3Desc': 'Clique em 2. Renderizar Visuais 9:16 e 3. Gerar Voz AI (ou gravar microfone).',
   'ai.step4Title': '04. Compor, Renderizar e Baixar',
   'ai.step4Desc': 'Escolha efeitos, transições e WebM, depois clique em 4. Compor e Renderizar.',
-  'ai.guideNote': 'Nota: Vídeos de 5–10 min combinam 22–42 cenas em tempo real no navegador.',
+  'ai.guideNote': 'Nota: Vídeos de 5–10 min combinam 22–42 cenas e renderizam em tempo real no navegador. Clique em Cancelar a qualquer momento.',
   'ai.stage1Title': '1. Roteiro e Cenas (IA Local e Nuvem)',
   'ai.stage1Desc': 'Escreva o tema; a AI gera um roteiro de 5 a 10 minutos com timestamps.',
   'ai.runAllBtn': 'Executar Tudo (1→4)',
@@ -1529,7 +1540,7 @@ const pt: Record<TranslationKey, string> = {
   'ai.fxNone': 'Sem Efeito',
   'ai.transitionLabel': 'Transição',
   'ai.trFade': 'Fade Suave',
-  'ai.trZoom': 'Cross Zoom',
+  'ai.trZoom': 'Zoom Cruzado',
   'ai.trSlide': 'Deslizar Horizontal',
   'ai.trNone': 'Corte Seco',
   'ai.audioGain': 'Ganho de Voz',
@@ -1688,7 +1699,7 @@ const pt: Record<TranslationKey, string> = {
   'download.step3': '03. Carregue vídeos locais ou gere vídeos IA de 5–10 min diretamente no seu PC.',
 };
 
-const fr: Record<TranslationKey, string> = {
+const baseFr: Record<BaseTranslationKey, string> = {
   'nav.home': 'Accueil',
   'nav.aiVideo': 'Vidéo AI Auto',
   'nav.studio': 'Éditeur Studio 9:16',
@@ -1752,7 +1763,7 @@ const fr: Record<TranslationKey, string> = {
   'home.sessionEmptyInfo': 'Importez une vidéo ci-dessus pour découper en 9:16 localement',
   'home.modeNone': 'Sans sous-titres',
   'home.modeExternal': 'Fichier sous-titres',
-  'home.modeAuto': 'Auto / AI Opt-in',
+  'home.modeAuto': 'Auto / IA Optionnelle',
   'home.ctaEditStudio': 'Éditer & Exporter dans Studio →',
   'home.ctaOpenStudio': 'Ouvrir Studio',
 
@@ -1778,7 +1789,7 @@ const fr: Record<TranslationKey, string> = {
   'studio.sourceTitle': 'Source des sous-titres & découpe',
   'studio.sourceDesc': 'Analyse audio locale, import .srt/.vtt ou transcription AI opt-in.',
   'studio.changeVideo': 'Changer vidéo',
-  'studio.modeAuto': 'Auto (Local / AI)',
+  'studio.modeAuto': 'Auto (Local / IA)',
   'studio.modeExternal': 'Fichier .srt / .vtt',
   'studio.modeNone': 'Sans sous-titres',
   'studio.extSubTitle': 'Sous-titres externes (.srt / .vtt)',
@@ -1884,7 +1895,7 @@ const fr: Record<TranslationKey, string> = {
   'ai.step3Desc': 'Lancez 2. Visuels 9:16 puis 3. Voix AI (ou micro). Vérifiez avec Aperçu.',
   'ai.step4Title': '04. Composer, Rendre & Télécharger',
   'ai.step4Desc': 'Choisissez les effets, WebM et lancez 4. Composer & Rendre.',
-  'ai.guideNote': 'Note : Les vidéos de 5–10 min assemblent 22–42 scènes en temps réel dans le navigateur.',
+  'ai.guideNote': 'Note : Les vidéos de 5–10 min assemblent 22–42 scènes en temps réel dans le navigateur. Vous pouvez cliquer sur Annuler à tout moment.',
   'ai.stage1Title': '1. Script & Scènes (IA Locale & Cloud)',
   'ai.stage1Desc': 'Décrivez le sujet ; l’AI rédige un script de 5 à 10 min horodaté.',
   'ai.runAllBtn': 'Tout exécuter (1→4)',
@@ -2096,7 +2107,7 @@ const fr: Record<TranslationKey, string> = {
   'download.step3': '03. Chargez vos vidéos ou créez des vidéos IA de 5–10 min directement en local.',
 };
 
-const ja: Record<TranslationKey, string> = {
+const baseJa: Record<BaseTranslationKey, string> = {
   'nav.home': 'ホーム',
   'nav.aiVideo': 'AI動画生成',
   'nav.studio': '9:16 スタジオ',
@@ -2504,7 +2515,7 @@ const ja: Record<TranslationKey, string> = {
   'download.step3': '03. ローカル動画の切り抜きや5〜10分のAI動画制作をPC上でスムーズに実行できます。',
 };
 
-const ko: Record<TranslationKey, string> = {
+const baseKo: Record<BaseTranslationKey, string> = {
   'nav.home': '홈',
   'nav.aiVideo': 'AI 자동 영상',
   'nav.studio': '9:16 스튜디오',
@@ -2568,7 +2579,7 @@ const ko: Record<TranslationKey, string> = {
   'home.sessionEmptyInfo': '위에서 영상을 업로드해 로컬 9:16 클리핑을 시작하세요',
   'home.modeNone': '자막 없음',
   'home.modeExternal': '자막 파일',
-  'home.modeAuto': '자동 / AI Opt-in',
+  'home.modeAuto': '자동 / AI 선택',
   'home.ctaEditStudio': '스튜디오에서 편집 및 내보내기 →',
   'home.ctaOpenStudio': '스튜디오 열기',
 
@@ -2912,7 +2923,7 @@ const ko: Record<TranslationKey, string> = {
   'download.step3': '03. 로컬 영상 편집이나 5~10분 AI 영상 제작을 PC에서 바로 실행하세요.',
 };
 
-const zh: Record<TranslationKey, string> = {
+const baseZh: Record<BaseTranslationKey, string> = {
   'nav.home': '首页',
   'nav.aiVideo': 'AI 自动视频',
   'nav.studio': '9:16 剪辑工作室',
@@ -3320,6 +3331,18 @@ const zh: Record<TranslationKey, string> = {
   'download.step3': '03. 导入本地视频或生成 5–10 分钟 AI 视频，全程在本地高速渲染导出。',
 };
 
+const id = { ...baseId, ...extraId } as const;
+
+export type TranslationKey = keyof typeof id;
+
+const en: Record<TranslationKey, string> = { ...baseEn, ...extraEn };
+const es: Record<TranslationKey, string> = { ...baseEs, ...extraEs };
+const pt: Record<TranslationKey, string> = { ...basePt, ...extraPt };
+const fr: Record<TranslationKey, string> = { ...baseFr, ...extraFr };
+const ja: Record<TranslationKey, string> = { ...baseJa, ...extraJa };
+const ko: Record<TranslationKey, string> = { ...baseKo, ...extraKo };
+const zh: Record<TranslationKey, string> = { ...baseZh, ...extraZh };
+
 export const TRANSLATIONS: Record<AppLocale, Record<TranslationKey, string>> = {
   id,
   en,
@@ -3344,4 +3367,20 @@ export function translate(
     }
   }
   return text;
+}
+
+export function getActiveLocale(): AppLocale {
+  if (typeof document !== 'undefined') {
+    const docLang = String(document.documentElement.lang || '').toLowerCase().split('-')[0];
+    const match = APP_LANGUAGES.find((l) => l.code === docLang);
+    if (match) return match.code;
+  }
+  return detectInitialLocale();
+}
+
+export function tActive(
+  key: TranslationKey,
+  vars?: Record<string, string | number>
+): string {
+  return translate(getActiveLocale(), key, vars);
 }

@@ -1,2 +1,0 @@
-# Pre-bundled desktop addons (ffmpeg.exe, ffprobe.exe, yt-dlp.exe, whisper/, models/)
-# Populate with: npm run addons:fetch-win

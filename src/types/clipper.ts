@@ -70,6 +70,7 @@ export interface ClipCandidate {
   playbackRate?: number;
   audioGain?: number;
   audioFade?: boolean;
+  voiceEnhance?: boolean;
   mutedWords?: string[];
   selected: boolean;
 }
@@ -133,6 +134,7 @@ export interface CaptionSettings {
   caps: boolean;
   italic?: boolean;
   fontWeight?: '700' | '800' | '900';
+  wordHighlight?: boolean;
 }
 
 export interface AudioEnvelopeData {
@@ -167,6 +169,17 @@ export interface MotionState {
   prevMeanLum: number | null;
 }
 
+export interface ClipPeakThumbnail {
+  clipId: string;
+  dataUrl: string;
+  filename: string;
+  peakSec: number;
+  contrastScore: number;
+  width: number;
+  height: number;
+  createdAt: number;
+}
+
 export interface ExportedClipRecord {
   id: string;
   projectId: string;
@@ -183,6 +196,10 @@ export interface ExportedClipRecord {
   captionText?: string;
   aspectRatio?: AiAspectRatio;
   renderSpeedFactor?: number;
+  thumbnailDataUrl?: string;
+  thumbnailFilename?: string;
+  thumbnailPeakSec?: number;
+  thumbnailContrastScore?: number;
   createdAt: number;
 }
 

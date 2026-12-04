@@ -10,12 +10,26 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
 import type {
   DesktopHardwareProfile,
   EvaluatedLocalAiTier,
   LocalAiTierId,
   RamCapPercent,
 } from '../utils/localAiEngine';
+
+function tierSlug(id: LocalAiTierId): 'instant' | 'compact' | 'optimal' | 'pro' {
+  switch (id) {
+    case 'tier_instant_builtin':
+      return 'instant';
+    case 'tier_compact_3b':
+      return 'compact';
+    case 'tier_pro_14b':
+      return 'pro';
+    default:
+      return 'optimal';
+  }
+}
 
 interface LocalAiTierModalProps {
   open: boolean;
@@ -44,19 +58,19 @@ const PREVIEW_HARDWARE_PRESETS: Record<
   }
 > = {
   laptop_8g: {
-    label: 'Laptop 8 GB (Integrasi)',
+    label: 'Laptop 8 GB (Integrated)',
     totalRamGb: 8,
     usedRamGb: 3.6,
     vramGb: 0,
-    gpuName: 'Grafis Terintegrasi',
+    gpuName: 'Integrated Graphics',
     cpuCores: 8,
   },
   ref_16g_4g: {
-    label: 'Patokan 16 GB + 4 GB VRAM',
+    label: 'Reference 16 GB + 4 GB VRAM',
     totalRamGb: 16,
     usedRamGb: 6.2,
     vramGb: 4,
-    gpuName: 'GPU Dedikasi 4 GB VRAM',
+    gpuName: 'Dedicated GPU 4 GB VRAM',
     cpuCores: 12,
   },
   pro_24g_8g: {
@@ -64,7 +78,7 @@ const PREVIEW_HARDWARE_PRESETS: Record<
     totalRamGb: 24,
     usedRamGb: 7.5,
     vramGb: 8,
-    gpuName: 'GPU Dedikasi 8 GB VRAM',
+    gpuName: 'Dedicated GPU 8 GB VRAM',
     cpuCores: 16,
   },
 };
@@ -73,8 +87,8 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
   {
     id: 'tier_instant_builtin',
     shortTierLabel: 'Instant',
-    name: 'Instant · AI Bawaan Desktop (Tanpa Model Berat)',
-    badge: 'Bawaan Desktop',
+    name: 'Instant · Built-in Desktop AI (Zero Heavy Models)',
+    badge: 'Desktop Built-in',
     engineProvider: 'local_builtin',
     recommendedModel: 'paijo-story-builtin',
     exampleModels: ['Paijo Built-in Story AI'],
@@ -84,19 +98,19 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
     estimatedRamGb: 0.2,
     estimatedVramGb: 0,
     baseNumCtx: 2048,
-    speedRating: 'Sangat Cepat (< 1 dtk)',
-    qualityRating: 'Terstruktur Standar',
-    ramImpact: 'Sangat rendah (~0.2 GB RAM), nyaris tanpa dampak ke aplikasi lain.',
-    gpuImpact: 'Tidak memakai VRAM GPU sama sekali; VRAM utuh untuk preview & ekspor video.',
-    systemImpact: 'Perangkat tetap 100% responsif untuk browser, editing, dan multitasking berat.',
-    summary: 'Langsung jalan 100% offline di CPU, bebas token & hampir 0 beban RAM.',
+    speedRating: 'Very Fast (< 1s)',
+    qualityRating: 'Standard Structured',
+    ramImpact: 'Ultra low (~0.2 GB RAM), virtually zero impact on other apps.',
+    gpuImpact: 'Uses 0 GPU VRAM; full VRAM stays reserved for video preview & export.',
+    systemImpact: 'Device stays 100% responsive for browsing, editing, and heavy multitasking.',
+    summary: 'Runs 100% offline on CPU immediately, zero tokens & near-zero RAM load.',
     addonProfile: {
       whisperModelFile: 'ggml-tiny.bin',
       whisperModelSizeLabel: '~74 MB',
       whisperBeamSize: 1,
       whisperBestOf: 1,
       whisperRamGb: 0.4,
-      whisperDesc: 'Model Tiny (~74 MB, beam 1): transkrip offline super cepat dengan RAM minimal.',
+      whisperDesc: 'Tiny Model (~74 MB, beam 1): ultra-fast offline transcription with minimal RAM.',
       ffmpegX264Preset: 'ultrafast',
       ffmpegNvencPreset: 'p2',
       ffmpegCrf: 22,
@@ -105,20 +119,20 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       ffmpegJpegQuality: 0.84,
       ffmpegProfileLabel: 'x264 Ultrafast / NVENC P2 · CRF 22 · 128k',
       llmAddonModel: 'paijo-story-builtin',
-      llmAddonSizeLabel: '0 MB (Bawaan CPU)',
+      llmAddonSizeLabel: '0 MB (CPU Built-in)',
       linkMaxQuality: '720',
-      linkQualityLabel: '720p Hemat RAM',
-      addonSummary: 'Whisper Tiny (~74 MB) + AI Bawaan (0 MB) + Render Ultrafast CRF 22',
+      linkQualityLabel: '720p RAM Saver',
+      addonSummary: 'Whisper Tiny (~74 MB) + Built-in AI (0 MB) + Render Ultrafast CRF 22',
     },
     compatibility: 'optimal',
-    compatibilityLabel: 'Optimal · Siap Kapan Saja',
-    reason: 'Berjalan instan di CPU tanpa membebani RAM maupun VRAM GPU.',
+    compatibilityLabel: 'Optimal · Always Ready',
+    reason: 'Runs instantly on CPU without loading RAM or GPU VRAM.',
   },
   {
     id: 'tier_compact_3b',
     shortTierLabel: 'Tiny',
-    name: 'Tiny · Model Ringkas 1.5B–3B Q4',
-    badge: 'Tiny · Hemat RAM',
+    name: 'Tiny · Compact Model 1.5B–3B Q4',
+    badge: 'Tiny · RAM Saver',
     engineProvider: 'local_ollama',
     recommendedModel: 'qwen2.5:3b',
     exampleModels: ['qwen2.5:3b', 'llama3.2:3b', 'gemma3:1b'],
@@ -128,19 +142,19 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
     estimatedRamGb: 2.6,
     estimatedVramGb: 2.2,
     baseNumCtx: 2560,
-    speedRating: 'Cepat (10–25 dtk)',
-    qualityRating: 'Baik & Ringkas',
-    ramImpact: 'Konsumsi moderat (~2.6 GB RAM) dengan jendela konteks 2560 token agar aman di laptop 8 GB.',
-    gpuImpact: 'Butuh ~2 GB VRAM; jika tanpa GPU khusus, beban CPU masih ringan dengan batas thread otomatis.',
-    systemImpact: 'Multitasking ringan tetap lancar; cocok ketika membuka browser atau aplikasi kerja bersamaan.',
-    summary: 'Cocok untuk laptop 8 GB RAM atau saat multitasking padat tetap butuh LLM lokal.',
+    speedRating: 'Fast (10–25s)',
+    qualityRating: 'Good & Compact',
+    ramImpact: 'Moderate usage (~2.6 GB RAM) with a 2560-token context window safe for 8 GB laptops.',
+    gpuImpact: 'Needs ~2 GB VRAM; without a dedicated GPU, CPU load stays light with auto thread caps.',
+    systemImpact: 'Light multitasking stays smooth; ideal alongside browsers or productivity apps.',
+    summary: 'Ideal for 8 GB RAM laptops or multitasking while running a local LLM.',
     addonProfile: {
       whisperModelFile: 'ggml-base.bin',
       whisperModelSizeLabel: '~141 MB',
       whisperBeamSize: 2,
       whisperBestOf: 2,
       whisperRamGb: 0.5,
-      whisperDesc: 'Model Base (~141 MB, beam 2): akurasi pengenalan kata Indonesia & Inggris lebih baik dari Tiny tanpa membebani laptop 8 GB.',
+      whisperDesc: 'Base Model (~141 MB, beam 2): better speech accuracy than Tiny without straining 8 GB laptops.',
       ffmpegX264Preset: 'veryfast',
       ffmpegNvencPreset: 'p3',
       ffmpegCrf: 20,
@@ -149,20 +163,20 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       ffmpegJpegQuality: 0.88,
       ffmpegProfileLabel: 'x264 Veryfast / NVENC P3 · CRF 20 · 160k',
       llmAddonModel: 'qwen2.5:3b',
-      llmAddonSizeLabel: '~1.9 GB (Mandiri)',
+      llmAddonSizeLabel: '~1.9 GB (Standalone)',
       linkMaxQuality: '720',
-      linkQualityLabel: '720p Cepat & Tajam',
+      linkQualityLabel: '720p Fast & Sharp',
       addonSummary: 'Whisper Base (~141 MB) + Qwen2.5 3B + Render Veryfast CRF 20',
     },
     compatibility: 'optimal',
-    compatibilityLabel: 'Optimal · Hemat RAM',
-    reason: 'Ringan untuk laptop 8 GB+ dan menjaga pemakaian RAM di bawah batas 85%.',
+    compatibilityLabel: 'Optimal · RAM Saver',
+    reason: 'Lightweight for 8 GB+ laptops and keeps RAM usage under the 85% ceiling.',
   },
   {
     id: 'tier_optimal_16g_4g',
     shortTierLabel: 'Balanced',
-    name: 'Balanced · Standar Optimal (16 GB RAM + 4 GB VRAM)',
-    badge: 'Balanced · Patokan 16GB/4GB',
+    name: 'Balanced · Optimal Standard (16 GB RAM + 4 GB VRAM)',
+    badge: 'Balanced · 16GB/4GB Ref',
     engineProvider: 'local_ollama',
     recommendedModel: 'gemma3:4b',
     exampleModels: ['gemma3:4b', 'qwen2.5:7b-instruct-q4_0', 'llama3.1:8b'],
@@ -172,13 +186,13 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
     estimatedRamGb: 5.0,
     estimatedVramGb: 3.6,
     baseNumCtx: 3584,
-    speedRating: 'Seimbang (20–45 dtk)',
-    qualityRating: 'Tinggi & Natural',
-    ramImpact: 'Menggunakan ~5.0 GB RAM dengan pembatasan otomatis agar total RAM sistem tetap di bawah plafon 80–100%.',
-    gpuImpact: 'Offload parsial ~22 layer ke 4 GB VRAM sambil menyisakan ~500 MB VRAM untuk tampilan Windows & kanvas.',
-    systemImpact: 'Keseimbangan ideal: naskah dokumenter detail tanpa membuat PC patah-patah atau swap disk.',
+    speedRating: 'Balanced (20–45s)',
+    qualityRating: 'High & Natural',
+    ramImpact: 'Uses ~5.0 GB RAM with automatic capping so system RAM stays within the 80–100% limit.',
+    gpuImpact: 'Partial offload of ~22 layers to 4 GB VRAM while keeping ~500 MB free for OS & canvas.',
+    systemImpact: 'Ideal balance: detailed documentary scripts without stuttering or disk swapping.',
     summary:
-      'Profil acuan 16 GB RAM & 4 GB GPU VRAM: kualitas naskah tajam dengan offload GPU aman tanpa bikin PC lemot.',
+      'Reference profile for 16 GB RAM & 4 GB VRAM: sharp script quality with safe GPU offload without slowing down your PC.',
     isReferenceProfile: true,
     addonProfile: {
       whisperModelFile: 'ggml-small.bin',
@@ -186,7 +200,7 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       whisperBeamSize: 4,
       whisperBestOf: 4,
       whisperRamGb: 1.1,
-      whisperDesc: 'Model Small (~465 MB, beam 4): akurasi tinggi untuk istilah teknis, nama brand, dan jeda kalimat natural.',
+      whisperDesc: 'Small Model (~465 MB, beam 4): high precision for technical terms, brand names, and natural phrasing.',
       ffmpegX264Preset: 'medium',
       ffmpegNvencPreset: 'p4',
       ffmpegCrf: 18,
@@ -195,19 +209,19 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       ffmpegJpegQuality: 0.92,
       ffmpegProfileLabel: 'x264 Medium / NVENC P4 · CRF 18 · 192k',
       llmAddonModel: 'gemma3:4b',
-      llmAddonSizeLabel: '~2.5 GB (Mandiri)',
+      llmAddonSizeLabel: '~2.5 GB (Standalone)',
       linkMaxQuality: '1080',
-      linkQualityLabel: '1080p HD Seimbang',
+      linkQualityLabel: '1080p HD Balanced',
       addonSummary: 'Whisper Small (~465 MB) + Gemma3 4B + Render Medium CRF 18',
     },
     compatibility: 'optimal',
-    compatibilityLabel: 'Optimal · Cocok Spek 16GB/4GB',
-    reason: 'Ideal untuk patokan 16 GB RAM & 4 GB VRAM di bawah plafon aman.',
+    compatibilityLabel: 'Optimal · Matches 16GB/4GB Spec',
+    reason: 'Ideal for 16 GB RAM & 4 GB VRAM hardware within safe resource limits.',
   },
   {
     id: 'tier_pro_14b',
     shortTierLabel: 'Performance',
-    name: 'Performance · Kualitas Tinggi 12B–14B',
+    name: 'Performance · High Quality 12B–14B',
     badge: 'Performance · Pro',
     engineProvider: 'local_ollama',
     recommendedModel: 'qwen2.5:14b',
@@ -218,19 +232,19 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
     estimatedRamGb: 9.8,
     estimatedVramGb: 7.8,
     baseNumCtx: 4096,
-    speedRating: 'Lebih Lambat (45–120 dtk)',
-    qualityRating: 'Maksimal & Mendalam',
-    ramImpact: 'Beban RAM besar (~9.8 GB). Pada PC 16 GB dapat mendorong penggunaan mendekati batas 80–100%.',
-    gpuImpact: 'Membutuhkan >= 8 GB VRAM agar cepat; pada GPU 4 GB sebagian besar layer jatuh ke RAM/CPU.',
-    systemImpact: 'Disarankan menutup tab berat saat proses berlangsung kecuali memakai workstation >= 24 GB RAM.',
-    summary: 'Kualitas penulisan maksimal untuk workstation dengan >= 24 GB RAM dan >= 8 GB VRAM.',
+    speedRating: 'Slower (45–120s)',
+    qualityRating: 'Maximum & Deep',
+    ramImpact: 'Heavy RAM footprint (~9.8 GB). On 16 GB PCs this may push total RAM near the 80–100% cap.',
+    gpuImpact: 'Needs >= 8 GB VRAM for speed; on 4 GB GPUs most layers fall back to system RAM/CPU.',
+    systemImpact: 'Closing heavy browser tabs is recommended unless using a workstation with >= 24 GB RAM.',
+    summary: 'Maximum writing quality for workstations with >= 24 GB RAM and >= 8 GB VRAM.',
     addonProfile: {
       whisperModelFile: 'ggml-medium.bin',
       whisperModelSizeLabel: '~1.43 GB',
       whisperBeamSize: 5,
       whisperBestOf: 5,
       whisperRamGb: 2.6,
-      whisperDesc: 'Model Medium (~1.43 GB, beam 5): presisi transkripsi kelas studio pro untuk dialog panjang & multi-aksen.',
+      whisperDesc: 'Medium Model (~1.43 GB, beam 5): pro-studio transcription accuracy for long dialogues & multiple accents.',
       ffmpegX264Preset: 'slow',
       ffmpegNvencPreset: 'p6',
       ffmpegCrf: 16,
@@ -239,14 +253,14 @@ const FALLBACK_CATALOG: EvaluatedLocalAiTier[] = [
       ffmpegJpegQuality: 0.96,
       ffmpegProfileLabel: 'x264 Slow / NVENC P6 · CRF 16 · 256k',
       llmAddonModel: 'qwen2.5:14b',
-      llmAddonSizeLabel: '~9.0 GB (Mandiri)',
+      llmAddonSizeLabel: '~9.0 GB (Standalone)',
       linkMaxQuality: '1080',
-      linkQualityLabel: '1080p+ Bitrate Maksimal',
+      linkQualityLabel: '1080p+ Max Bitrate',
       addonSummary: 'Whisper Medium (~1.43 GB) + Qwen2.5 14B + Render Slow CRF 16',
     },
     compatibility: 'heavy',
-    compatibilityLabel: 'Terlalu Berat',
-    reason: 'Disarankan >= 24 GB RAM & >= 8 GB VRAM agar tidak memicu swap disk.',
+    compatibilityLabel: 'Too Heavy',
+    reason: 'Recommended >= 24 GB RAM & >= 8 GB VRAM to avoid disk swapping.',
   },
 ];
 
@@ -262,6 +276,7 @@ export function LocalAiTierModal({
   onApplyTier,
   onSwitchToCloud,
 }: LocalAiTierModalProps) {
+  const { t } = useTranslation();
   const [previewPreset, setPreviewPreset] = useState<PreviewPresetId>('ref_16g_4g');
   const [selectedId, setSelectedId] = useState<LocalAiTierId>(activeTierId);
   const [chosenModel, setChosenModel] = useState<string>(activeModel);
@@ -269,69 +284,122 @@ export function LocalAiTierModal({
 
   const effectiveTiers = useMemo<EvaluatedLocalAiTier[]>(() => {
     const source = tiers.length > 0 ? tiers : FALLBACK_CATALOG;
-    if (isDesktop && hardware) return source;
-
     const sim = PREVIEW_HARDWARE_PRESETS[previewPreset];
-    const maxAllowed = (ramCapPct / 100) * sim.totalRamGb;
-    const headroom = Math.max(0, Math.round((maxAllowed - sim.usedRamGb) * 10) / 10);
+    const hwTotal = isDesktop && hardware ? hardware.totalRamGb : sim.totalRamGb;
+    const hwUsed = isDesktop && hardware ? hardware.usedRamGb : sim.usedRamGb;
+    const hwVram = isDesktop && hardware ? hardware.vramGb : sim.vramGb;
+    const maxAllowed = (ramCapPct / 100) * hwTotal;
+    const headroom = Math.max(0, Math.round((maxAllowed - hwUsed) * 10) / 10);
 
-    return source.map((t) => {
-      if (t.id === 'tier_instant_builtin') {
+    return source.map((tierItem) => {
+      const slug = tierSlug(tierItem.id);
+      const localizedBase: EvaluatedLocalAiTier = {
+        ...tierItem,
+        name: t(`tier.${slug}.name`),
+        badge: t(`tier.${slug}.badge`),
+        speedRating: t(`tier.${slug}.speed`),
+        qualityRating: t(`tier.${slug}.quality`),
+        ramImpact: t(`tier.${slug}.ramImpact`),
+        gpuImpact: t(`tier.${slug}.gpuImpact`),
+        systemImpact: t(`tier.${slug}.sysImpact`),
+        summary: t(`tier.${slug}.summary`),
+        addonProfile: tierItem.addonProfile
+          ? {
+              ...tierItem.addonProfile,
+              whisperDesc: t(`tier.${slug}.whisperDesc`),
+              llmAddonSizeLabel:
+                slug === 'instant' ? t('tier.instant.llmSize') : t(`tier.${slug}.llmSize`),
+              linkQualityLabel: t(`tier.${slug}.linkQuality`),
+              addonSummary: t(`tier.${slug}.addonSummary`),
+            }
+          : undefined,
+      };
+
+      if (isDesktop && hardware) {
+        let compatLabel = localizedBase.compatibilityLabel;
+        let reason = t(`tier.${slug}.reason`);
+        if (tierItem.compatibility === 'optimal') {
+          compatLabel =
+            slug === 'instant'
+              ? t('tier.compat.optimalFull')
+              : slug === 'compact'
+                ? t('tier.compat.optimalCompact')
+                : slug === 'pro'
+                  ? t('tier.compat.optimalPro')
+                  : t('tier.compat.optimalBalanced');
+        } else if (tierItem.compatibility === 'limited') {
+          compatLabel = hwVram < tierItem.recommendedVramGb ? t('tier.compat.limitedCpu') : t('tier.compat.limitedCap');
+          reason = t('tier.sim.balancedLim', { headroom, vram: hwVram });
+        } else {
+          compatLabel = hwTotal < tierItem.minTotalRamGb ? t('tier.compat.heavyRam') : t('tier.compat.heavyOverCap', { cap: ramCapPct });
+          reason =
+            slug === 'pro'
+              ? t('tier.sim.proHeavy')
+              : t('tier.sim.tooHeavyRam', { min: tierItem.minTotalRamGb, sim: hwTotal });
+        }
         return {
-          ...t,
+          ...localizedBase,
+          compatibilityLabel: compatLabel,
+          reason,
+        };
+      }
+
+      if (tierItem.id === 'tier_instant_builtin') {
+        return {
+          ...localizedBase,
           compatibility: 'optimal',
-          compatibilityLabel: 'Optimal · Siap Kapan Saja',
-          reason: 'Berjalan instan di CPU tanpa membebani RAM maupun VRAM.',
+          compatibilityLabel: t('tier.compat.optimalFull'),
+          reason: t('tier.sim.instant'),
         };
       }
-      if (sim.totalRamGb < t.minTotalRamGb - 0.5) {
+      if (sim.totalRamGb < tierItem.minTotalRamGb - 0.5) {
         return {
-          ...t,
+          ...localizedBase,
           compatibility: 'heavy',
-          compatibilityLabel: 'Terlalu Berat',
-          reason: `Butuh minimal ~${t.minTotalRamGb} GB RAM (simulasi: ${sim.totalRamGb} GB).`,
+          compatibilityLabel: t('tier.compat.heavyRam'),
+          reason: t('tier.sim.tooHeavyRam', { min: tierItem.minTotalRamGb, sim: sim.totalRamGb }),
         };
       }
-      if (t.id === 'tier_optimal_16g_4g') {
+      if (tierItem.id === 'tier_optimal_16g_4g') {
         if (sim.vramGb >= 3.5 && headroom >= 3.0) {
           return {
-            ...t,
+            ...localizedBase,
             compatibility: 'optimal',
-            compatibilityLabel: 'Optimal · Cocok Spek 16GB/4GB',
-            reason: `GPU ${sim.vramGb} GB VRAM & headroom ${headroom} GB aman di bawah plafon ${ramCapPct}%.`,
+            compatibilityLabel: t('tier.compat.optimalBalanced'),
+            reason: t('tier.sim.balancedOk', { vram: sim.vramGb, headroom, cap: ramCapPct }),
           };
         }
         return {
-          ...t,
+          ...localizedBase,
           compatibility: 'limited',
-          compatibilityLabel: 'Bisa Jalan (Terbatas)',
-          reason: `Headroom RAM ${headroom} GB atau VRAM ${sim.vramGb} GB terbatas; layer di-offload ke CPU.`,
+          compatibilityLabel: t('tier.compat.limitedCap'),
+          reason: t('tier.sim.balancedLim', { headroom, vram: sim.vramGb }),
         };
       }
-      if (t.id === 'tier_compact_3b') {
+      if (tierItem.id === 'tier_compact_3b') {
         return {
-          ...t,
+          ...localizedBase,
           compatibility: headroom >= 2.2 ? 'optimal' : 'limited',
-          compatibilityLabel: headroom >= 2.2 ? 'Optimal · Hemat RAM' : 'Bisa Jalan (Terbatas)',
-          reason: `Memakai ~${t.estimatedRamGb} GB dari ${headroom} GB headroom RAM aman.`,
+          compatibilityLabel: headroom >= 2.2 ? t('tier.compat.optimalCompact') : t('tier.compat.limitedCap'),
+          reason: t('tier.sim.compact', { est: tierItem.estimatedRamGb, headroom }),
         };
       }
       if (sim.totalRamGb >= 24 && sim.vramGb >= 7.5 && headroom >= 6.5) {
         return {
-          ...t,
+          ...localizedBase,
           compatibility: 'optimal',
-          compatibilityLabel: 'Optimal · Workstation Pro',
-          reason: `Memadai untuk ${sim.totalRamGb} GB RAM & ${sim.vramGb} GB VRAM.`,
+          compatibilityLabel: t('tier.compat.optimalPro'),
+          reason: t('tier.sim.proOk', { ram: sim.totalRamGb, vram: sim.vramGb }),
         };
       }
       return {
-        ...t,
+        ...localizedBase,
         compatibility: 'heavy',
-        compatibilityLabel: 'Terlalu Berat',
-        reason: `Butuh >= 24 GB RAM & >= 8 GB VRAM agar tidak membebani sistem.`,
+        compatibilityLabel: t('tier.compat.heavyRam'),
+        reason: t('tier.sim.proHeavy'),
       };
     });
-  }, [tiers, isDesktop, hardware, previewPreset, ramCapPct]);
+  }, [tiers, isDesktop, hardware, previewPreset, ramCapPct, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -420,16 +488,16 @@ export function LocalAiTierModal({
               id="local-ai-tier-modal-title"
               className="text-base font-bold text-white tracking-tight truncate"
             >
-              Local AI Tier Selector
+              {t('tierModal.title')}
             </h2>
             <p className="text-xs text-[#93a7cc] mt-0.5 truncate">
-              Pilih model AI lokal (Instant, Tiny, Balanced, Performance) sesuai kapasitas RAM, GPU VRAM, dan dampak ke sistem Anda.
+              {t('tierModal.subtitle')}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup modal"
+            aria-label={t('tierModal.close')}
             className="w-9 h-9 rounded-lg border border-[#2a4173] bg-[#070e20] hover:bg-[#16264d] text-[#dce6f7] inline-flex items-center justify-center cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
@@ -446,24 +514,23 @@ export function LocalAiTierModal({
             <span className="text-[#4a6294]" aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1.5 text-white">
               <MonitorCheck className="w-3.5 h-3.5 text-[#c7ff55]" />
-              GPU: {activeHwSummary.vramGb > 0 ? `${activeHwSummary.vramGb} GB VRAM` : 'Integrasi'}
+              GPU: {activeHwSummary.vramGb > 0 ? `${activeHwSummary.vramGb} GB VRAM` : t('tierModal.integrated')}
             </span>
             <span className="text-[#4a6294]" aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1.5 text-white">
               <Cpu className="w-3.5 h-3.5 text-[#c7ff55]" />
-              {activeHwSummary.cpuCores} Core CPU
+              {t('tierModal.cpuCoreUnit', { count: activeHwSummary.cpuCores })}
             </span>
             <span className="text-[#4a6294]" aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1.5 text-[#ff6b00]">
               <Gauge className="w-3.5 h-3.5" />
-              Plafon RAM: {ramCapPct}%
+              {t('tierModal.ramCeiling', { cap: ramCapPct })}
             </span>
           </div>
 
           {!isDesktop && (
             <div className="flex items-center gap-1 bg-[#101d3d] p-1 rounded-lg border border-[#1e3159]">
               {(Object.keys(PREVIEW_HARDWARE_PRESETS) as PreviewPresetId[]).map((presetKey) => {
-                const preset = PREVIEW_HARDWARE_PRESETS[presetKey];
                 const active = previewPreset === presetKey;
                 return (
                   <button
@@ -476,7 +543,7 @@ export function LocalAiTierModal({
                         : 'text-[#93a7cc] hover:text-white'
                     }`}
                   >
-                    {preset.label}
+                    {t(`tierModal.preset.${presetKey}`)}
                   </button>
                 );
               })}
@@ -489,7 +556,7 @@ export function LocalAiTierModal({
           {/* Left Column: Selectable Tier List */}
           <div className="space-y-2.5">
             <div className="text-xs font-bold text-[#93a7cc]">
-              Daftar Tingkat Model AI Lokal
+              {t('tierModal.listTitle')}
             </div>
 
             <div className="space-y-2">
@@ -522,15 +589,15 @@ export function LocalAiTierModal({
                           {tier.name}
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] font-mono tabular-nums text-[#93a7cc]">
-                          <span>Min {tier.minTotalRamGb} GB RAM</span>
+                          <span>{t('desktopAi.minRamOnly', { min: tier.minTotalRamGb })}</span>
                           <span aria-hidden="true">·</span>
                           <span>
                             {tier.recommendedVramGb > 0
                               ? `${tier.recommendedVramGb} GB VRAM`
-                              : 'CPU Only'}
+                              : t('tierModal.cpuOnly')}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>Beban ~{tier.estimatedRamGb} GB</span>
+                          <span>{t('tierModal.loadPrefix', { gb: tier.estimatedRamGb })}</span>
                         </div>
                       </div>
 
@@ -561,15 +628,15 @@ export function LocalAiTierModal({
               {/* Selected Model Header */}
               <div className="pb-3 border-b border-[#1e3159]">
                 <div className="text-[11px] font-semibold text-[#c7ff55]">
-                  Analisis Dampak Penggunaan Resource · {selectedTier.shortTierLabel}
+                  {t('tierModal.inspectorHeader', { tier: selectedTier.shortTierLabel })}
                 </div>
                 <h3 className="text-sm font-bold text-white mt-0.5">
                   {selectedTier.name}
                 </h3>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[#93a7cc]">
-                  <span>Kecepatan: {selectedTier.speedRating}</span>
+                  <span>{t('tierModal.speedPrefix', { val: selectedTier.speedRating })}</span>
                   <span aria-hidden="true">·</span>
-                  <span>Kualitas: {selectedTier.qualityRating}</span>
+                  <span>{t('tierModal.qualityPrefix', { val: selectedTier.qualityRating })}</span>
                 </div>
               </div>
 
@@ -577,7 +644,7 @@ export function LocalAiTierModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-white">
-                    Proyeksi Total RAM Saat Aktif
+                    {t('tierModal.ramProjectionTitle')}
                   </span>
                   <span
                     className={`font-mono tabular-nums font-bold ${
@@ -592,35 +659,32 @@ export function LocalAiTierModal({
                   <div
                     className="h-full bg-[#3b82f6]"
                     style={{ width: `${baseRamPct}%` }}
-                    title={`RAM Terpakai Saat Ini: ${activeHwSummary.usedRamGb} GB`}
+                    title={t('tierModal.currentRamTip', { gb: activeHwSummary.usedRamGb })}
                   />
                   <div
                     className={`h-full ${exceedsRamCap ? 'bg-red-500' : 'bg-[#c7ff55]'}`}
                     style={{ width: `${modelRamAddedPct}%` }}
-                    title={`Tambahan Model: +${selectedTier.estimatedRamGb} GB`}
+                    title={t('tierModal.addedModelTip', { gb: selectedTier.estimatedRamGb })}
                   />
                   <div
                     className="absolute top-0 bottom-0 w-0.5 bg-white"
                     style={{ left: `min(${ramCapPct}%, calc(100% - 2px))` }}
-                    title={`Plafon ${ramCapPct}%`}
+                    title={t('tierModal.capTip', { cap: ramCapPct })}
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#93a7cc]">
                   <span>
-                    Saat ini {baseRamPct}% + Model ~{selectedTier.estimatedRamGb} GB
+                    {t('tierModal.currentPlusModel', { base: baseRamPct, model: selectedTier.estimatedRamGb })}
                   </span>
-                  <span>Batas Aman {ramCapPct}%</span>
+                  <span>{t('tierModal.safeLimit', { cap: ramCapPct })}</span>
                 </div>
 
                 {exceedsRamCap && (
                   <div className="rounded-md border border-amber-600/60 bg-amber-950/35 px-3 py-2 flex items-start gap-2 text-xs text-amber-200">
                     <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                     <div>
-                      Proyeksi RAM ({projectedRamPct}%) melewati batas aman {ramCapPct}%. Pertimbangkan mode{' '}
-                      <span className="font-semibold text-white">Tiny</span>,{' '}
-                      <span className="font-semibold text-white">Instant</span>, atau{' '}
-                      <span className="font-semibold text-white">AI Cloud</span> agar komputer tidak melambat.
+                      {t('tierModal.exceedsWarning', { proj: projectedRamPct, cap: ramCapPct })}
                     </div>
                   </div>
                 )}
@@ -631,21 +695,21 @@ export function LocalAiTierModal({
                 <div className="py-2.5 flex items-start gap-2.5">
                   <MemoryStick className="w-4 h-4 text-[#c7ff55] shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
-                    <div className="font-semibold text-white">Dampak Memori (RAM)</div>
+                    <div className="font-semibold text-white">{t('tierModal.ramImpactTitle')}</div>
                     <p className="text-[#b8c7e3] leading-relaxed">{selectedTier.ramImpact}</p>
                   </div>
                 </div>
                 <div className="py-2.5 flex items-start gap-2.5">
                   <MonitorCheck className="w-4 h-4 text-[#c7ff55] shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
-                    <div className="font-semibold text-white">Dampak GPU &amp; VRAM</div>
+                    <div className="font-semibold text-white">{t('tierModal.gpuImpactTitle')}</div>
                     <p className="text-[#b8c7e3] leading-relaxed">{selectedTier.gpuImpact}</p>
                   </div>
                 </div>
                 <div className="py-2.5 flex items-start gap-2.5">
                   <HardDrive className="w-4 h-4 text-[#c7ff55] shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
-                    <div className="font-semibold text-white">Responsivitas &amp; Multitasking</div>
+                    <div className="font-semibold text-white">{t('tierModal.systemImpactTitle')}</div>
                     <p className="text-[#b8c7e3] leading-relaxed">{selectedTier.systemImpact}</p>
                   </div>
                 </div>
@@ -656,7 +720,7 @@ export function LocalAiTierModal({
                 <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-[#ff8224]">
-                      Paket Addon &amp; Optimasi Tier {selectedTier.shortTierLabel}
+                      {t('tierModal.addonsStackTitle', { tier: selectedTier.shortTierLabel })}
                     </span>
                     <span className="font-mono text-[10.5px] text-[#c7ff55]">
                       {selectedTier.addonProfile.linkQualityLabel}
@@ -664,7 +728,7 @@ export function LocalAiTierModal({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                     <div className="bg-[#070e20] border border-[#1e3159] rounded p-2 space-y-0.5">
-                      <div className="text-[#93a7cc]">Whisper Offline (STT)</div>
+                      <div className="text-[#93a7cc]">{t('tierModal.whisperTitle')}</div>
                       <div className="font-mono font-bold text-white">
                         {selectedTier.addonProfile.whisperModelFile} ({selectedTier.addonProfile.whisperModelSizeLabel})
                       </div>
@@ -673,7 +737,7 @@ export function LocalAiTierModal({
                       </div>
                     </div>
                     <div className="bg-[#070e20] border border-[#1e3159] rounded p-2 space-y-0.5">
-                      <div className="text-[#93a7cc]">Render FFmpeg &amp; LLM</div>
+                      <div className="text-[#93a7cc]">{t('tierModal.ffmpegTitle')}</div>
                       <div className="font-mono font-bold text-white truncate">
                         {selectedTier.addonProfile.ffmpegProfileLabel}
                       </div>
@@ -688,7 +752,7 @@ export function LocalAiTierModal({
               {/* Model Choice for Selected Tier */}
               <div className="space-y-1.5">
                 <div className="text-xs font-semibold text-white">
-                  Model Target untuk Tier {selectedTier.shortTierLabel}
+                  {t('tierModal.targetModelTitle', { tier: selectedTier.shortTierLabel })}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {selectedTier.exampleModels.map((modelOpt) => {
@@ -713,7 +777,7 @@ export function LocalAiTierModal({
             </div>
 
             <div className="text-[11px] text-[#93a7cc] pt-2 border-t border-[#1e3159]">
-              Catatan Kecocokan: {selectedTier.reason}
+              {t('tierModal.reasonPrefix', { reason: selectedTier.reason })}
             </div>
           </div>
         </div>
@@ -723,7 +787,7 @@ export function LocalAiTierModal({
           <div className="text-xs text-[#93a7cc] min-w-0">
             {isDesktop ? (
               <span>
-                Pilihan aktif:{' '}
+                {t('tierModal.activeSelection')}{' '}
                 <strong className="text-white">{selectedTier.shortTierLabel}</strong> (
                 <span className="font-mono text-[#c7ff55]">
                   {chosenModel || selectedTier.recommendedModel}
@@ -732,7 +796,7 @@ export function LocalAiTierModal({
               </span>
             ) : (
               <span>
-                Mode Web: Gunakan aplikasi Desktop Windows untuk menjalankan model AI lokal secara langsung di PC Anda.
+                {t('tierModal.webNotice')}
               </span>
             )}
           </div>
@@ -747,7 +811,7 @@ export function LocalAiTierModal({
                 }}
                 className="px-3.5 py-2 rounded-lg border border-[#2a4173] bg-[#101d3d] hover:bg-[#16264d] text-xs font-semibold text-[#dce6f7] cursor-pointer whitespace-nowrap"
               >
-                Gunakan AI Cloud
+                {t('tierModal.useCloud')}
               </button>
             )}
             <button
@@ -755,7 +819,7 @@ export function LocalAiTierModal({
               onClick={onClose}
               className="px-4 py-2 rounded-lg border border-[#2a4173] bg-[#0c1733] hover:bg-[#16264d] text-xs font-semibold text-[#dce6f7] cursor-pointer whitespace-nowrap"
             >
-              Batal
+              {t('tierModal.cancel')}
             </button>
             <button
               type="button"
@@ -765,9 +829,9 @@ export function LocalAiTierModal({
             >
               {isDesktop
                 ? applying
-                  ? 'Menerapkan…'
-                  : 'Terapkan Pilihan Model'
-                : 'Simpan Pilihan Pratinjau'}
+                  ? t('tierModal.applying')
+                  : t('tierModal.applyDesktop')
+                : t('tierModal.savePreview')}
             </button>
           </div>
         </div>

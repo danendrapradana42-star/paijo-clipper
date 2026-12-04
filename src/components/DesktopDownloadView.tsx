@@ -553,11 +553,11 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
     const result = await loadDesktopDownloads();
     setRefreshing(false);
     if (result && result.artifacts.length > 0) {
-      setLinkNotice(`Ditemukan ${result.artifacts.length} file .exe siap unduh (v${result.version}).`);
-    } else {
-      setLinkWarning(
-        'File .exe lokal belum ditemukan di server ini. Masukkan repositori GitHub atau link download .exe di bawah.'
+      setLinkNotice(
+        t('download.foundExe', { count: result.artifacts.length, version: result.version })
       );
+    } else {
+      setLinkWarning(t('download.localNotFound'));
       setShowLinkEditor(true);
     }
   };
@@ -573,9 +573,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
       const matched = fresh?.artifacts.find((a) => a.id === artifact.id || a.kind === artifact.kind);
       if (!matched) {
         setShowLinkEditor(true);
-        setLinkWarning(
-          `File ${artifact.filename} belum terpasang di server ini. Hubungkan repositori GitHub Releases atau tempelkan URL .exe langsung di bawah.`
-        );
+        setLinkWarning(t('download.artifactMissing', { filename: artifact.filename }));
         window.setTimeout(() => {
           linkConfigPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }, 60);
@@ -621,7 +619,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
       } else {
         setDownloadStage('error');
         setDownloadError(
-          err instanceof Error ? err.message : 'Gagal mengunduh file .exe. Silakan coba lagi.'
+          err instanceof Error ? err.message : t('download.downloadFailed')
         );
       }
     } finally {
@@ -637,18 +635,18 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
     setLinkWarning('');
     const cleanRepo = extractGithubRepo(repoInput);
     if (repoInput.trim() && !cleanRepo) {
-      setLinkWarning('Format GitHub tidak valid. Gunakan "pemilik/nama-repo" atau URL github.com.');
+      setLinkWarning(t('download.invalidGithub'));
       return;
     }
 
     const nextSetupUrl = setupUrlDraft.trim();
     const nextPortableUrl = portableUrlDraft.trim();
     if (nextSetupUrl && !/^https?:\/\//i.test(nextSetupUrl)) {
-      setLinkWarning('Link Setup (.exe) harus diawali https:// atau http://.');
+      setLinkWarning(t('download.invalidSetupUrl'));
       return;
     }
     if (nextPortableUrl && !/^https?:\/\//i.test(nextPortableUrl)) {
-      setLinkWarning('Link Portable (.exe) harus diawali https:// atau http://.');
+      setLinkWarning(t('download.invalidPortableUrl'));
       return;
     }
 
@@ -674,18 +672,16 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
 
     if (loaded && loaded.artifacts.length > 0) {
       setLinkNotice(
-        `Link download .exe berhasil dimuat (${loaded.artifacts.length} paket, v${loaded.version}).`
+        t('download.linksLoaded', { count: loaded.artifacts.length, version: loaded.version })
       );
       setShowLinkEditor(false);
     } else if (nextSetupUrl || nextPortableUrl) {
-      setLinkNotice('Link download langsung .exe berhasil disimpan dan siap digunakan.');
+      setLinkNotice(t('download.linksSaved'));
       setShowLinkEditor(false);
     } else if (cleanRepo) {
-      setLinkWarning(
-        `Repositori "${cleanRepo}" tersimpan, namun belum ditemukan aset .exe pada GitHub Releases.`
-      );
+      setLinkWarning(t('download.repoNoExe', { repo: cleanRepo }));
     } else {
-      setLinkNotice('Pengaturan link direset ke deteksi otomatis server.');
+      setLinkNotice(t('download.linksReset'));
     }
   };
 
@@ -708,15 +704,15 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
   const formatDownloadBtnLabel = (artifact: DesktopArtifact) => {
     if (!artifact.available) {
       return artifact.kind === 'installer'
-        ? 'Unduh Setup (.exe)'
-        : 'Unduh Portable (.exe)';
+        ? t('download.btnSetup')
+        : t('download.btnPortable');
     }
     if (artifact.sizeBytes > 0) {
       return t('download.btnExe', { size: formatFileSize(artifact.sizeBytes) });
     }
     return artifact.kind === 'installer'
-      ? 'Unduh Setup (.exe)'
-      : 'Unduh Portable (.exe)';
+      ? t('download.btnSetup')
+      : t('download.btnPortable');
   };
 
   const renderArtifactButton = (artifact: DesktopArtifact, primaryStyle = true) => {
@@ -755,7 +751,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
           <Square className="w-3.5 h-3.5 fill-current text-[#ff6b00]" />
           <span className="font-mono tabular-nums">
             {downloadStage === 'verifying'
-              ? 'SHA-256…'
+              ? t('download.verifyingSha')
               : `${pct}% (${formatFileSize(downloadedBytes)} / ${formatFileSize(downloadTotalBytes)})`}
           </span>
         </button>
@@ -816,7 +812,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
             className="px-3 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Cek Ulang .exe</span>
+            <span>{t('download.recheckExe')}</span>
           </button>
           <button
             type="button"
@@ -824,7 +820,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
             className="px-3 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Settings2 className="w-3.5 h-3.5 text-[#ff8224]" />
-            <span>Atur Link .exe</span>
+            <span>{t('download.configLinks')}</span>
           </button>
           <button
             type="button"
@@ -884,17 +880,15 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
           ) : downloadStage === 'done' ? (
             <div className="flex items-center gap-2.5 text-xs font-semibold text-[#c7ff55]">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>
-                File .exe terverifikasi utuh (SHA-256 cocok) dan siap dijalankan di Windows Anda.
-              </span>
+              <span>{t('download.verifiedDone')}</span>
             </div>
           ) : (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs text-[#e4ecfa]">
                 <span className="font-semibold">
                   {downloadStage === 'verifying'
-                    ? 'Memverifikasi integritas SHA-256 file .exe…'
-                    : 'Mengunduh paket .exe per bagian terverifikasi (anti-corrupt)…'}
+                    ? t('download.verifyingExe')
+                    : t('download.downloadingChunks')}
                 </span>
                 <span className="font-mono tabular-nums font-bold text-[#c7ff55]">
                   {progressPct}% · {formatFileSize(downloadedBytes)} / {formatFileSize(downloadTotalBytes)}
@@ -959,7 +953,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                 type="button"
                 onClick={() => handleCopyLink(primaryArtifact.id, primaryArtifact.downloadUrl)}
                 className="px-3 py-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#e4ecfa] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                aria-label="Salin tautan unduhan"
+                aria-label={t('download.copyLinkAria')}
               >
                 {copiedId === primaryArtifact.id ? (
                   <Check className="w-4 h-4 text-[#c7ff55]" />
@@ -984,7 +978,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     type="button"
                     onClick={() => handleCopyLink('card-setup', setupArtifact.downloadUrl)}
                     className="p-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] cursor-pointer"
-                    aria-label="Salin link Setup .exe"
+                    aria-label={t('download.copySetupAria')}
                   >
                     {copiedId === 'card-setup' ? (
                       <Check className="w-3.5 h-3.5 text-[#c7ff55]" />
@@ -1018,7 +1012,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     type="button"
                     onClick={() => handleCopyLink('card-portable', portableArtifact.downloadUrl)}
                     className="p-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] cursor-pointer"
-                    aria-label="Salin link Portable .exe"
+                    aria-label={t('download.copyPortableAria')}
                   >
                     {copiedId === 'card-portable' ? (
                       <Check className="w-3.5 h-3.5 text-[#c7ff55]" />
@@ -1051,10 +1045,10 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex items-center gap-2 text-xs font-bold text-white">
                 <Cpu className="w-4 h-4 text-[#c7ff55] shrink-0" />
-                <span>Paket Addon Terpadu Desktop (FFmpeg + FFprobe + yt-dlp + Whisper Offline)</span>
+                <span>{t('download.addonsBoxTitle')}</span>
               </div>
               <p className="text-xs text-[#93a7cc] leading-relaxed">
-                Setelah memasang Paijo Clip Desktop, seluruh addon (FFmpeg, yt-dlp untuk YouTube/TikTok/Instagram, dan Whisper Offline) dapat dipasang sekaligus dalam 1 klik langsung dari dalam aplikasi tanpa perlu instal satu per satu.
+                {t('download.addonsBoxDesc')}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1067,7 +1061,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                   )
                 }
                 className="px-3 py-2.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#e4ecfa] inline-flex items-center gap-1.5 cursor-pointer"
-                aria-label="Salin tautan cadangan FFmpeg"
+                aria-label={t('download.copyFfmpegAria')}
               >
                 {copiedId === 'ffmpeg-zip' ? (
                   <Check className="w-4 h-4 text-[#c7ff55]" />
@@ -1082,7 +1076,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                 className="px-4 py-2.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-bold text-white inline-flex items-center gap-2 whitespace-nowrap"
               >
                 <Download className="w-4 h-4 text-[#ff8224]" />
-                <span>Cadangan FFmpeg (.zip)</span>
+                <span>{t('download.ffmpegBackupBtn')}</span>
                 <ExternalLink className="w-3.5 h-3.5 text-[#93a7cc]" />
               </a>
             </div>
@@ -1092,7 +1086,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
           {githubReleasePageUrl && (
             <section className="bg-[#101d3d] border border-[#2a4173] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5 min-w-0 flex-1">
-                <div className="text-xs font-bold text-white">Halaman Rilis Resmi GitHub (.exe)</div>
+                <div className="text-xs font-bold text-white">{t('download.ghReleaseHeading')}</div>
                 <a
                   href={githubReleasePageUrl}
                   target="_blank"
@@ -1109,7 +1103,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                 className="px-4 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5 text-[#ff8224]" />
-                <span>Buka GitHub Releases</span>
+                <span>{t('download.openGhReleases')}</span>
               </a>
             </section>
           )}
@@ -1154,13 +1148,10 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-bold text-white">
                     <Link2 className="w-4 h-4 text-[#ff8224] shrink-0" />
-                    <span>Hubungkan Link Download .exe (GitHub Releases / URL Langsung)</span>
+                    <span>{t('download.linkConfigTitle')}</span>
                   </div>
                   <p className="text-xs text-[#93a7cc] leading-relaxed">
-                    Masukkan repositori GitHub tempat GitHub Actions menerbitkan file{' '}
-                    <span className="font-mono text-[#e4ecfa]">Setup-x64.exe</span> &amp;{' '}
-                    <span className="font-mono text-[#e4ecfa]">Portable-x64.exe</span>, atau tempelkan
-                    tautan unduhan langsung file <span className="font-mono text-[#e4ecfa]">.exe</span>.
+                    {t('download.linkConfigDesc')}
                   </p>
                 </div>
                 {devUnlocked && (
@@ -1177,19 +1168,19 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="space-y-1">
                   <label className="block text-[11px] font-semibold text-[#b8c7e3]">
-                    Repositori GitHub (owner/repo)
+                    {t('download.ghRepoLabel')}
                   </label>
                   <input
                     type="text"
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
-                    placeholder="pemilik/paijo-clip"
+                    placeholder={t('download.ghRepoPh')}
                     className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                   />
                 </div>
                 <div className="space-y-1">
                   <label className="block text-[11px] font-semibold text-[#b8c7e3]">
-                    URL Setup Installer (.exe) (Opsional)
+                    {t('download.setupUrlLabel')}
                   </label>
                   <input
                     type="url"
@@ -1201,7 +1192,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                 </div>
                 <div className="space-y-1">
                   <label className="block text-[11px] font-semibold text-[#b8c7e3]">
-                    URL Portable (.exe) (Opsional)
+                    {t('download.portableUrlLabel')}
                   </label>
                   <input
                     type="url"
@@ -1221,7 +1212,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                   className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-50 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{refreshing ? 'Memeriksa…' : 'Simpan & Muat Link .exe'}</span>
+                  <span>{refreshing ? t('download.checkingBtn') : t('download.saveLoadBtn')}</span>
                 </button>
                 <button
                   type="button"
@@ -1229,7 +1220,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                   onClick={handleResetSavedLinks}
                   className="px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] cursor-pointer"
                 >
-                  Reset
+                  {t('download.resetBtn')}
                 </button>
               </div>
 
@@ -1243,10 +1234,9 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     npm install && npm run dist:win:bundled
                   </pre>
                   <p className="text-[11px] text-[#93a7cc]">
-                    Server auto-sync:{' '}
                     {desktopInfo?.githubConfigured
-                      ? 'DESKTOP_GITHUB_REPO / direct URL active'
-                      : 'Set DESKTOP_GITHUB_REPO=owner/repo (atau isi input di atas)'}
+                      ? t('download.serverSyncHintActive')
+                      : t('download.serverSyncHintEmpty')}
                   </p>
                 </div>
               )}

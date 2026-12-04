@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ByokAiPrefs, CloudAiProviderId } from '../types/clipper';
+import { tActive } from '../i18n/translations';
 import { readApiJson } from './safeApiJson';
 
 export interface ProviderPresetMeta {
@@ -255,7 +256,7 @@ export async function testByokConnection(params?: {
     providerLabel: string;
     model: string;
     reply: string;
-  }>(res, 'Uji koneksi API AI gagal.');
+  }>(res, tActive('byok.errTestConn'));
 }
 
 export function useByokAiConfig() {

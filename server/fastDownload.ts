@@ -9,6 +9,7 @@ export interface FastDownloadProgress {
   speedBytesPerSec: number;
   etaSeconds: number | null;
   connections: number;
+  url?: string;
 }
 
 export interface FastDownloadResult {
@@ -381,6 +382,7 @@ export async function downloadFastToFile(opts: FastDownloadOptions): Promise<Fas
       speedBytesPerSec: speed,
       etaSeconds,
       connections: activeConnections,
+      url: opts.url,
     });
   };
 

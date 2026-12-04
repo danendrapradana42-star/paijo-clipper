@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type { AudioBurstSignal, AudioEnvelopeData, SubtitleCue } from '../types/clipper';
 
 export function buildEnvelope(samples: Float32Array, sampleRate = 16000): AudioEnvelopeData {
@@ -226,12 +227,12 @@ export async function extractWavChunksForTranscription(
   maxChunkDurationSec = 60
 ): Promise<{ totalDurationSec: number; chunks: AudioTranscribeChunk[] }> {
   if (signal?.aborted) {
-    throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+    throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
   }
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
   if (!AudioCtx || !OfflineCtx) {
-    throw new Error('Browser tidak mendukung pemrosesan audio OfflineAudioContext.');
+    throw new Error(tActive('utils.audioUnsupported'));
   }
 
   const ctx = new AudioCtx();
@@ -239,7 +240,7 @@ export async function extractWavChunksForTranscription(
   try {
     const raw = await file.arrayBuffer();
     if (signal?.aborted) {
-      throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+      throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
     }
     decoded = await ctx.decodeAudioData(raw);
   } finally {
@@ -247,11 +248,11 @@ export async function extractWavChunksForTranscription(
   }
 
   if (signal?.aborted) {
-    throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+    throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
   }
 
   if (decoded.duration > 1200) {
-    throw new Error('Durasi audio melebihi batas 20 menit untuk transkripsi AI. Gunakan file .srt/.vtt lokal.');
+    throw new Error(tActive('utils.audioOver20m'));
   }
 
   // Render full mono stream at 16 kHz, then slice into <= 60s WAV chunks (~1.92 MB raw / ~2.56 MB base64)
@@ -265,7 +266,7 @@ export async function extractWavChunksForTranscription(
   const rendered = await offline.startRendering();
 
   if (signal?.aborted) {
-    throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+    throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
   }
 
   const monoSamples = rendered.getChannelData(0);
@@ -274,7 +275,7 @@ export async function extractWavChunksForTranscription(
 
   for (let startIdx = 0; startIdx < monoSamples.length; startIdx += samplesPerChunk) {
     if (signal?.aborted) {
-      throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+      throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
     }
     const endIdx = Math.min(monoSamples.length, startIdx + samplesPerChunk);
     const slice = monoSamples.subarray(startIdx, endIdx);
@@ -298,12 +299,12 @@ export async function extractWavBase64ForTranscription(
   signal?: AbortSignal
 ): Promise<{ base64: string; mimeType: string; durationSec: number }> {
   if (signal?.aborted) {
-    throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+    throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
   }
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
   if (!AudioCtx || !OfflineCtx) {
-    throw new Error('Browser tidak mendukung pemrosesan audio OfflineAudioContext.');
+    throw new Error(tActive('utils.audioUnsupported'));
   }
 
   const ctx = new AudioCtx();
@@ -311,7 +312,7 @@ export async function extractWavBase64ForTranscription(
   try {
     const raw = await file.arrayBuffer();
     if (signal?.aborted) {
-      throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+      throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
     }
     decoded = await ctx.decodeAudioData(raw);
   } finally {
@@ -319,12 +320,12 @@ export async function extractWavBase64ForTranscription(
   }
 
   if (signal?.aborted) {
-    throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+    throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
   }
 
   const targetRate = decoded.duration > 520 ? 8000 : 16000;
   if (decoded.duration > 1100) {
-    throw new Error('Durasi audio melebihi batas 18 menit untuk transkripsi AI sekali jalan. Gunakan file .srt/.vtt lokal.');
+    throw new Error(tActive('utils.audioOver18m'));
   }
 
   const offline = new OfflineCtx(1, Math.max(1, Math.ceil(decoded.duration * targetRate)), targetRate);
@@ -334,11 +335,11 @@ export async function extractWavBase64ForTranscription(
   src.start(0);
   const rendered = await offline.startRendering();
   if (signal?.aborted) {
-    throw new DOMException('Pembuatan subtitle dibatalkan.', 'AbortError');
+    throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
   }
   const wavBytes = encodeMonoWav16(rendered.getChannelData(0), targetRate);
   if (wavBytes.byteLength > 19 * 1024 * 1024) {
-    throw new Error('Ukuran audio terlalu besar (>19 MB) untuk diunggah. Gunakan file .srt/.vtt lokal.');
+    throw new Error(tActive('utils.audioOver19mb'));
   }
 
   return {

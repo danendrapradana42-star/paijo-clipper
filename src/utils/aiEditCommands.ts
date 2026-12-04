@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type {
   ClipCandidate,
   FramingMode,
@@ -29,7 +30,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       removeDeadAir: true,
-      summary: 'Menghapus jeda hening panjang di klip aktif.',
+      summary: tActive('utils.editDeadAir'),
     };
   }
 
@@ -43,7 +44,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       nudge: { edge: 'end', deltaSec: sec },
-      summary: `Memperpanjang akhir klip +${sec} detik.`,
+      summary: tActive('utils.editExtendEnd', { sec }),
     };
   }
 
@@ -58,8 +59,8 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
       handled: true,
       nudge: { edge: isStart ? 'start' : 'end', deltaSec: isStart ? sec : -sec },
       summary: isStart
-        ? `Memajukan awal klip +${sec} detik.`
-        : `Memangkas akhir klip -${sec} detik.`,
+        ? tActive('utils.editAdvanceStart', { sec })
+        : tActive('utils.editTrimEnd', { sec }),
     };
   }
 
@@ -72,7 +73,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       nudge: { edge: 'start', deltaSec: -sec },
-      summary: `Memundurkan awal klip -${sec} detik.`,
+      summary: tActive('utils.editRewindStart', { sec }),
     };
   }
 
@@ -85,7 +86,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       clipPatch: { playbackRate: rate },
-      summary: `Kecepatan klip diatur ke ${rate}x.`,
+      summary: tActive('utils.editSpeed', { rate }),
     };
   }
 
@@ -96,7 +97,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       clipPatch: { audioGain: Math.round(gain * 100) / 100 },
-      summary: `Penguatan audio klip diatur ke ${Math.round(gain * 100)}%.`,
+      summary: tActive('utils.editGain', { pct: Math.round(gain * 100) }),
     };
   }
   const gainDecMatch = /(?:volume|gain)\s*(\d+(?:\.\d+)?)x?/i.exec(low);
@@ -105,7 +106,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       clipPatch: { audioGain: Math.round(gain * 100) / 100 },
-      summary: `Penguatan audio klip diatur ke ${Math.round(gain * 100)}%.`,
+      summary: tActive('utils.editGain', { pct: Math.round(gain * 100) }),
     };
   }
 
@@ -115,7 +116,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       clipPatch: { audioFade: enable },
-      summary: enable ? 'Fade In/Out audio diaktifkan.' : 'Fade In/Out audio dimatikan.',
+      summary: enable ? tActive('utils.editFadeOn') : tActive('utils.editFadeOff'),
     };
   }
 
@@ -125,7 +126,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       clipPatch: { hookTeaserEnabled: enable },
-      summary: enable ? 'Teaser klimaks 5 detik diaktifkan.' : 'Teaser klimaks 5 detik dimatikan.',
+      summary: enable ? tActive('utils.editHookTeaserOn') : tActive('utils.editHookTeaserOff'),
     };
   }
 
@@ -135,7 +136,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       hookOverlayPatch: { enabled: enable },
-      summary: enable ? 'Kartu judul hook awal klip diaktifkan.' : 'Kartu judul hook dimatikan.',
+      summary: enable ? tActive('utils.editHookCardOn') : tActive('utils.editHookCardOff'),
     };
   }
   if (/watermark/i.test(low)) {
@@ -143,7 +144,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       watermarkPatch: { enabled: enable },
-      summary: enable ? 'Watermark kreator diaktifkan.' : 'Watermark kreator dimatikan.',
+      summary: enable ? tActive('utils.editWatermarkOn') : tActive('utils.editWatermarkOff'),
     };
   }
 
@@ -158,7 +159,7 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
       return {
         handled: true,
         clipPatch: { mutedWords: words },
-        summary: `Menyensor kata & meredam audio untuk: ${words.join(', ')}.`,
+        summary: tActive('utils.editMuteWords', { words: words.join(', ') }),
       };
     }
   }
@@ -174,41 +175,41 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     return {
       handled: true,
       replaceWord: { from, to },
-      summary: `Mengganti "${from}" menjadi "${to}" di transkrip subtitle.`,
+      summary: tActive('utils.editReplaceWord', { from, to }),
     };
   }
 
   // 10. Framing mode switching
   if (/(?:mode|framing)\s+gaming|gaming\s*split/i.test(low)) {
-    return { handled: true, framingMode: 'gaming_split', summary: 'Framing diubah ke Mode Gaming Split-Screen.' };
+    return { handled: true, framingMode: 'gaming_split', summary: tActive('utils.editFrameGaming') };
   }
   if (/dual\s*speaker|2\s*pembicara|podcast/i.test(low)) {
-    return { handled: true, framingMode: 'dual_speaker', summary: 'Framing diubah ke Auto Split 2 Pembicara.' };
+    return { handled: true, framingMode: 'dual_speaker', summary: tActive('utils.editFrameDual') };
   }
   if (/center\s*black|bar\s*hitam|letterbox\s*cepat/i.test(low)) {
-    return { handled: true, framingMode: 'center_black', summary: 'Framing diubah ke Center Black Bars.' };
+    return { handled: true, framingMode: 'center_black', summary: tActive('utils.editFrameBlack') };
   }
   if (/vertical\s*live|9\s*:\s*16\s*asli/i.test(low)) {
-    return { handled: true, framingMode: 'vertical_live', summary: 'Framing diubah ke Vertical Live Native.' };
+    return { handled: true, framingMode: 'vertical_live', summary: tActive('utils.editFrameVertical') };
   }
   if (/cinema\s*blur|blur\s*bg/i.test(low)) {
-    return { handled: true, framingMode: 'blur_bg', summary: 'Framing diubah ke Cinema Blur Background.' };
+    return { handled: true, framingMode: 'blur_bg', summary: tActive('utils.editFrameBlur') };
   }
   if (/(?:mode|framing)\s+motion|face\s*track/i.test(low)) {
-    return { handled: true, framingMode: 'motion', summary: 'Framing diubah ke Smart Motion Focus.' };
+    return { handled: true, framingMode: 'motion', summary: tActive('utils.editFrameMotion') };
   }
   if (/(?:mode|framing)\s+fit/i.test(low)) {
-    return { handled: true, framingMode: 'fit', summary: 'Framing diubah ke Fit Blur Fill.' };
+    return { handled: true, framingMode: 'fit', summary: tActive('utils.editFrameFit') };
   }
 
   // 11. Rename active clip title: "ubah judul ...", "judul: ..."
-  const titleMatch = /^(?:ubah\s+judul|ganti\s+judul|judul)\s*[:\-]?\s*(.+)$/i.exec(raw);
+  const titleMatch = /^(?:ubah\s+judul|ganti\s+judul|judul|rename\s+title|title)\s*[:\-]?\s*(.+)$/i.exec(raw);
   if (titleMatch && titleMatch[1].trim()) {
     const nextTitle = titleMatch[1].trim().slice(0, 80);
     return {
       handled: true,
       clipPatch: { title: nextTitle },
-      summary: `Judul klip diperbarui menjadi "${nextTitle}".`,
+      summary: tActive('utils.editRenameClip', { title: nextTitle }),
     };
   }
 

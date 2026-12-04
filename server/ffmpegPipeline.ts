@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { getTierAddonProfile, type LocalAiTierId } from './desktopHardware';
+import { getTierAddonProfile, scanDesktopHardware, type DesktopHardwareProfile, type LocalAiTierId } from './desktopHardware';
 import { getDesktopResourcePolicy } from './desktopVault';
 import { downloadFastWithFallback } from './fastDownload';
 import { probeSystemAiBinaries } from './localAi';
@@ -239,11 +239,21 @@ function cleanupExpiredFfmpegSessions() {
   }
 }
 
-function selectHardwareOrFastCodec(
+export function selectHardwareOrFastCodec(
   format: 'mp4' | 'webm',
   accelerators: string[],
-  tierId: LocalAiTierId = 'tier_optimal_16g_4g'
-): { videoArgs: string[]; audioArgs: string[]; codecLabel: string } {
+  tierId: LocalAiTierId = 'tier_optimal_16g_4g',
+  encoders: string[] = [],
+  hardware?: Pick<DesktopHardwareProfile, 'gpus' | 'platform'>
+): {
+  videoArgs: string[];
+  audioArgs: string[];
+  codecLabel: string;
+  isHardwareAccelerated: boolean;
+  hardwareVendor?: 'nvidia' | 'amd' | 'intel' | 'apple' | 'vaapi';
+  preInputArgs?: string[];
+  vfSuffix?: string;
+} {
   const profile = getTierAddonProfile(tierId);
   const tierName =
     tierId === 'tier_instant_builtin'
@@ -269,11 +279,24 @@ function selectHardwareOrFastCodec(
       videoArgs: ['-c:v', 'libvpx', '-deadline', deadline, '-cpu-used', cpuUsed, '-b:v', vpxBitrate],
       audioArgs: ['-c:a', 'libopus', '-b:a', profile.ffmpegAudioBitrate],
       codecLabel: `FFmpeg VP8 (${tierName})`,
+      isHardwareAccelerated: false,
     };
   }
 
   const acc = new Set(accelerators.map((a) => a.toLowerCase()));
-  if (acc.has('cuda') || acc.has('nvenc')) {
+  const enc = new Set(encoders.map((e) => e.toLowerCase()));
+
+  const hasHwInfo = Boolean(hardware);
+  const gpus = hardware?.gpus || [];
+  const plat = hardware?.platform || process.platform;
+  const hasNvidiaGpu = !hasHwInfo || gpus.some((g) => g.vendor === 'nvidia');
+  const hasAmdGpu = !hasHwInfo || gpus.some((g) => g.vendor === 'amd');
+  const hasIntelGpu = !hasHwInfo || gpus.some((g) => g.vendor === 'intel');
+  const hasAppleGpu = !hasHwInfo || gpus.some((g) => g.vendor === 'apple') || plat === 'darwin';
+  const hasAnyLinuxGpu =
+    !hasHwInfo || (gpus.length > 0 && fs.existsSync('/dev/dri/renderD128'));
+
+  if (hasNvidiaGpu && (enc.has('h264_nvenc') || acc.has('cuda') || acc.has('nvenc'))) {
     return {
       videoArgs: [
         '-c:v',
@@ -286,10 +309,34 @@ function selectHardwareOrFastCodec(
         'yuv420p',
       ],
       audioArgs: ['-c:a', 'aac', '-b:a', profile.ffmpegAudioBitrate],
-      codecLabel: `FFmpeg NVENC ${profile.ffmpegNvencPreset.toUpperCase()} (${tierName})`,
+      codecLabel: `FFmpeg NVIDIA NVENC ${profile.ffmpegNvencPreset.toUpperCase()} (${tierName})`,
+      isHardwareAccelerated: true,
+      hardwareVendor: 'nvidia',
     };
   }
-  if (acc.has('qsv')) {
+
+  if (hasAmdGpu && (enc.has('h264_amf') || acc.has('amf'))) {
+    const amfUsage =
+      profile.ffmpegX264Preset === 'ultrafast' ? 'speed' : profile.ffmpegX264Preset === 'slow' ? 'quality' : 'balanced';
+    return {
+      videoArgs: [
+        '-c:v',
+        'h264_amf',
+        '-quality',
+        amfUsage,
+        '-b:v',
+        profile.ffmpegVideoBitrate,
+        '-pix_fmt',
+        'yuv420p',
+      ],
+      audioArgs: ['-c:a', 'aac', '-b:a', profile.ffmpegAudioBitrate],
+      codecLabel: `FFmpeg AMD AMF (${tierName})`,
+      isHardwareAccelerated: true,
+      hardwareVendor: 'amd',
+    };
+  }
+
+  if (hasIntelGpu && (enc.has('h264_qsv') || acc.has('qsv'))) {
     const qsvPreset =
       profile.ffmpegX264Preset === 'ultrafast' ? 'veryfast' : profile.ffmpegX264Preset;
     return {
@@ -305,8 +352,45 @@ function selectHardwareOrFastCodec(
       ],
       audioArgs: ['-c:a', 'aac', '-b:a', profile.ffmpegAudioBitrate],
       codecLabel: `FFmpeg Intel QSV (${tierName})`,
+      isHardwareAccelerated: true,
+      hardwareVendor: 'intel',
     };
   }
+
+  if (hasAppleGpu && (enc.has('h264_videotoolbox') || acc.has('videotoolbox'))) {
+    return {
+      videoArgs: [
+        '-c:v',
+        'h264_videotoolbox',
+        '-b:v',
+        profile.ffmpegVideoBitrate,
+        '-pix_fmt',
+        'yuv420p',
+      ],
+      audioArgs: ['-c:a', 'aac', '-b:a', profile.ffmpegAudioBitrate],
+      codecLabel: `FFmpeg Apple VideoToolbox (${tierName})`,
+      isHardwareAccelerated: true,
+      hardwareVendor: 'apple',
+    };
+  }
+
+  if (hasAnyLinuxGpu && (enc.has('h264_vaapi') || acc.has('vaapi'))) {
+    return {
+      preInputArgs: ['-vaapi_device', '/dev/dri/renderD128'],
+      vfSuffix: ',format=nv12,hwupload',
+      videoArgs: [
+        '-c:v',
+        'h264_vaapi',
+        '-b:v',
+        profile.ffmpegVideoBitrate,
+      ],
+      audioArgs: ['-c:a', 'aac', '-b:a', profile.ffmpegAudioBitrate],
+      codecLabel: `FFmpeg Linux VA-API GPU (${tierName})`,
+      isHardwareAccelerated: true,
+      hardwareVendor: 'vaapi',
+    };
+  }
+
   return {
     videoArgs: [
       '-c:v',
@@ -322,6 +406,7 @@ function selectHardwareOrFastCodec(
     ],
     audioArgs: ['-c:a', 'aac', '-b:a', profile.ffmpegAudioBitrate],
     codecLabel: `FFmpeg x264 ${profile.ffmpegX264Preset} · CRF ${profile.ffmpegCrf} (${tierName})`,
+    isHardwareAccelerated: false,
   };
 }
 
@@ -333,7 +418,7 @@ export async function createFfmpegRenderSession(params: {
   tierId?: LocalAiTierId;
 }): Promise<{ sessionId: string; codecLabel: string }> {
   cleanupExpiredFfmpegSessions();
-  const bins = await probeSystemAiBinaries();
+  const [bins, hw] = await Promise.all([probeSystemAiBinaries(), scanDesktopHardware(false)]);
   if (!bins.ffmpeg.available || !bins.ffmpeg.command) {
     throw new Error('FFmpeg lokal belum terpasang di sistem.');
   }
@@ -348,7 +433,9 @@ export async function createFfmpegRenderSession(params: {
   const { codecLabel } = selectHardwareOrFastCodec(
     format,
     bins.ffmpeg.accelerators || [],
-    activeTier
+    activeTier,
+    bins.ffmpeg.encoders || [],
+    hw
   );
 
   activeSessions.set(id, {
@@ -382,15 +469,18 @@ export async function attachFfmpegSessionAudio(sessionId: string, wavBuffer: Buf
 
 async function ensureSessionProcessStarted(sess: FfmpegRenderSession): Promise<ChildProcess> {
   if (sess.proc) return sess.proc;
-  const bins = await probeSystemAiBinaries();
-  const { videoArgs, audioArgs } = selectHardwareOrFastCodec(
+  const [bins, hw] = await Promise.all([probeSystemAiBinaries(), scanDesktopHardware(false)]);
+  const codec = selectHardwareOrFastCodec(
     sess.format,
     bins.ffmpeg.accelerators || [],
-    sess.tierId
+    sess.tierId,
+    bins.ffmpeg.encoders || [],
+    hw
   );
 
   const args: string[] = [
     '-y',
+    ...(codec.preInputArgs || []),
     '-f',
     'image2pipe',
     '-vcodec',
@@ -403,10 +493,10 @@ async function ensureSessionProcessStarted(sess: FfmpegRenderSession): Promise<C
   if (sess.audioPath && fs.existsSync(sess.audioPath)) {
     args.push('-i', sess.audioPath);
   }
-  args.push('-vf', `scale=${sess.width}:${sess.height}:flags=lanczos`);
-  args.push(...videoArgs);
+  args.push('-vf', `scale=${sess.width}:${sess.height}:flags=lanczos${codec.vfSuffix || ''}`);
+  args.push(...codec.videoArgs);
   if (sess.audioPath && fs.existsSync(sess.audioPath)) {
-    args.push(...audioArgs, '-shortest');
+    args.push(...codec.audioArgs, '-shortest');
   }
   args.push(sess.outputPath);
 

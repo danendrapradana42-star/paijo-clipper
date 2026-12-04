@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type { NormalizedCropRect } from '../types/clipper';
 
 interface BrowserFaceDetection {
@@ -158,7 +159,7 @@ export async function detectGamingFacecamBox(video: HTMLVideoElement): Promise<{
   const defaultGameplay: NormalizedCropRect = { x: 0, y: 0, w: 1, h: 1 };
 
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
-    return { facecam: defaultTopLeft, gameplay: defaultGameplay, cornerLabel: 'Kiri Atas (Default)' };
+    return { facecam: defaultTopLeft, gameplay: defaultGameplay, cornerLabel: tActive('face.cornerTLDefault') };
   }
 
   // 1. Try native Shape Detection FaceDetector when supported
@@ -188,7 +189,10 @@ export async function detectGamingFacecamBox(video: HTMLVideoElement): Promise<{
           const boxH = Math.max(0.26, Math.min(0.48, (bb.height / detCanvas.height) * 2.35));
           const x = Math.max(0, Math.min(1 - boxW, cx - boxW / 2));
           const y = Math.max(0, Math.min(1 - boxH, cy - boxH * 0.44));
-          const cornerLabel = `${cy < 0.5 ? 'Atas' : 'Bawah'} ${cx < 0.5 ? 'Kiri' : 'Kanan'} (FaceDetector)`;
+          const cornerLabel = tActive('face.cornerFaceDetector', {
+            vert: cy < 0.5 ? tActive('face.topHalf') : tActive('face.bottomHalf'),
+            horiz: cx < 0.5 ? tActive('face.leftHalf') : tActive('face.rightHalf'),
+          });
           return {
             facecam: {
               x: Math.round(x * 1000) / 1000,
@@ -209,7 +213,7 @@ export async function detectGamingFacecamBox(video: HTMLVideoElement): Promise<{
   // 2. Fallback: YCbCr skin density check across 4 corner webcam quadrants + centered top
   const { canvas, ctx } = getFaceSampleCanvas();
   if (!ctx) {
-    return { facecam: defaultTopLeft, gameplay: defaultGameplay, cornerLabel: 'Kiri Atas' };
+    return { facecam: defaultTopLeft, gameplay: defaultGameplay, cornerLabel: tActive('face.cornerTL') };
   }
 
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -218,10 +222,10 @@ export async function detectGamingFacecamBox(video: HTMLVideoElement): Promise<{
   const data = ctx.getImageData(0, 0, w, h).data;
 
   const candidates: Array<{ label: string; rect: NormalizedCropRect }> = [
-    { label: 'Kiri Atas', rect: { x: 0.02, y: 0.04, w: 0.28, h: 0.34 } },
-    { label: 'Kanan Atas', rect: { x: 0.7, y: 0.04, w: 0.28, h: 0.34 } },
-    { label: 'Kiri Bawah', rect: { x: 0.02, y: 0.6, w: 0.28, h: 0.34 } },
-    { label: 'Kanan Bawah', rect: { x: 0.7, y: 0.6, w: 0.28, h: 0.34 } },
+    { label: tActive('face.cornerTL'), rect: { x: 0.02, y: 0.04, w: 0.28, h: 0.34 } },
+    { label: tActive('face.cornerTR'), rect: { x: 0.7, y: 0.04, w: 0.28, h: 0.34 } },
+    { label: tActive('face.cornerBL'), rect: { x: 0.02, y: 0.6, w: 0.28, h: 0.34 } },
+    { label: tActive('face.cornerBR'), rect: { x: 0.7, y: 0.6, w: 0.28, h: 0.34 } },
   ];
 
   let bestCand = candidates[0];
@@ -251,6 +255,9 @@ export async function detectGamingFacecamBox(video: HTMLVideoElement): Promise<{
   return {
     facecam: bestCand.rect,
     gameplay: defaultGameplay,
-    cornerLabel: bestScore > 0.04 ? `${bestCand.label} (Terdeteksi)` : `${bestCand.label} (Default)`,
+    cornerLabel: tActive('face.cornerWithTag', {
+      corner: bestCand.label,
+      tag: bestScore > 0.04 ? tActive('face.detectedTag') : tActive('face.defaultTag'),
+    }),
   };
 }

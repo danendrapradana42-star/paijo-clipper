@@ -87,62 +87,7 @@ interface UpdatesViewProps {
   onBackHome: () => void;
 }
 
-const CHANGELOG: Array<{
-  version: string;
-  date: string;
-  title: string;
-  items: string[];
-}> = [
-  {
-    version: '1.6.5',
-    date: 'Rilis Saat Ini',
-    title: 'Optimalisasi Pembuatan Video AI, Pemilih Tier AI Lokal & Pelindung RAM 80–90%',
-    items: [
-      'Menetapkan versi aplikasi aktif menjadi v1.6.5 dengan fokus penuh pada optimalisasi performa dan keandalan pipeline pembuatan Video AI.',
-      'Menambahkan modal Local AI Tier Selector (Instant, Tiny, Balanced, Performance) lengkap dengan deskripsi kebutuhan RAM, performa GPU/VRAM, dan dampak multitasking perangkat.',
-      'Menyematkan pemindai spesifikasi perangkat otomatis (acuan RAM 16 GB & GPU VRAM 4 GB) dengan limitasi plafon RAM 80%–90% agar perangkat tetap lancar saat merender Video AI.',
-      'Menambahkan pengaturan kunci Gemini API terenkripsi serta monitor pemakaian token AI Cloud secara real-time untuk aplikasi Desktop saat beralih ke mode Cloud.',
-      'Memperbaiki pemutaran sampel suara autentik sesuai deskripsi karakter (termasuk Fenrir & Aoede) serta mengaktifkan animasi live pada 8 efek visual dan 8 gaya transisi Video AI.',
-    ],
-  },
-  {
-    version: '1.5.0',
-    date: 'Rilis Sebelumnya',
-    title: 'Cloud Update Firestore & Standar Versi Minor (+0.0.1) / Major (+0.1.0)',
-    items: [
-      'Menetapkan versi aplikasi aktif menjadi v1.5.0 dengan skema kenaikan versi Minor (+0.0.1) dan Major (+0.1.0).',
-      'Mendedikasikan Firebase Firestore khusus sebagai penyimpanan cloud rilis pengembangan dan pengecekan update aplikasi.',
-      'Menyediakan 22+ font berkategori, 15 gaya subtitle Remotion, 4 suara narasi AI baru (5–10 menit), serta folder projek & unduh ZIP.',
-    ],
-  },
-  {
-    version: '1.4.0',
-    date: 'Rilis Sebelumnya',
-    title: 'Koleksi 22+ Font & 15 Gaya Subtitle Video AI / Studio',
-    items: [
-      'Menambahkan 22+ font (Viral, Modern, Editorial Serif, Komik, Mono) serta 5 gaya subtitle baru lengkap dengan kontrol Ketebalan & Italic.',
-      'Menambahkan suara Ricky, Sikedewo, Todd, dan Nichalia Schwartz beserta pemutar contoh suara langsung pada Video AI (5–10 menit).',
-    ],
-  },
-  {
-    version: '1.3.0',
-    date: 'Rilis Sebelumnya',
-    title: 'Folder Projek Ekspor, Unduh ZIP & Pelacakan 1€ Filter',
-    items: [
-      'Mengelompokkan hasil ekspor menjadi 1 folder per projek dengan tombol unduh sekaligus dalam format .zip.',
-      'Menambahkan deteksi momen viral AI, trim bar interaktif dengan magnetik jeda, serta pelacakan kamera adaptif 1€ Filter.',
-    ],
-  },
-  {
-    version: '1.2.0',
-    date: 'Rilis Sebelumnya',
-    title: 'Kontrol Transkripsi Subtitle & Audio Pratinjau',
-    items: [
-      'Menambahkan tombol Batalkan & Buat Ulang transkripsi AI serta penghitung sisa waktu di bingkai pratinjau.',
-      'Mengaktifkan suara asli video saat pratinjau di Studio Editor 9:16 lengkap dengan slider volume.',
-    ],
-  },
-];
+// Changelog entries are built inside UpdatesView via useMemo so they react to language changes.
 
 const REPO_STORAGE_KEY = 'autoclipper.update.githubRepo';
 const APP_ORIGIN_STORAGE_KEY = 'autoclipper.update.appOrigin';
@@ -192,6 +137,52 @@ export function UpdatesView({
   onBackHome,
 }: UpdatesViewProps) {
   const { t, bcp47 } = useTranslation();
+
+  const changelog = useMemo(
+    () => [
+      {
+        version: '1.6.5',
+        date: t('updates.cl.current'),
+        title: t('updates.cl.165.title'),
+        items: [
+          t('updates.cl.165.i1'),
+          t('updates.cl.165.i2'),
+          t('updates.cl.165.i3'),
+          t('updates.cl.165.i4'),
+          t('updates.cl.165.i5'),
+        ],
+      },
+      {
+        version: '1.5.0',
+        date: t('updates.cl.prev'),
+        title: t('updates.cl.150.title'),
+        items: [
+          t('updates.cl.150.i1'),
+          t('updates.cl.150.i2'),
+          t('updates.cl.150.i3'),
+        ],
+      },
+      {
+        version: '1.4.0',
+        date: t('updates.cl.prev'),
+        title: t('updates.cl.140.title'),
+        items: [t('updates.cl.140.i1'), t('updates.cl.140.i2')],
+      },
+      {
+        version: '1.3.0',
+        date: t('updates.cl.prev'),
+        title: t('updates.cl.130.title'),
+        items: [t('updates.cl.130.i1'), t('updates.cl.130.i2')],
+      },
+      {
+        version: '1.2.0',
+        date: t('updates.cl.prev'),
+        title: t('updates.cl.120.title'),
+        items: [t('updates.cl.120.i1'), t('updates.cl.120.i2')],
+      },
+    ],
+    [t]
+  );
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
   const [githubRepo, setGithubRepo] = useState(() => {
     try {
@@ -387,14 +378,14 @@ export function UpdatesView({
         setDlStage('error');
         setDlSpeedBps(0);
         setDownloadingArtId(null);
-        setDlError(prog.error || 'Gagal mengunduh update.');
+        setDlError(prog.error || t('updates.dlUpdateFailed'));
       }
     });
     return () => {
       if (unsub) unsub();
       webDownloadAbortRef.current?.abort();
     };
-  }, []);
+  }, [t]);
 
   // Load Desktop OTA state & listen to real-time in-app OTA progress
   useEffect(() => {
@@ -413,13 +404,13 @@ export function UpdatesView({
       if (prog.stage === 'done') {
         setOtaRunning(false);
         setOtaDoneMsg(
-          `Pembaruan v${prog.newVersion || ''} berhasil diunduh langsung (${prog.filesDone} file). Memuat ulang aplikasi…`
+          t('updates.otaLoadedMsg', { ver: prog.newVersion || '', files: prog.filesDone })
         );
       } else if (prog.stage === 'cancelled') {
         setOtaRunning(false);
       } else if (prog.stage === 'error') {
         setOtaRunning(false);
-        setOtaError(prog.error || 'Gagal memperbarui aplikasi secara langsung.');
+        setOtaError(prog.error || t('updates.otaErrorFallback'));
       }
     });
 
@@ -427,7 +418,7 @@ export function UpdatesView({
       active = false;
       if (unsubOta) unsubOta();
     };
-  }, [isRunningDesktop]);
+  }, [isRunningDesktop, t]);
 
   // Subscribe to published updates in Firestore
   useEffect(() => {
@@ -514,7 +505,7 @@ export function UpdatesView({
     if (!isRunningDesktop || !window.paijoDesktop?.applyDirectAppUpdate || otaRunning) return;
     const targetOrigin = extractWebAppOrigin(otaOriginInput) || resolvedOtaOrigin;
     if (!targetOrigin) {
-      setOtaError('Masukkan URL Server Aplikasi (contoh: https://nama-app.vercel.app) terlebih dahulu.');
+      setOtaError(t('updates.otaNeedOrigin'));
       return;
     }
     setOtaError('');
@@ -526,8 +517,8 @@ export function UpdatesView({
       } catch {}
       const res = await window.paijoDesktop.applyDirectAppUpdate({ origin: targetOrigin });
       if (!res.ok) {
-        if (!/dibatalkan/i.test(res.error || '')) {
-          setOtaError(res.error || 'Pembaruan langsung gagal diterapkan.');
+        if (!/dibatalkan|cancel/i.test(res.error || '')) {
+          setOtaError(res.error || t('updates.otaApplyFailed'));
         }
         setOtaRunning(false);
         return;
@@ -535,9 +526,7 @@ export function UpdatesView({
       const nextState = await window.paijoDesktop.getOtaState?.();
       if (nextState) setOtaState(nextState);
       setOtaRunning(false);
-      setOtaDoneMsg(
-        `Pembaruan v${res.newVersion || ''} diterapkan langsung di dalam aplikasi. Memuat ulang…`
-      );
+      setOtaDoneMsg(t('updates.otaAppliedMsg', { ver: res.newVersion || '' }));
       window.setTimeout(() => {
         window.paijoDesktop?.reloadApp?.();
       }, 750);
@@ -552,7 +541,7 @@ export function UpdatesView({
     setOtaError('');
     const res = await window.paijoDesktop.rollbackDirectAppUpdate();
     if (!res.ok) {
-      setOtaError(res.error || 'Gagal mengembalikan versi bawaan.');
+      setOtaError(res.error || t('updates.otaRollbackFailed'));
     }
   };
 
@@ -567,7 +556,7 @@ export function UpdatesView({
 
         const cleanRepo = useGithub ? githubRepo.trim() : '';
         if (useGithub && !cleanRepo) {
-          setErrorMsg('Masukkan nama repositori GitHub dengan format pemilik/nama-repo.');
+          setErrorMsg(t('updates.githubRepoRequired'));
           return;
         }
         if (useGithub) {
@@ -594,7 +583,7 @@ export function UpdatesView({
         });
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.error || 'Gagal memeriksa pembaruan aplikasi.');
+          throw new Error(data.error || t('updates.checkFailed'));
         }
         setCheckResult(data as UpdateCheckResult);
         await loadServerVersion();
@@ -611,6 +600,7 @@ export function UpdatesView({
       latestCloudPublished?.packageUrl,
       loadServerVersion,
       resolvedOtaOrigin,
+      t,
     ]
   );
 
@@ -650,9 +640,9 @@ export function UpdatesView({
         sha256: artifact.sha256,
       });
       if (!res.ok) {
-        if (!/dibatalkan/i.test(res.error || '')) {
+        if (!/dibatalkan|cancel/i.test(res.error || '')) {
           setDlStage('error');
-          setDlError(res.error || 'Gagal mengunduh file update.');
+          setDlError(res.error || t('updates.dlUpdateFailed'));
         } else {
           setDlStage('idle');
         }
@@ -697,7 +687,7 @@ export function UpdatesView({
         setDlStage('idle');
       } else {
         setDlStage('error');
-        setDlError(err instanceof Error ? err.message : 'Gagal mengunduh pembaruan (.exe).');
+        setDlError(err instanceof Error ? err.message : t('updates.dlExeFailed'));
       }
     } finally {
       if (webDownloadAbortRef.current === ctrl) {
@@ -757,11 +747,11 @@ export function UpdatesView({
 
     const cleanVer = releaseVersion.trim();
     if (!isValidSemver(cleanVer)) {
-      setCloudError('Format versi harus X.Y.Z (contoh Minor: 1.6.6, Major: 1.7.0).');
+      setCloudError(t('updates.verInvalid'));
       return;
     }
     if (!releaseTitle.trim()) {
-      setCloudError('Masukkan judul pembaruan sebelum menyimpan ke Firestore.');
+      setCloudError(t('updates.titleRequired'));
       return;
     }
 
@@ -788,12 +778,12 @@ export function UpdatesView({
 
       setCloudNotice(
         releaseStatus === 'published'
-          ? `Rilis v${cleanVer} berhasil disimpan & diterbitkan di Firestore!`
-          : `Draft pengembangan v${cleanVer} berhasil disimpan di Firestore.`
+          ? t('updates.relSavedPub', { ver: cleanVer })
+          : t('updates.relSavedDraft', { ver: cleanVer })
       );
       resetComposer(updateType);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Gagal menyimpan pembaruan ke Firestore.');
+      setCloudError(err instanceof Error ? err.message : t('updates.relSaveFail'));
     } finally {
       setSavingRelease(false);
     }
@@ -909,7 +899,7 @@ export function UpdatesView({
                 </span>
                 {isRunningDesktop && otaState?.otaActive && (
                   <span className="px-2 py-0.5 rounded bg-[#171d12] border border-[#c7ff55]/45 text-[10.5px] font-bold text-[#c7ff55]">
-                    Update Langsung Aktif
+                    {t('updates.otaActiveBadge')}
                   </span>
                 )}
               </div>
@@ -945,10 +935,10 @@ export function UpdatesView({
               >
                 <ArrowUpCircle className="w-3.5 h-3.5" />
                 {otaRunning
-                  ? 'Mengunduh Update…'
+                  ? t('updates.otaDownloadingBtn')
                   : otaCheckResult?.updateAvailable && otaCheckResult.latestVersion
-                    ? `Update Langsung v${otaCheckResult.latestVersion}`
-                    : 'Update Langsung di Aplikasi'}
+                    ? t('updates.otaApplyVerBtn', { ver: otaCheckResult.latestVersion })
+                    : t('updates.otaApplyAppBtn')}
               </button>
             ) : (
               <button
@@ -970,10 +960,10 @@ export function UpdatesView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-bold text-white">
-                  Update Langsung di Aplikasi
+                  {t('updates.otaPanelTitle')}
                 </div>
                 <p className="text-[11px] text-[#93a7cc] mt-0.5">
-                  Mengunduh data aplikasi terbaru langsung di Desktop tanpa instalasi ulang.
+                  {t('updates.otaPanelDesc')}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -982,7 +972,7 @@ export function UpdatesView({
                   onClick={() => setShowOtaOriginEditor((v) => !v)}
                   className="px-2.5 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] cursor-pointer"
                 >
-                  {showOtaOriginEditor ? 'Tutup URL' : 'Atur URL Server'}
+                  {showOtaOriginEditor ? t('updates.otaHideUrl') : t('updates.otaEditUrl')}
                 </button>
                 {otaState?.canRollback && (
                   <button
@@ -992,7 +982,7 @@ export function UpdatesView({
                     className="px-2.5 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    Versi Bawaan
+                    {t('updates.otaRollbackBtn')}
                   </button>
                 )}
               </div>
@@ -1005,7 +995,7 @@ export function UpdatesView({
                   disabled={otaRunning}
                   value={otaOriginInput}
                   onChange={(e) => setOtaOriginInput(e.target.value)}
-                  placeholder="https://nama-app.vercel.app (URL Server Aplikasi)"
+                  placeholder={t('updates.otaUrlPlaceholder')}
                   className="flex-1 min-w-[230px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-1.5 text-xs focus:border-[#ff6b00] focus-visible:outline-none"
                 />
                 <button
@@ -1014,7 +1004,7 @@ export function UpdatesView({
                   onClick={() => handleCheckDirectOta(otaOriginInput)}
                   className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  {otaChecking ? 'Memeriksa…' : 'Simpan & Cek'}
+                  {otaChecking ? t('updates.otaCheckingBtn') : t('updates.otaSaveCheckBtn')}
                 </button>
               </div>
             )}
@@ -1030,11 +1020,11 @@ export function UpdatesView({
                 <span>
                   {otaCheckResult.updateAvailable ? (
                     <>
-                      Data update siap diunduh langsung:{' '}
+                      {t('updates.otaReadyTitle')}{' '}
                       <strong className="font-mono text-[#c7ff55]">
                         v{otaCheckResult.latestVersion}
                       </strong>{' '}
-                      ({otaCheckResult.fileCount || 0} file
+                      ({t('updates.otaFilesCount', { count: otaCheckResult.fileCount || 0 })}
                       {otaCheckResult.totalBytes
                         ? ` · ${formatFileSize(otaCheckResult.totalBytes)}`
                         : ''}
@@ -1042,7 +1032,7 @@ export function UpdatesView({
                     </>
                   ) : (
                     <>
-                      Data aplikasi sudah sinkron dengan server (
+                      {t('updates.otaSynced')} (
                       <span className="font-mono text-white">v{otaCheckResult.latestVersion}</span>).
                     </>
                   )}
@@ -1053,7 +1043,7 @@ export function UpdatesView({
                     onClick={handleApplyDirectOta}
                     className="px-3 py-1 rounded bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-[11px] font-bold cursor-pointer"
                   >
-                    Unduh &amp; Terapkan Sekarang
+                    {t('updates.otaApplyNowBtn')}
                   </button>
                 )}
               </div>
@@ -1064,12 +1054,15 @@ export function UpdatesView({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#dce6f7]">
                   <span className="font-semibold">
                     {otaProgress.stage === 'checking'
-                      ? 'Membaca daftar data aplikasi…'
+                      ? t('updates.otaStageCheck')
                       : otaProgress.stage === 'verifying'
-                        ? 'Memverifikasi integritas SHA-256…'
+                        ? t('updates.otaStageVerify')
                         : otaProgress.stage === 'applying'
-                          ? 'Menerapkan pembaruan di dalam aplikasi…'
-                          : `Mengunduh data (${otaProgress.filesDone}/${otaProgress.filesTotal} file)…`}
+                          ? t('updates.otaStageApply')
+                          : t('updates.otaStageDl', {
+                              done: otaProgress.filesDone,
+                              total: otaProgress.filesTotal,
+                            })}
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-[#c7ff55]">
@@ -1085,7 +1078,7 @@ export function UpdatesView({
                       onClick={() => window.paijoDesktop?.cancelDirectAppUpdate?.()}
                       className="px-2 py-0.5 rounded bg-[#16264d] border border-[#2a4173] text-[10.5px] font-semibold text-white cursor-pointer"
                     >
-                      Batal
+                      {t('updates.cancelBtn')}
                     </button>
                   </div>
                 </div>
@@ -1239,7 +1232,7 @@ export function UpdatesView({
                   className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowUpCircle className="w-3.5 h-3.5" />
-                  <span>Update Langsung v{latestCloudPublished.version}</span>
+                  <span>{t('updates.otaApplyVerBtn', { ver: latestCloudPublished.version })}</span>
                 </button>
               )}
               {!isRunningDesktop && updateExeArtifacts.map((art) => (
@@ -1406,14 +1399,18 @@ export function UpdatesView({
               <div className="text-[11px] text-[#93a7cc]">{t('updates.firestoreStorage')}</div>
               <div className="text-xs font-bold text-white mt-0.5 truncate" title={firestoreDatabaseId}>
                 {firestoreStatus.offline
-                  ? 'Offline'
+                  ? t('updates.offline')
                   : firestoreStatus.reachable
                     ? t('updates.connected', { project: firestoreProjectId })
                     : t('updates.checking')}
               </div>
               <div className="text-[10.5px] text-[#c7ff55] font-mono truncate mt-0.5">
                 {t('updates.publishedCount', { count: publishedReleases.length })}
-                {isDeveloperAdmin ? ` · ${adminReleases.filter((r) => r.status === 'developing').length} draft` : ''}
+                {isDeveloperAdmin
+                  ? t('updates.draftCount', {
+                      count: adminReleases.filter((r) => r.status === 'developing').length,
+                    })
+                  : ''}
               </div>
             </div>
             <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3">
@@ -1437,7 +1434,7 @@ export function UpdatesView({
               <div className="text-xs font-bold text-white mt-0.5">
                 {versionInfo
                   ? versionInfo.ytDlpReady
-                    ? 'yt-dlp Ready'
+                    ? t('updates.ytDlpReady')
                     : t('updates.webUploadMode')
                   : t('updates.checking')}
               </div>
@@ -1596,9 +1593,9 @@ export function UpdatesView({
                   onChange={(e) => setBuildTarget(e.target.value)}
                   className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs"
                 >
-                  <option value="web">Web App (Studio)</option>
-                  <option value="desktop">Desktop App</option>
-                  <option value="fullstack">Fullstack Build</option>
+                  <option value="web">{t('updates.targetWeb')}</option>
+                  <option value="desktop">{t('updates.targetDesktop')}</option>
+                  <option value="fullstack">{t('updates.targetFullstack')}</option>
                 </select>
               </div>
             </div>
@@ -1622,7 +1619,7 @@ export function UpdatesView({
                   type="url"
                   value={packageUrl}
                   onChange={(e) => setPackageUrl(e.target.value)}
-                  placeholder="https://nama-app.vercel.app"
+                  placeholder="https://my-app.vercel.app"
                   className="w-full bg-[#070e20] text-white border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>
@@ -1735,10 +1732,10 @@ export function UpdatesView({
                                   setCloudError('');
                                   try {
                                     await publishAppReleaseInFirestore(rel.id);
-                                    setCloudNotice(`v${rel.version} published!`);
+                                    setCloudNotice(t('updates.publishDone', { ver: rel.version }));
                                   } catch (err) {
                                     setCloudError(
-                                      err instanceof Error ? err.message : 'Publish failed.'
+                                      err instanceof Error ? err.message : t('updates.publishFail')
                                     );
                                   }
                                 }}
@@ -1761,7 +1758,7 @@ export function UpdatesView({
                                 setPackageUrl(rel.packageUrl);
                                 setBuildTarget(rel.buildTarget);
                               }}
-                              title="Edit"
+                              title={t('updates.editTip')}
                               className="p-1.5 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] hover:text-white cursor-pointer"
                             >
                               <Pencil className="w-3 h-3" />
@@ -1772,14 +1769,14 @@ export function UpdatesView({
                                 setCloudError('');
                                 try {
                                   await deleteAppReleaseFromFirestore(rel.id);
-                                  setCloudNotice(`v${rel.version} deleted.`);
+                                  setCloudNotice(t('updates.deleteDone', { ver: rel.version }));
                                 } catch (err) {
                                   setCloudError(
-                                    err instanceof Error ? err.message : 'Delete failed.'
+                                    err instanceof Error ? err.message : t('updates.deleteFail')
                                   );
                                 }
                               }}
-                              title="Delete"
+                              title={t('updates.deleteTip')}
                               className="p-1.5 rounded bg-[#16264d] hover:bg-red-950/50 border border-[#2a4173] text-[#b8c7e3] hover:text-red-300 cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
@@ -1853,20 +1850,20 @@ export function UpdatesView({
         <section className="bg-[#101d3d] border border-[#1e3159] rounded-xl p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-white">{t('updates.changelogTitle')}</h2>
-            {CHANGELOG.length > 2 && (
+            {changelog.length > 2 && (
               <button
                 type="button"
                 onClick={() => setShowOlderChangelog((v) => !v)}
                 className="text-xs font-semibold text-[#c7ff55] hover:underline cursor-pointer"
               >
                 {showOlderChangelog
-                  ? 'Tampilkan Terbaru Saja'
-                  : `Lihat Semua (${CHANGELOG.length})`}
+                  ? t('updates.changelogLatestOnly')
+                  : t('updates.changelogSeeAll', { count: changelog.length })}
               </button>
             )}
           </div>
           <div className="divide-y divide-[#1e3159]">
-            {(showOlderChangelog ? CHANGELOG : CHANGELOG.slice(0, 2)).map((rel) => (
+            {(showOlderChangelog ? changelog : changelog.slice(0, 2)).map((rel) => (
               <article key={rel.version} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">

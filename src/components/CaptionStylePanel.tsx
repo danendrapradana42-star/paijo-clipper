@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookmarkPlus, Check, ChevronDown, ChevronUp, Film, X } from 'lucide-react';
 import { useTranslation } from '../i18n/LanguageContext';
+import type { TranslationKey } from '../i18n/translations';
 import type {
   CaptionSettings,
   CustomCaptionPreset,
@@ -108,6 +109,25 @@ export function CaptionStylePanel({
       ? [activeFont, ...filteredFonts]
       : filteredFonts;
 
+  const swatchTitle = (color: string) => {
+    switch (color.toLowerCase()) {
+      case '#c7ff55':
+        return t('swatch.lime');
+      case '#ffe45c':
+        return t('swatch.gold');
+      case '#38bdf8':
+        return t('swatch.cyan');
+      case '#ff6ad5':
+        return t('swatch.pink');
+      case '#ff5436':
+        return t('swatch.coral');
+      case '#ffffff':
+        return t('swatch.white');
+      default:
+        return color;
+    }
+  };
+
   const activeStyleMeta =
     STYLE_OPTIONS.find((s) => s.value === settings.style) || STYLE_OPTIONS[0];
 
@@ -142,13 +162,13 @@ export function CaptionStylePanel({
                     type="button"
                     onClick={() => onChange(preset.settings)}
                     className="px-2 py-1 text-[11px] font-semibold text-[#dce6f7] hover:bg-[#16264d] cursor-pointer"
-                    title={`Terapkan preset ${preset.name}`}
+                    title={t('style.presetApplyTitle', { name: preset.name })}
                   >
                     {preset.name}
                   </button>
                   <button
                     type="button"
-                    aria-label={`Hapus preset ${preset.name}`}
+                    aria-label={t('style.presetDeleteAria', { name: preset.name })}
                     onClick={() => deleteCustomPreset(preset.id)}
                     className="px-1.5 py-1 text-[#93a7cc] hover:text-red-300 hover:bg-[#16264d] border-l border-[#1e3159] cursor-pointer"
                   >
@@ -158,7 +178,7 @@ export function CaptionStylePanel({
               ))}
             </div>
           ) : (
-            <span className="text-[11px] text-[#8ca3cf]">Belum ada preset custom tersimpan.</span>
+            <span className="text-[11px] text-[#8ca3cf]">{t('style.noCustomPresets')}</span>
           )}
           <button
             type="button"
@@ -166,7 +186,7 @@ export function CaptionStylePanel({
             className="text-[11px] font-semibold text-[#c7ff55] hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
           >
             <BookmarkPlus className="w-3.5 h-3.5" />
-            <span>{showPresetSaver ? 'Tutup' : 'Simpan Preset Custom'}</span>
+            <span>{showPresetSaver ? t('style.closeBtn') : t('style.saveCustomPreset')}</span>
           </button>
         </div>
 
@@ -183,7 +203,7 @@ export function CaptionStylePanel({
                   saveCustomPreset();
                 }
               }}
-              placeholder="Nama preset custom (mis. Podcast Kuning)..."
+              placeholder={t('style.customPresetPlaceholder')}
               className="flex-1 min-w-[160px] bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-md px-2.5 py-1 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
             />
             <button
@@ -195,7 +215,7 @@ export function CaptionStylePanel({
               }}
               className="px-2.5 py-1 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[11px] font-bold text-[#070e20] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0"
             >
-              Simpan
+              {t('style.saveBtn')}
             </button>
           </div>
         )}
@@ -228,7 +248,9 @@ export function CaptionStylePanel({
                     : 'bg-[#0c1733] text-[#93a7cc] hover:text-white border border-[#1e3159]'
                 }`}
               >
-                {cat.label}
+                {cat.id === 'all'
+                  ? t('fontCat.all', { count: FONT_CATALOG.length })
+                  : t(`fontCat.${cat.id}`)}
               </button>
             ))}
           </div>
@@ -244,7 +266,7 @@ export function CaptionStylePanel({
             >
               {dropdownFonts.map((opt) => (
                 <option key={opt.id} value={opt.value}>
-                  {opt.label}
+                  {t(`fontTag.${opt.id}` as TranslationKey)}
                 </option>
               ))}
             </select>
@@ -259,7 +281,7 @@ export function CaptionStylePanel({
             >
               {STYLE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {t(`capStyle.${opt.value}.label`)}
                 </option>
               ))}
             </select>
@@ -271,10 +293,10 @@ export function CaptionStylePanel({
                   ? 'bg-[#16264d] border-[#c7ff55] text-[#c7ff55]'
                   : 'bg-[#0c1733] hover:bg-[#16264d] border-[#2a4173] text-[#e4ecfa]'
               }`}
-              title="Preview Video Semua Gaya Subtitle"
+              title={t('style.previewAllTitle')}
             >
               <Film className="w-3.5 h-3.5 text-[#ff8224]" />
-              <span>Preview ({STYLE_OPTIONS.length})</span>
+              <span>{t('style.previewBtn', { count: STYLE_OPTIONS.length })}</span>
               {showAllStyleVideos ? (
                 <ChevronUp className="w-3 h-3" />
               ) : (
@@ -286,13 +308,13 @@ export function CaptionStylePanel({
 
         <SubtitleStyleLiveCanvas
           settings={settings}
-          sampleLabel={`${activeStyleMeta.label} · ${activeStyleMeta.desc}`}
+          sampleLabel={`${t(`capStyle.${activeStyleMeta.value}.label`)} · ${t(`capStyle.${activeStyleMeta.value}.desc`)}`}
         />
 
         {showAllStyleVideos && (
           <div className="pt-1 space-y-1.5">
             <div className="text-[11px] text-[#93a7cc]">
-              Klik contoh video gaya subtitle di bawah untuk langsung menerapkannya:
+              {t('style.galleryInstruction')}
             </div>
             <SubtitleAllStylesGallery
               settings={settings}
@@ -340,9 +362,9 @@ export function CaptionStylePanel({
             onChange={(e) => onChange({ fontWeight: e.target.value as '700' | '800' | '900' })}
             className="w-full bg-[#0c1733] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-2 text-xs disabled:opacity-45"
           >
-            <option value="700">Bold (700)</option>
-            <option value="800">Extra Bold (800)</option>
-            <option value="900">Black (900)</option>
+            <option value="700">{t('style.weightBold')}</option>
+            <option value="800">{t('style.weightExtraBold')}</option>
+            <option value="900">{t('style.weightBlack')}</option>
           </select>
         </div>
       </div>
@@ -358,7 +380,7 @@ export function CaptionStylePanel({
                 <button
                   key={sw.color}
                   type="button"
-                  title={sw.title}
+                  title={swatchTitle(sw.color)}
                   onClick={() => onChange({ highlightColor: sw.color })}
                   className={`w-7 h-7 rounded-lg border-2 transition-transform cursor-pointer flex items-center justify-center ${
                     active ? 'border-white scale-110' : 'border-transparent'
@@ -394,7 +416,7 @@ export function CaptionStylePanel({
           </label>
           <label
             className="inline-flex items-center gap-2 text-xs font-semibold text-[#e4ecfa] cursor-pointer select-none"
-            title="Otomatis bedakan warna highlight saat pergantian pembicara atau jeda dialog >= 0.72 dtk"
+            title={t('style.dualSpeakerTip')}
           >
             <input
               type="checkbox"
@@ -406,7 +428,7 @@ export function CaptionStylePanel({
                 })
               }
             />
-            <span>2 Warna Pembicara</span>
+            <span>{t('style.dualSpeakerLabel')}</span>
           </label>
         </div>
       </div>
@@ -414,9 +436,9 @@ export function CaptionStylePanel({
       {settings.dualSpeakerColors && (
         <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <span className="text-xs font-semibold text-[#f1f5fc]">Warna Sorotan Pembicara ke-2</span>
+            <span className="text-xs font-semibold text-[#f1f5fc]">{t('style.speaker2Title')}</span>
             <p className="text-[11px] text-[#93a7cc]">
-              Berganti otomatis saat jeda dialog atau awalan [P1]/[P2].
+              {t('style.speaker2Desc')}
             </p>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -426,7 +448,7 @@ export function CaptionStylePanel({
                 <button
                   key={`sp2-${sw.color}`}
                   type="button"
-                  title={`Pembicara 2: ${sw.title}`}
+                  title={t('style.speaker2ColorTitle', { color: swatchTitle(sw.color) })}
                   onClick={() => onChange({ speaker2HighlightColor: sw.color })}
                   className={`w-6 h-6 rounded-md border-2 transition-transform cursor-pointer flex items-center justify-center ${
                     active2 ? 'border-white scale-110' : 'border-transparent'

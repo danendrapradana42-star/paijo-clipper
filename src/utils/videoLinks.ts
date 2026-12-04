@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type { AiAspectRatio } from '../types/clipper';
 
 export type VideoLinkPlatformId =
@@ -101,7 +102,7 @@ export function detectVideoPlatform(rawInput: string): ParsedVideoLink {
     rawUrl: trimmed,
     canonicalUrl: '',
     platform: 'other',
-    platformLabel: 'Link Video',
+    platformLabel: tActive('utils.canvasVideoFallback'),
     idHint: '',
     isDirectMedia: false,
     suggestedAspect: '9:16',
@@ -310,7 +311,7 @@ export function detectVideoPlatform(rawInput: string): ParsedVideoLink {
       rawUrl: trimmed,
       canonicalUrl: u.toString(),
       platform: 'direct',
-      platformLabel: 'Link Video Langsung',
+      platformLabel: tActive('utils.linkDirectLabel'),
       idHint: (parts[parts.length - 1] || 'video').replace(/\.[^.]+$/, '').slice(0, 32),
       isDirectMedia: true,
       suggestedAspect: '9:16',

@@ -10,6 +10,7 @@ import type {
   WatermarkSettings,
   YoutubePreviewInfo,
 } from '../types/clipper';
+import { tActive } from '../i18n/translations';
 import { DEFAULT_GAMING_SPLIT_CONFIG } from './clipTimeline';
 import { detectFaceBiasXSync, detectSpeakerSplitSync } from './faceAnalyzer';
 import { resolveCanvasFontString } from './fontCatalog';
@@ -291,12 +292,31 @@ export function drawCaption(
     remaining -= weights[i];
   }
 
+  const wordHighlight = settings.wordHighlight !== false;
   const mutedKey = mutedWords && mutedWords.length ? mutedWords.join(',') : '';
-  const cacheKey = (useCaps ? 'U:' : 'N:') + mutedKey + ':' + cue.text;
+  const cacheKey = (wordHighlight ? 'WH1:' : 'WH0:') + (useCaps ? 'U:' : 'N:') + mutedKey + ':' + cue.text;
+  const buildStaticLineChunks = (arr: string[]): string[][] => {
+    const out: string[][] = [];
+    let cur: string[] = [];
+    let curLen = 0;
+    for (const w of arr) {
+      if (cur.length >= 6 || (cur.length > 0 && curLen + w.length + 1 > 34)) {
+        out.push(cur);
+        cur = [w];
+        curLen = w.length;
+      } else {
+        cur.push(w);
+        curLen += w.length + 1;
+      }
+    }
+    if (cur.length) out.push(cur);
+    return out.length ? out : [arr];
+  };
   const chunks =
     cue._chunks && cue._chunksFor === cacheKey
       ? cue._chunks
-      : ((cue._chunksFor = cacheKey), (cue._chunks = chunkWords(words)));
+      : ((cue._chunksFor = cacheKey),
+        (cue._chunks = wordHighlight ? chunkWords(words) : buildStaticLineChunks(words)));
   let first = 0;
   let shown = chunks[chunks.length - 1];
   for (const ch of chunks) {
@@ -420,7 +440,7 @@ export function drawCaption(
   let x = boxX;
   shown.forEach((word, i) => {
     const wi = first + i;
-    const isActive = wi === active;
+    const isActive = wordHighlight && wi === active;
     const bw = boxWidths[i];
     const cx = x + bw / 2;
     if (style === 'pop') {
@@ -1092,11 +1112,11 @@ export function drawIdleCanvas(
     targetCtx.fillStyle = ytPreview.state === 'error' ? '#f87171' : '#ff6b00';
     targetCtx.font = `800 ${Math.max(16, Math.round(minDim * 0.03))}px "Plus Jakarta Sans", sans-serif`;
     targetCtx.textAlign = 'center';
-    targetCtx.fillText(`LINK ${platLabel} TERDETEKSI`, W / 2, H * 0.36);
+    targetCtx.fillText(tActive('utils.canvasLinkDetected', { platform: platLabel }), W / 2, H * 0.36);
 
     targetCtx.fillStyle = '#ffffff';
     targetCtx.font = `700 ${Math.max(18, Math.round(minDim * 0.036))}px "Plus Jakarta Sans", sans-serif`;
-    const titleWords = String(ytPreview.title || 'Video Link').split(/\s+/);
+    const titleWords = String(ytPreview.title || tActive('utils.canvasVideoFallback')).split(/\s+/);
     let line = '';
     const lines: string[] = [];
     for (const w of titleWords) {
@@ -1114,7 +1134,7 @@ export function drawIdleCanvas(
 
     targetCtx.fillStyle = '#93a7cc';
     targetCtx.font = `500 ${Math.max(14, Math.round(minDim * 0.025))}px "Plus Jakarta Sans", sans-serif`;
-    targetCtx.fillText('Import dari tab Link Video di Beranda atau unggah file lokal', W / 2, H * 0.65, W * 0.85);
+    targetCtx.fillText(tActive('utils.canvasImportHint'), W / 2, H * 0.65, W * 0.85);
   } else {
     const pad = Math.round(minDim * 0.05);
     const titlePx = Math.max(18, Math.round(minDim * 0.036));
@@ -1125,10 +1145,10 @@ export function drawIdleCanvas(
     targetCtx.fillStyle = '#cbd2de';
     targetCtx.font = `700 ${titlePx}px "Plus Jakarta Sans", sans-serif`;
     targetCtx.textAlign = 'center';
-    targetCtx.fillText(`Pratinjau Kanvas ${aspectLabel}`, W / 2, H * 0.47);
+    targetCtx.fillText(tActive('utils.canvasPreviewTitle', { ratio: aspectLabel }), W / 2, H * 0.47);
     targetCtx.fillStyle = '#8ca3cf';
     targetCtx.font = `500 ${subPx}px "Plus Jakarta Sans", sans-serif`;
-    targetCtx.fillText('Pilih file video di Beranda untuk memulai', W / 2, H * 0.53);
+    targetCtx.fillText(tActive('utils.canvasPickVideo'), W / 2, H * 0.53);
   }
   targetCtx.restore();
 }

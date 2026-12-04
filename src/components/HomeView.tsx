@@ -187,7 +187,7 @@ export function HomeView(props: HomeViewProps) {
             {/* Segmented Source Tabs */}
             <div
               role="tablist"
-              aria-label="Sumber Video"
+              aria-label={t('home.sourceAria')}
               className="grid grid-cols-2 bg-[#0a1329] border-b border-[#1e3159] p-1.5 gap-1.5"
             >
               <button
@@ -290,7 +290,7 @@ export function HomeView(props: HomeViewProps) {
                   <div className="pt-3.5 border-t border-[#1e3159] flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <select
-                        aria-label="Subtitle mode"
+                        aria-label={t('home.subModeAria')}
                         value={subtitleMode}
                         onChange={(e) => onChangeSubtitleMode(e.target.value as SubtitleMode)}
                         className="min-h-[44px] sm:min-h-[36px] bg-[#0c1733] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
@@ -351,7 +351,7 @@ export function HomeView(props: HomeViewProps) {
                           className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11.5px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                         >
                           <Clipboard className="w-3.5 h-3.5 text-[#c7ff55]" />
-                          Tempel
+                          {t('home.pasteBtn')}
                         </button>
                         {ytInput.trim() && !ytImporting && (
                           <button
@@ -361,17 +361,17 @@ export function HomeView(props: HomeViewProps) {
                               setThumbFailed(false);
                               onInspectYoutube('');
                             }}
-                            aria-label="Bersihkan link"
+                            aria-label={t('home.clearBtn')}
                             className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11.5px] font-semibold text-[#93a7cc] hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
                           >
                             <X className="w-3.5 h-3.5" />
-                            Bersihkan
+                            {t('home.clearBtn')}
                           </button>
                         )}
                       </div>
                       <span className="text-[11px] font-mono tabular-nums text-[#93a7cc]">
                         {detectedLinksCount > 0
-                          ? `${detectedLinksCount} link siap diproses`
+                          ? t('home.linksReady', { count: detectedLinksCount })
                           : 'YouTube · TikTok · Instagram · Facebook · X · Vimeo · MP4'}
                       </span>
                     </div>
@@ -405,7 +405,7 @@ export function HomeView(props: HomeViewProps) {
                           {ytPreview.channel}
                           {ytPreview.duration > 0 ? ` · ${formatClock(ytPreview.duration)}` : ''}
                           {ytPreview.aspectRatioHint ? ` · ${ytPreview.aspectRatioHint}` : ''}
-                          {ytPreview.subtitlesAvailable ? ' · Subtitle tersedia' : ''}
+                          {ytPreview.subtitlesAvailable ? ` · ${t('home.subsAvailable')}` : ''}
                           {ytPreview.canDownloadDirect ? ` · ${t('home.ytReady')}` : ` · ${t('home.ytMetaReady')}`}
                         </div>
                       </div>
@@ -416,7 +416,7 @@ export function HomeView(props: HomeViewProps) {
                     <div className="bg-[#0c1733] border border-[#ff6b00]/50 rounded-xl p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="text-[#f1f5fc] font-medium truncate">
-                          {linkImportProgress.stage || 'Mengunduh video…'}
+                          {linkImportProgress.stage || t('home.downloadingVideo')}
                         </span>
                         <div className="flex items-center gap-2.5 shrink-0">
                           {(linkImportProgress.speedText || linkImportProgress.etaText) && (
@@ -435,7 +435,7 @@ export function HomeView(props: HomeViewProps) {
                               onClick={onCancelLinkImport}
                               className="px-2 py-0.5 rounded-md bg-red-950/60 hover:bg-red-900/70 border border-red-500/40 text-[11px] font-semibold text-red-200 cursor-pointer"
                             >
-                              Batalkan
+                              {t('home.cancelBtn')}
                             </button>
                           )}
                         </div>
@@ -472,14 +472,14 @@ export function HomeView(props: HomeViewProps) {
                         className="inline-flex items-center gap-1.5 font-medium text-[#93a7cc] hover:text-white cursor-pointer transition-colors"
                       >
                         <Cookie className="w-3.5 h-3.5 text-[#ff8224]" />
-                        <span>Cookies YouTube (.txt)</span>
+                        <span>{t('home.cookiesTitle')}</span>
                         {youtubeCookiesStatus?.configured && (
                           <span className="font-mono text-[10.5px] text-[#c7ff55]">
-                            · Aktif ({youtubeCookiesStatus.lineCount} baris)
+                            {t('home.cookiesActiveLines', { count: youtubeCookiesStatus.lineCount })}
                           </span>
                         )}
                         <span className="text-[#8ca3cf] underline underline-offset-2 ml-0.5">
-                          {cookiesDrawerOpen ? 'Tutup' : 'Atur'}
+                          {cookiesDrawerOpen ? t('home.cookiesClose') : t('home.cookiesOpen')}
                         </span>
                       </button>
 
@@ -493,7 +493,7 @@ export function HomeView(props: HomeViewProps) {
                             try {
                               await onClearYoutubeCookies();
                               setCookiesDraft('');
-                              setCookiesNotice('Cookies dihapus.');
+                              setCookiesNotice(t('home.cookiesDeleted'));
                             } catch (e) {
                               setCookiesNotice(e instanceof Error ? e.message : String(e));
                             } finally {
@@ -502,7 +502,7 @@ export function HomeView(props: HomeViewProps) {
                           }}
                           className="text-[11px] font-medium text-[#93a7cc] hover:text-red-300 cursor-pointer"
                         >
-                          Hapus cookies
+                          {t('home.cookiesClearBtn')}
                         </button>
                       )}
                     </div>
@@ -510,7 +510,7 @@ export function HomeView(props: HomeViewProps) {
                     {cookiesDrawerOpen && (
                       <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl p-3 space-y-2">
                         <p className="text-[11px] text-[#93a7cc]">
-                          Unggah file <code className="text-[#dce6f7]">cookies.txt</code> (format Netscape) jika unduhan YouTube terkena batas umur atau error 403 / Sign-in required.
+                          {t('home.cookiesNetscapeHint')}
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
                           <input
@@ -528,7 +528,7 @@ export function HomeView(props: HomeViewProps) {
                                 const txt = await f.text();
                                 setCookiesDraft(txt);
                                 await onSaveYoutubeCookies(txt);
-                                setCookiesNotice('File cookies.txt berhasil disimpan untuk yt-dlp.');
+                                setCookiesNotice(t('home.cookiesFileSaved'));
                               } catch (err) {
                                 setCookiesNotice(err instanceof Error ? err.message : String(err));
                               } finally {
@@ -543,14 +543,14 @@ export function HomeView(props: HomeViewProps) {
                             className="px-2.5 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <Upload className="w-3.5 h-3.5 text-[#c7ff55]" />
-                            Pilih File cookies.txt
+                            {t('home.pickCookiesBtn')}
                           </button>
                         </div>
                         <textarea
                           rows={3}
                           value={cookiesDraft}
                           onChange={(e) => setCookiesDraft(e.target.value)}
-                          placeholder="# Netscape HTTP Cookie File (opsional tempel isi cookies.txt di sini)..."
+                          placeholder={t('home.cookiesTextareaPh')}
                           className="w-full bg-[#070e20] text-[#dce6f7] border border-[#2a4173] rounded-lg p-2 font-mono text-[11px] focus:border-[#ff6b00] focus-visible:outline-none"
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -564,7 +564,7 @@ export function HomeView(props: HomeViewProps) {
                               setCookiesNotice('');
                               try {
                                 await onSaveYoutubeCookies(cookiesDraft);
-                                setCookiesNotice('Cookies berhasil disimpan.');
+                                setCookiesNotice(t('home.cookiesSavedSimple'));
                               } catch (err) {
                                 setCookiesNotice(err instanceof Error ? err.message : String(err));
                               } finally {
@@ -573,7 +573,7 @@ export function HomeView(props: HomeViewProps) {
                             }}
                             className="px-3 py-1 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-45 text-[#070e20] text-[11px] font-bold cursor-pointer disabled:cursor-not-allowed"
                           >
-                            Simpan Cookies
+                            {t('home.cookiesSaveBtn')}
                           </button>
                         </div>
                       </div>
@@ -583,7 +583,7 @@ export function HomeView(props: HomeViewProps) {
                   <div className="pt-3 border-t border-[#1e3159] flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <select
-                        aria-label="Kualitas Video Link"
+                        aria-label={t('home.qualityAria')}
                         value={ytQuality}
                         disabled={ytImporting}
                         onChange={(e) => setYtQuality(e.target.value)}
@@ -596,7 +596,7 @@ export function HomeView(props: HomeViewProps) {
 
                       {linkEngineReady ? (
                         <span className="text-[11px] font-mono text-[#c7ff55]">
-                          Engine Link: Siap · {t('home.ytTargetInfo', { range: clipLengthRange })}
+                          {t('home.linkEngineReady')} · {t('home.ytTargetInfo', { range: clipLengthRange })}
                         </span>
                       ) : !linkEngineServerless && onInstallLinkEngine ? (
                         <button
@@ -606,7 +606,7 @@ export function HomeView(props: HomeViewProps) {
                           className="min-h-[44px] sm:min-h-[34px] px-2.5 py-1 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11.5px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                         >
                           <Download className="w-3.5 h-3.5 text-[#ff6b00]" />
-                          {linkEngineInstalling ? 'Memasang Engine…' : 'Pasang Engine Link'}
+                          {linkEngineInstalling ? t('home.installingEngine') : t('home.installLinkEngine')}
                         </button>
                       ) : (
                         <span className="text-xs font-mono tabular-nums text-[#93a7cc]">
@@ -623,7 +623,7 @@ export function HomeView(props: HomeViewProps) {
                         className="min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] disabled:opacity-40 border border-[#2a4173] text-xs font-semibold text-[#f1f5fc] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed transition-colors"
                       >
                         <ListPlus className="w-3.5 h-3.5 text-[#c7ff55]" />
-                        + Antrean Batch
+                        {t('home.addToBatch')}
                       </button>
                       <button
                         type="button"
@@ -639,7 +639,7 @@ export function HomeView(props: HomeViewProps) {
                       >
                         <ArrowUp className="w-3.5 h-3.5 stroke-[2.5]" />
                         {detectedLinksCount > 1
-                          ? `Import ${detectedLinksCount} Link`
+                          ? t('home.importLinksCount', { count: detectedLinksCount })
                           : t('home.ytImportTitle')}
                       </button>
                     </div>
@@ -701,7 +701,7 @@ export function HomeView(props: HomeViewProps) {
 
             <div className="pt-3 border-t border-[#1e3159] space-y-3">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-[#93a7cc] font-medium">Mode Subtitle Cepat</span>
+                <span className="text-[#93a7cc] font-medium">{t('home.fastSubMode')}</span>
                 <button
                   type="button"
                   onClick={() => onChangeSubtitleMode(subtitleMode === 'none' ? 'auto' : 'none')}
@@ -727,7 +727,7 @@ export function HomeView(props: HomeViewProps) {
                       {t('home.tabAiVideo')}
                     </div>
                     <div className="text-[11px] text-[#93a7cc] truncate">
-                      Naskah, gambar adegan &amp; voice AI
+                      {t('home.aiVideoShortDesc')}
                     </div>
                   </div>
                 </div>

@@ -9,6 +9,8 @@ import {
   Scissors,
   ShieldCheck,
 } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
+import type { TranslationKey } from '../i18n/translations';
 import { getProviderPreset, useByokAiConfig } from '../utils/byokStore';
 import {
   DESKTOP_CLOUD_UPDATED_EVENT,
@@ -28,8 +30,8 @@ interface ApiKeysViewProps {
   onOpenStudio: () => void;
 }
 
-function formatInt(n: number): string {
-  return Math.max(0, Math.round(n)).toLocaleString('id-ID');
+function formatInt(n: number, bcp47: string): string {
+  return Math.max(0, Math.round(n)).toLocaleString(bcp47);
 }
 
 export function ApiKeysView({
@@ -37,6 +39,7 @@ export function ApiKeysView({
   onOpenAiVideo,
   onOpenStudio,
 }: ApiKeysViewProps) {
+  const { t, bcp47 } = useTranslation();
   const isDesktop = isDesktopRuntime();
   const byokConfig = useByokAiConfig();
   const [localStatus, setLocalStatus] = useState<LocalAiRuntimeReport | null>(null);
@@ -92,25 +95,27 @@ export function ApiKeysView({
         ? cloudConfig.provider
         : 'server_default';
   const activePreset = getProviderPreset(activeProviderId);
+  const activePresetLabel = t(`byok.preset.${activePreset.id}.label` as TranslationKey);
+  const activePresetShortLabel = t(`byok.preset.${activePreset.id}.shortLabel` as TranslationKey);
 
   const ledger = cloudConfig?.tokenLedger;
 
   const optimalLocalSummary = (() => {
-    if (!localStatus) return 'Ollama / LM Studio / Built-in AI + VoiceStudio / OS Speech';
+    if (!localStatus) return t('apikeys.localModelFallback');
     const scriptLabel =
       localStatus.recommendedScriptEngine === 'local_openai' && localStatus.openaiLocal.models[0]
-        ? `LLM Mandiri (${localStatus.openaiLocal.models[0]})`
+        ? `${t('ai.localStandaloneLabel')} (${localStatus.openaiLocal.models[0]})`
         : localStatus.recommendedScriptEngine === 'local_ollama' && localStatus.ollama.models[0]
           ? `Ollama (${localStatus.ollama.models[0]})`
           : localStatus.recommendedScriptEngine === 'local_openai'
-            ? 'LM Studio / OpenAI Lokal'
-            : 'Built-in Story AI Desktop';
+            ? t('ai.engineLocalOpenAi')
+            : t('apikeys.builtinLocal');
     const voiceLabel =
       localStatus.recommendedVoiceEngine === 'local_voicestudio'
-        ? 'VoiceStudio Lokal'
+        ? t('apikeys.voiceStudioLocal')
         : localStatus.localTts.osSpeechAvailable
-          ? 'OS Speech Lokal'
-          : 'Cadence Narator Lokal';
+          ? t('apikeys.osSpeechLocal')
+          : t('apikeys.cadenceNarrator');
     return `${scriptLabel} + ${voiceLabel}`;
   })();
 
@@ -119,9 +124,9 @@ export function ApiKeysView({
     try {
       const updated = await resetDesktopTokenLedger();
       setCloudConfig(updated);
-      onStatusMessage('Monitor token AI Cloud berhasil direset.');
+      onStatusMessage(t('apikeys.tokenResetOk'));
     } catch (err) {
-      onStatusMessage(err instanceof Error ? err.message : 'Gagal mereset token.');
+      onStatusMessage(err instanceof Error ? err.message : t('apikeys.tokenResetFail'));
     } finally {
       setResettingTokens(false);
     }
@@ -134,12 +139,10 @@ export function ApiKeysView({
         <div>
           <h1 className="text-xl font-bold text-white flex items-center gap-2">
             <KeyRound className="w-5 h-5 text-[#ff6b00]" />
-            Kunci API AI &amp; Mode Eksekusi
+            {t('apikeys.title')}
           </h1>
           <p className="text-xs text-[#93a7cc] mt-1">
-            {isDesktop
-              ? 'Tanpa API Key, Desktop otomatis memakai AI Lokal Optimal (0 token). Isi API Key untuk memakai platform Cloud pilihan Anda.'
-              : 'Isi API Key pribadi untuk memilih platform AI pilihan Anda (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, atau Custom).'}
+            {isDesktop ? t('apikeys.subtitleDesktop') : t('apikeys.subtitleWeb')}
           </p>
         </div>
 
@@ -152,7 +155,7 @@ export function ApiKeysView({
               className="min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              Segarkan Status
+              {t('apikeys.refreshStatus')}
             </button>
           )}
           <button
@@ -161,7 +164,7 @@ export function ApiKeysView({
             className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Scissors className="w-3.5 h-3.5 text-[#c7ff55]" />
-            Studio Klip
+            {t('apikeys.studioClip')}
           </button>
           <button
             type="button"
@@ -169,7 +172,7 @@ export function ApiKeysView({
             className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Clapperboard className="w-3.5 h-3.5" />
-            Video AI
+            {t('apikeys.videoAi')}
           </button>
         </div>
       </div>
@@ -186,17 +189,21 @@ export function ApiKeysView({
             <div>
               <div className="text-sm font-bold text-white">
                 {hasActiveUserKey
-                  ? `Mode Aktif: Platform API Key (${activePreset.label})`
+                  ? t('apikeys.modeActiveKey', { label: activePresetLabel })
                   : isDesktop
-                    ? 'Mode Aktif: AI Lokal Optimal (Tanpa API Key)'
-                    : 'Mode Aktif: Default Server (Belum Ada Key Pribadi)'}
+                    ? t('apikeys.modeActiveLocal')
+                    : t('apikeys.modeActiveServer')}
               </div>
               <div className="text-xs text-[#93a7cc] mt-0.5">
                 {hasActiveUserKey
-                  ? `Pemrosesan Naskah, Gambar Adegan, Sorotan Viral${activePreset.capabilities.transcribe ? ', Transkrip Audio' : ''}${activePreset.capabilities.tts ? ', dan Suara TTS' : ''} memakai kunci ${activePreset.shortLabel}.`
+                  ? t('apikeys.descActiveKey', {
+                      stt: activePreset.capabilities.transcribe ? `, ${t('byok.capTranscribe')}` : '',
+                      tts: activePreset.capabilities.tts ? `, ${t('byok.capTts')}` : '',
+                      provider: activePresetShortLabel,
+                    })
                   : isDesktop
-                    ? `Mesin terpilih: ${optimalLocalSummary} · 0 token`
-                    : 'Masukkan API Key pribadi pada kotak di bawah untuk memproses dengan akun AI Anda sendiri.'}
+                    ? t('apikeys.descActiveLocal', { summary: optimalLocalSummary })
+                    : t('apikeys.descActiveServer')}
               </div>
             </div>
           </div>
@@ -207,68 +214,68 @@ export function ApiKeysView({
             }`}
           >
             {hasActiveUserKey
-              ? `${activePreset.shortLabel} Aktif`
+              ? t('apikeys.badgeActiveKey', { provider: activePresetShortLabel })
               : isDesktop
-                ? 'Lokal Optimal · 0 Token'
-                : 'Belum Diatur'}
+                ? t('apikeys.badgeLocalOptimal')
+                : t('apikeys.badgeNotSet')}
           </div>
         </div>
 
         {/* Clean Unboxed Routing Matrix */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-[#1e3159]">
           <div className="space-y-0.5">
-            <div className="text-[11px] font-medium text-[#93a7cc]">Naskah &amp; Sorotan</div>
+            <div className="text-[11px] font-medium text-[#93a7cc]">{t('apikeys.matrixScript')}</div>
             <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey
-                ? activePreset.shortLabel
+                ? activePresetShortLabel
                 : isDesktop
                   ? localStatus?.openaiLocal.available && localStatus.openaiLocal.models[0]
-                    ? `LLM Mandiri (${localStatus.openaiLocal.models[0]})`
+                    ? `${t('ai.localStandaloneLabel')} (${localStatus.openaiLocal.models[0]})`
                     : localStatus?.ollama.available && localStatus.ollama.models.length > 0
                       ? `Ollama (${localStatus.ollama.models[0]})`
                       : localStatus?.openaiLocal.available
-                        ? 'LM Studio / Lokal'
-                        : 'Built-in Local AI'
-                  : 'Default Server'}
+                        ? t('ai.engineLocalOpenAi')
+                        : t('apikeys.builtinLocal')
+                  : t('apikeys.defaultServer')}
             </div>
           </div>
 
           <div className="space-y-0.5">
-            <div className="text-[11px] font-medium text-[#93a7cc]">Gambar Adegan</div>
+            <div className="text-[11px] font-medium text-[#93a7cc]">{t('apikeys.matrixImage')}</div>
             <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey
                 ? activeProviderId === 'openai' || activeProviderId === 'xai'
-                  ? `${activePreset.shortLabel} Raster`
-                  : `${activePreset.shortLabel} Vector + Studio Art`
-                : 'Studio Art / SD Lokal'}
+                  ? t('apikeys.rasterSuffix', { provider: activePresetShortLabel })
+                  : t('apikeys.vectorArtSuffix', { provider: activePresetShortLabel })
+                : t('apikeys.localArtSd')}
             </div>
           </div>
 
           <div className="space-y-0.5">
-            <div className="text-[11px] font-medium text-[#93a7cc]">Suara Narasi (TTS)</div>
+            <div className="text-[11px] font-medium text-[#93a7cc]">{t('apikeys.matrixTts')}</div>
             <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey && activePreset.capabilities.tts
-                ? `${activePreset.shortLabel} Cloud TTS`
+                ? `${activePresetShortLabel} Cloud TTS`
                 : isDesktop
                   ? localStatus?.localTts.voiceStudioAvailable
-                    ? 'VoiceStudio Lokal'
+                    ? t('apikeys.voiceStudioLocal')
                     : localStatus?.localTts.osSpeechAvailable
-                      ? 'OS Speech Lokal'
-                      : 'Cadence Narator'
-                  : 'Butuh Gemini / OpenAI'}
+                      ? t('apikeys.osSpeechLocal')
+                      : t('apikeys.cadenceNarrator')
+                  : t('apikeys.needTtsProvider')}
             </div>
           </div>
 
           <div className="space-y-0.5">
-            <div className="text-[11px] font-medium text-[#93a7cc]">Transkrip Audio (STT)</div>
+            <div className="text-[11px] font-medium text-[#93a7cc]">{t('apikeys.matrixStt')}</div>
             <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey && activePreset.capabilities.transcribe
-                ? `${activePreset.shortLabel} STT`
+                ? `${activePresetShortLabel} STT`
                 : isDesktop
                   ? localStatus?.binaries.whisper.available
                     ? `Whisper (${localStatus.binaries.whisper.binaryName || 'CLI'})`
-                    : 'Whisper / Import SRT'
-                  : 'Butuh Gemini / OpenAI / Groq'}
+                    : t('apikeys.whisperOrSrt')
+                  : t('apikeys.needSttProvider')}
             </div>
           </div>
         </div>
@@ -286,16 +293,8 @@ export function ApiKeysView({
       {/* Main Multi-Provider API Key Input Box */}
       <AiApiKeyBox
         defaultOpen
-        title={
-          isDesktop
-            ? 'API Key AI Desktop (Opsional · Terenkripsi Vault)'
-            : 'API Key AI Pribadi (Multi-Provider)'
-        }
-        subtitle={
-          isDesktop
-            ? 'Isi API Key hanya jika ingin memakai platform Cloud (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, Custom). Kosongkan untuk kembali ke AI Lokal Optimal.'
-            : 'Masukkan API Key platform AI pilihan Anda. Kunci di Web hanya disimpan di memori tab aktif.'
-        }
+        title={isDesktop ? t('apikeys.boxTitleDesktop') : t('apikeys.boxTitleWeb')}
+        subtitle={isDesktop ? t('apikeys.boxSubDesktop') : t('apikeys.boxSubWeb')}
         onStatusMessage={onStatusMessage}
         onDesktopCloudUpdated={(updated) => {
           setCloudConfig(updated);
@@ -309,9 +308,7 @@ export function ApiKeysView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-[#c7ff55]" />
-              <h2 className="text-sm font-bold text-white">
-                Monitor Token API Key
-              </h2>
+              <h2 className="text-sm font-bold text-white">{t('apikeys.tokenTitle')}</h2>
             </div>
             <button
               type="button"
@@ -320,38 +317,48 @@ export function ApiKeysView({
               className="px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Reset Hitungan
+              {t('apikeys.tokenResetBtn')}
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#1e3159] font-mono tabular-nums text-xs">
             <div className="space-y-1">
-              <div className="text-[11px] font-sans font-semibold text-[#93a7cc]">Sesi Aktif</div>
+              <div className="text-[11px] font-sans font-semibold text-[#93a7cc]">
+                {t('apikeys.tokenSession')}
+              </div>
               <div className="text-base font-bold text-white">
-                {formatInt(ledger?.session.totalTokens ?? 0)} token
+                {t('apikeys.tokenCount', { count: formatInt(ledger?.session.totalTokens ?? 0, bcp47) })}
               </div>
               <div className="text-[11px] text-[#93a7cc]">
-                In {formatInt(ledger?.session.promptTokens ?? 0)} · Out{' '}
-                {formatInt(ledger?.session.outputTokens ?? 0)} · {ledger?.session.requests ?? 0} permintaan
+                {t('apikeys.tokenReqCount', {
+                  inTok: formatInt(ledger?.session.promptTokens ?? 0, bcp47),
+                  outTok: formatInt(ledger?.session.outputTokens ?? 0, bcp47),
+                  reqs: ledger?.session.requests ?? 0,
+                })}
               </div>
             </div>
             <div className="space-y-1">
               <div className="text-[11px] font-sans font-semibold text-[#93a7cc]">
-                Akumulasi Perangkat
+                {t('apikeys.tokenLifetime')}
               </div>
               <div className="text-base font-bold text-[#c7ff55]">
-                {formatInt(ledger?.lifetime.totalTokens ?? 0)} token
+                {t('apikeys.tokenCount', { count: formatInt(ledger?.lifetime.totalTokens ?? 0, bcp47) })}
               </div>
               <div className="text-[11px] text-[#93a7cc]">
-                In {formatInt(ledger?.lifetime.promptTokens ?? 0)} · Out{' '}
-                {formatInt(ledger?.lifetime.outputTokens ?? 0)} · {ledger?.lifetime.requests ?? 0} permintaan
+                {t('apikeys.tokenReqCount', {
+                  inTok: formatInt(ledger?.lifetime.promptTokens ?? 0, bcp47),
+                  outTok: formatInt(ledger?.lifetime.outputTokens ?? 0, bcp47),
+                  reqs: ledger?.lifetime.requests ?? 0,
+                })}
               </div>
             </div>
           </div>
 
           {ledger && ledger.recent.length > 0 ? (
             <div className="pt-3 border-t border-[#1e3159] space-y-1.5">
-              <div className="text-[11px] font-semibold text-[#93a7cc]">Riwayat Terbaru</div>
+              <div className="text-[11px] font-semibold text-[#93a7cc]">
+                {t('apikeys.tokenRecent')}
+              </div>
               {ledger.recent.slice(0, 5).map((item) => (
                 <div
                   key={item.id}
@@ -361,15 +368,13 @@ export function ApiKeysView({
                     {item.feature} · {item.model}
                   </span>
                   <span className="shrink-0 text-[#c7ff55] font-semibold">
-                    +{formatInt(item.totalTokens)} tok
+                    {t('apikeys.tokenTokShort', { count: formatInt(item.totalTokens, bcp47) })}
                   </span>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="text-xs text-[#93a7cc]">
-              Belum ada pemakaian token API Cloud. Saat memakai AI Lokal Optimal, pemakaian tetap 0 token.
-            </div>
+            <div className="text-xs text-[#93a7cc]">{t('apikeys.tokenEmpty')}</div>
           )}
         </section>
       )}

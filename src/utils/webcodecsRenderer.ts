@@ -1,4 +1,5 @@
 import { ArrayBufferTarget as Mp4ArrayBufferTarget, Muxer as Mp4Muxer } from 'mp4-muxer';
+import { tActive } from '../i18n/translations';
 import { ArrayBufferTarget as WebmArrayBufferTarget, Muxer as WebmMuxer } from 'webm-muxer';
 import type {
   AiAspectRatio,
@@ -275,10 +276,10 @@ export async function renderAiVideoWebCodecs(params: {
 
   const totalSec = timeline[timeline.length - 1]?.endSec || 0;
   if (!timeline.length || totalSec <= 0) {
-    throw new Error('Timeline video AI kosong.');
+    throw new Error(tActive('utils.pipeTimelineEmpty'));
   }
   if (!isWebCodecsRenderSupported()) {
-    throw new Error('Browser tidak mendukung WebCodecs VideoEncoder.');
+    throw new Error(tActive('utils.webcodecsUnsupported'));
   }
 
   const fps = 30;
@@ -287,7 +288,7 @@ export async function renderAiVideoWebCodecs(params: {
   const H = spec.height;
   const codecCfg = await pickSupportedVideoConfig(exportFormat, W, H, fps);
   if (!codecCfg) {
-    throw new Error('Codec WebCodecs MP4/WebM tidak tersedia pada perangkat ini.');
+    throw new Error(tActive('utils.webcodecsUnavailable'));
   }
 
   const startedAt = performance.now();
@@ -298,7 +299,7 @@ export async function renderAiVideoWebCodecs(params: {
     enhanceAudio,
     sampleRate: 48000,
   });
-  if (signal.aborted) throw new Error('Render video AI dibatalkan.');
+  if (signal.aborted) throw new Error(tActive('utils.pipeRenderCancelled'));
 
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -386,7 +387,7 @@ export async function renderAiVideoWebCodecs(params: {
 
     for (let f = 0; f < totalFrames; f++) {
       if (signal.aborted) {
-        throw new Error('Render video AI dibatalkan.');
+        throw new Error(tActive('utils.pipeRenderCancelled'));
       }
       if (encodeError) throw encodeError;
 
@@ -406,7 +407,7 @@ export async function renderAiVideoWebCodecs(params: {
       vf.close();
 
       while (videoEncoder.encodeQueueSize > 8) {
-        if (signal.aborted) throw new Error('Render video AI dibatalkan.');
+        if (signal.aborted) throw new Error(tActive('utils.pipeRenderCancelled'));
         await new Promise((r) => setTimeout(r, 1));
       }
 

@@ -11,6 +11,7 @@ import {
   getFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { tActive } from '../i18n/translations';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -80,7 +81,7 @@ export async function testFirestoreConnection(): Promise<{
 }> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-    return { reachable: true, offline: false, message: 'Firestore terhubung' };
+    return { reachable: true, offline: false, message: tActive('utils.fbConnected') };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     if (msg.includes('the client is offline')) {
@@ -88,11 +89,11 @@ export async function testFirestoreConnection(): Promise<{
       return {
         reachable: false,
         offline: true,
-        message: 'Klien offline. Periksa konfigurasi Firebase.',
+        message: tActive('utils.fbOffline'),
       };
     }
     // Permission denied / not found from server still confirms server reachability
-    return { reachable: true, offline: false, message: 'Firestore terhubung' };
+    return { reachable: true, offline: false, message: tActive('utils.fbConnected') };
   }
 }
 

@@ -8,6 +8,17 @@ const execFileAsync = promisify(execFile);
 
 export type RamCapPercent = 80 | 85 | 90 | 100;
 
+export type GpuComputeBackend = 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'opencl' | 'cpu';
+
+export type GpuArchitecture =
+  | 'nvidia-cuda'
+  | 'amd-rdna-rocm'
+  | 'intel-arc-xe'
+  | 'apple-metal'
+  | 'arm-adreno-mali'
+  | 'generic-vulkan'
+  | 'cpu-integrated';
+
 export interface GpuDeviceInfo {
   name: string;
   vramMb: number;
@@ -15,6 +26,9 @@ export interface GpuDeviceInfo {
   vendor: 'nvidia' | 'amd' | 'intel' | 'apple' | 'other';
   dedicated: boolean;
   driverVersion?: string;
+  architecture?: GpuArchitecture;
+  supportedBackends?: GpuComputeBackend[];
+  unifiedMemory?: boolean;
 }
 
 export interface DesktopHardwareProfile {
@@ -33,6 +47,8 @@ export interface DesktopHardwareProfile {
   gpus: GpuDeviceInfo[];
   primaryGpuName: string;
   primaryGpuVendor: GpuDeviceInfo['vendor'];
+  primaryGpuArchitecture?: GpuArchitecture;
+  supportedGpuBackends?: GpuComputeBackend[];
   vramMb: number;
   vramGb: number;
   hasDedicatedGpu: boolean;
@@ -109,6 +125,8 @@ export interface ResourceBudget {
   maxSafeThreads: number;
   recommendedNumCtx: number;
   recommendedNumGpu: number;
+  preferredGpuBackend: GpuComputeBackend;
+  gpuExecutionMode: 'gpu_full' | 'gpu_hybrid' | 'cpu_only';
   recommendedMaxOutputTokens: number;
   keepAlive: string;
   isOverRamCap: boolean;
@@ -308,17 +326,72 @@ export function normalizeRamCapPct(raw: unknown): RamCapPercent {
   return 85;
 }
 
-function classifyGpuVendor(name: string): GpuDeviceInfo['vendor'] {
+export function classifyGpuVendor(name: string): GpuDeviceInfo['vendor'] {
   const lower = name.toLowerCase();
   if (/nvidia|geforce|rtx|gtx|quadro|tesla/i.test(lower)) return 'nvidia';
-  if (/amd|radeon|ryzen|vega/i.test(lower)) return 'amd';
-  if (/intel|uhd|iris|arc/i.test(lower)) return 'intel';
-  if (/apple|m1|m2|m3|m4/i.test(lower)) return 'apple';
+  if (/amd|radeon|ryzen|vega|rdna/i.test(lower)) return 'amd';
+  if (/intel|uhd|iris|arc|xe\b/i.test(lower)) return 'intel';
+  if (/apple|m1|m2|m3|m4|m5/i.test(lower)) return 'apple';
   return 'other';
 }
 
+export function inferGpuArchitectureAndBackends(params: {
+  name: string;
+  vendor: GpuDeviceInfo['vendor'];
+  platform?: string;
+  arch?: string;
+  unifiedMemory?: boolean;
+}): { architecture: GpuArchitecture; supportedBackends: GpuComputeBackend[] } {
+  const plat = params.platform || process.platform;
+  const cpuArch = params.arch || process.arch;
+  const lower = params.name.toLowerCase();
+
+  if (params.vendor === 'apple' || (plat === 'darwin' && cpuArch === 'arm64')) {
+    return {
+      architecture: 'apple-metal',
+      supportedBackends: ['metal', 'cpu'],
+    };
+  }
+  if (params.vendor === 'nvidia') {
+    return {
+      architecture: 'nvidia-cuda',
+      supportedBackends: plat === 'darwin' ? ['vulkan', 'cpu'] : ['cuda', 'vulkan', 'cpu'],
+    };
+  }
+  if (params.vendor === 'amd') {
+    const hasRocm =
+      plat === 'linux' ||
+      /rx\s*(6|7|9)\d{3}|radeon\s*pro|vega|rdna|instinct/i.test(lower);
+    return {
+      architecture: 'amd-rdna-rocm',
+      supportedBackends:
+        plat === 'darwin'
+          ? ['metal', 'vulkan', 'cpu']
+          : hasRocm && plat === 'linux'
+            ? ['vulkan', 'rocm', 'cpu']
+            : ['vulkan', 'rocm', 'cpu'],
+    };
+  }
+  if (params.vendor === 'intel') {
+    return {
+      architecture: 'intel-arc-xe',
+      supportedBackends: plat === 'darwin' ? ['metal', 'cpu'] : ['vulkan', 'cpu'],
+    };
+  }
+  if (/adreno|mali|snapdragon|qualcomm|powervr/i.test(lower) || cpuArch === 'arm64') {
+    return {
+      architecture: 'arm-adreno-mali',
+      supportedBackends: plat === 'win32' ? ['opencl', 'vulkan', 'cpu'] : ['vulkan', 'opencl', 'cpu'],
+    };
+  }
+  return {
+    architecture: params.unifiedMemory ? 'generic-vulkan' : 'cpu-integrated',
+    supportedBackends: ['vulkan', 'cpu'],
+  };
+}
+
 function isVirtualOrBasicDisplayAdapter(name: string): boolean {
-  return /microsoft basic display|virtual desktop|parsec|spacedesk|remote display|citrix|vmware svga/i.test(
+  return /microsoft basic display|virtual desktop|parsec|spacedesk|remote display|citrix|vmware svga|qxl|bochs/i.test(
     name
   );
 }
@@ -327,7 +400,34 @@ async function detectGpus(): Promise<GpuDeviceInfo[]> {
   if (process.env.VERCEL) return [];
   const gpus: GpuDeviceInfo[] = [];
 
-  // 1. Try nvidia-smi first (reports exact VRAM even > 4 GB on Windows)
+  const pushUniqueGpu = (gpu: GpuDeviceInfo) => {
+    const cleanName = String(gpu.name || '').trim();
+    if (!cleanName || isVirtualOrBasicDisplayAdapter(cleanName)) return;
+    const existingIdx = gpus.findIndex((g) => g.name.toLowerCase() === cleanName.toLowerCase());
+    const meta = inferGpuArchitectureAndBackends({
+      name: cleanName,
+      vendor: gpu.vendor,
+      platform: process.platform,
+      arch: process.arch,
+      unifiedMemory: gpu.unifiedMemory,
+    });
+    const enriched: GpuDeviceInfo = {
+      ...gpu,
+      name: cleanName,
+      vramGb: gpu.vramMb > 0 ? Math.round((gpu.vramMb / 1024) * 10) / 10 : gpu.vramGb,
+      architecture: gpu.architecture || meta.architecture,
+      supportedBackends: gpu.supportedBackends?.length ? gpu.supportedBackends : meta.supportedBackends,
+    };
+    if (existingIdx >= 0) {
+      if (enriched.vramMb > gpus[existingIdx].vramMb) {
+        gpus[existingIdx] = { ...gpus[existingIdx], ...enriched };
+      }
+      return;
+    }
+    gpus.push(enriched);
+  };
+
+  // 1. NVIDIA CUDA/Vulkan exact probe (Windows & Linux)
   try {
     const { stdout } = await execFileAsync(
       'nvidia-smi',
@@ -342,7 +442,7 @@ async function detectGpus(): Promise<GpuDeviceInfo[]> {
       const [nameRaw, memRaw, drvRaw] = line.split(',').map((p) => p.trim());
       if (!nameRaw) continue;
       const vramMb = Math.max(0, Math.round(Number(memRaw) || 0));
-      gpus.push({
+      pushUniqueGpu({
         name: nameRaw,
         vramMb,
         vramGb: Math.round((vramMb / 1024) * 10) / 10,
@@ -352,36 +452,37 @@ async function detectGpus(): Promise<GpuDeviceInfo[]> {
       });
     }
   } catch {
-    // nvidia-smi not installed or no NVIDIA driver
+    // nvidia-smi not installed or no NVIDIA GPU
   }
 
-  // 2. Windows WMI / CIM fallback for AMD / Intel / non-nvidia-smi systems
+  // 2. Windows multi-vendor WMI + 64-bit Registry qwMemorySize (fixes >4GB AMD/Intel VRAM truncation)
   if (process.platform === 'win32') {
     try {
+      const psScript = [
+        '$regVram = @{};',
+        'Get-ItemProperty "HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*" -ErrorAction SilentlyContinue | ForEach-Object {',
+        '  if ($_.DriverDesc -and $_."HardwareInformation.qwMemorySize") { $regVram[$_.DriverDesc] = [double]$_."HardwareInformation.qwMemorySize" }',
+        '};',
+        'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,DriverVersion | ForEach-Object {',
+        '  $qw = if ($regVram.ContainsKey($_.Name)) { $regVram[$_.Name] } else { [double]$_.AdapterRAM };',
+        '  [PSCustomObject]@{ Name = $_.Name; VramBytes = $qw; DriverVersion = $_.DriverVersion }',
+        '} | ConvertTo-Json -Compress',
+      ].join(' ');
       const { stdout } = await execFileAsync(
         'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,DriverVersion | ConvertTo-Json -Compress',
-        ],
-        { timeout: 2200 }
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        { timeout: 2400 }
       );
       const rawJson = String(stdout || '').trim();
       if (rawJson) {
         const parsed = JSON.parse(rawJson) as
-          | { Name?: string; AdapterRAM?: number; DriverVersion?: string }
-          | Array<{ Name?: string; AdapterRAM?: number; DriverVersion?: string }>;
+          | { Name?: string; VramBytes?: number; AdapterRAM?: number; DriverVersion?: string }
+          | Array<{ Name?: string; VramBytes?: number; AdapterRAM?: number; DriverVersion?: string }>;
         const rows = Array.isArray(parsed) ? parsed : [parsed];
         for (const row of rows) {
           const name = String(row?.Name || '').trim();
           if (!name || isVirtualOrBasicDisplayAdapter(name)) continue;
-          const alreadyListed = gpus.some(
-            (g) => g.name.toLowerCase() === name.toLowerCase()
-          );
-          if (alreadyListed) continue;
-          const adapterBytes = Number(row?.AdapterRAM) || 0;
+          const adapterBytes = Number(row?.VramBytes ?? row?.AdapterRAM) || 0;
           const vramMb = adapterBytes > 0 ? Math.round(adapterBytes / (1024 * 1024)) : 0;
           const vendor = classifyGpuVendor(name);
           const dedicated =
@@ -389,18 +490,179 @@ async function detectGpus(): Promise<GpuDeviceInfo[]> {
             (vendor === 'nvidia' && !/integrated/i.test(name)) ||
             (vendor === 'amd' && /\brx\b|radeon pro|xt\b/i.test(name)) ||
             (vendor === 'intel' && /\barc\b/i.test(name));
-          gpus.push({
+          pushUniqueGpu({
             name,
             vramMb,
             vramGb: Math.round((vramMb / 1024) * 10) / 10,
             vendor,
             dedicated,
+            unifiedMemory: !dedicated && (vendor === 'amd' || vendor === 'intel' || vendor === 'other'),
             driverVersion: row?.DriverVersion ? String(row.DriverVersion).trim() : undefined,
           });
         }
       }
     } catch {
       // Ignore PowerShell WMI probe failures cleanly
+    }
+  }
+
+  // 3. Linux multi-vendor probe: rocm-smi (AMD ROCm) + DRM sysfs + lspci (AMD, Intel Arc/Iris, ARM, NVIDIA)
+  if (process.platform === 'linux') {
+    try {
+      const { stdout } = await execFileAsync(
+        'rocm-smi',
+        ['--showproductname', '--showmeminfo', 'vram', '--json'],
+        { timeout: 1400 }
+      );
+      const parsed = JSON.parse(String(stdout || '{}')) as Record<string, Record<string, string | number>>;
+      for (const card of Object.values(parsed)) {
+        if (!card || typeof card !== 'object') continue;
+        const cardTitle = String(card['Card Series'] || card['Card Model'] || card['Product Name'] || '').trim();
+        const totalBytes = Number(card['VRAM Total Memory (B)'] || 0);
+        if (cardTitle) {
+          const vramMb = totalBytes > 0 ? Math.round(totalBytes / (1024 * 1024)) : 0;
+          pushUniqueGpu({
+            name: cardTitle,
+            vramMb,
+            vramGb: Math.round((vramMb / 1024) * 10) / 10,
+            vendor: 'amd',
+            dedicated: vramMb >= 1536 || /\brx\b|radeon|instinct|pro/i.test(cardTitle),
+          });
+        }
+      }
+    } catch {
+      // rocm-smi optional
+    }
+
+    // Sysfs + lspci fallback for AMD/Intel/ARM GPUs without proprietary CLI tools
+    try {
+      const drmDir = '/sys/class/drm';
+      let pciNames: string[] = [];
+      try {
+        const { stdout } = await execFileAsync('lspci', ['-d', '::03xx'], { timeout: 900 });
+        pciNames = String(stdout || '')
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^[0-9a-f:.]+\s+[^:]+:\s*/i, '').trim())
+          .filter(Boolean);
+      } catch {
+        // lspci optional
+      }
+
+      if (fs.existsSync(drmDir)) {
+        const cards = fs
+          .readdirSync(drmDir)
+          .filter((name) => /^card\d+$/.test(name))
+          .sort();
+        for (let idx = 0; idx < cards.length; idx++) {
+          const devDir = path.join(drmDir, cards[idx], 'device');
+          if (!fs.existsSync(devDir)) continue;
+          const vendorHex = fs.existsSync(path.join(devDir, 'vendor'))
+            ? fs.readFileSync(path.join(devDir, 'vendor'), 'utf8').trim().toLowerCase()
+            : '';
+          const vramBytesRaw = fs.existsSync(path.join(devDir, 'mem_info_vram_total'))
+            ? Number(fs.readFileSync(path.join(devDir, 'mem_info_vram_total'), 'utf8').trim())
+            : 0;
+          const vendor: GpuDeviceInfo['vendor'] =
+            vendorHex === '0x10de'
+              ? 'nvidia'
+              : vendorHex === '0x1002'
+                ? 'amd'
+                : vendorHex === '0x8086'
+                  ? 'intel'
+                  : 'other';
+          const fallbackName =
+            pciNames[idx] ||
+            (vendor === 'amd'
+              ? 'AMD Radeon GPU'
+              : vendor === 'intel'
+                ? 'Intel Graphics GPU'
+                : vendor === 'nvidia'
+                  ? 'NVIDIA GPU'
+                  : 'Linux DRM GPU');
+          if (vendor !== 'other' || pciNames[idx] || vramBytesRaw > 0) {
+            const vramMb = vramBytesRaw > 0 ? Math.round(vramBytesRaw / (1024 * 1024)) : 0;
+            const totalRamMb = Math.round(os.totalmem() / (1024 * 1024));
+            const effectiveMb = vramMb > 0 ? vramMb : Math.round(totalRamMb * 0.25);
+            pushUniqueGpu({
+              name: fallbackName,
+              vramMb: effectiveMb,
+              vramGb: Math.round((effectiveMb / 1024) * 10) / 10,
+              vendor,
+              dedicated: vramMb >= 1536 || /\brx\b|arc|rtx|gtx/i.test(fallbackName),
+              unifiedMemory: vramMb <= 0,
+            });
+          }
+        }
+      } else {
+        for (const pName of pciNames) {
+          const vendor = classifyGpuVendor(pName);
+          pushUniqueGpu({
+            name: pName,
+            vramMb: 0,
+            vramGb: 0,
+            vendor,
+            dedicated: /\brx\b|arc|rtx|gtx/i.test(pName),
+            unifiedMemory: true,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal Linux DRM scan error
+    }
+  }
+
+  // 4. macOS multi-architecture probe: Apple Silicon (Metal Unified Memory), AMD Radeon Pro, Intel
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync(
+        'system_profiler',
+        ['SPDisplaysDataType', '-json'],
+        { timeout: 2200 }
+      );
+      const parsed = JSON.parse(String(stdout || '{}')) as {
+        SPDisplaysDataType?: Array<Record<string, unknown>>;
+      };
+      const items = Array.isArray(parsed?.SPDisplaysDataType) ? parsed.SPDisplaysDataType : [];
+      const sysRamMb = Math.round(os.totalmem() / (1024 * 1024));
+      for (const item of items) {
+        const name = String(item.sppci_model || item._name || '').trim();
+        if (!name) continue;
+        const vendor = classifyGpuVendor(name);
+        const vramText = String(item.spdisplays_vram || item.spdisplays_vram_shared || '');
+        const gbMatch = vramText.match(/([\d.]+)\s*GB/i);
+        const mbMatch = vramText.match(/([\d.]+)\s*MB/i);
+        let vramMb = gbMatch
+          ? Math.round(Number(gbMatch[1]) * 1024)
+          : mbMatch
+            ? Math.round(Number(mbMatch[1]))
+            : 0;
+        const isAppleUnified = vendor === 'apple' || process.arch === 'arm64';
+        if (isAppleUnified && vramMb <= 0) {
+          // Apple Silicon shares unified RAM flexibly with Metal GPU (~65% usable for compute)
+          vramMb = Math.round(sysRamMb * 0.65);
+        }
+        pushUniqueGpu({
+          name,
+          vramMb,
+          vramGb: Math.round((vramMb / 1024) * 10) / 10,
+          vendor: isAppleUnified ? 'apple' : vendor,
+          dedicated: isAppleUnified || vramMb >= 2048 || vendor === 'amd',
+          unifiedMemory: isAppleUnified,
+          driverVersion: item.spdisplays_metal ? String(item.spdisplays_metal) : undefined,
+        });
+      }
+    } catch {
+      if (process.arch === 'arm64') {
+        const metalBudgetMb = Math.round((os.totalmem() / (1024 * 1024)) * 0.65);
+        pushUniqueGpu({
+          name: 'Apple Silicon Metal GPU',
+          vramMb: metalBudgetMb,
+          vramGb: Math.round((metalBudgetMb / 1024) * 10) / 10,
+          vendor: 'apple',
+          dedicated: true,
+          unifiedMemory: true,
+        });
+      }
     }
   }
 
@@ -483,6 +745,8 @@ export async function scanDesktopHardware(forceRefresh = false): Promise<Desktop
     gpus,
     primaryGpuName: primaryGpu?.name || 'Grafis Terintegrasi / CPU',
     primaryGpuVendor: primaryGpu?.vendor || 'other',
+    primaryGpuArchitecture: primaryGpu?.architecture || 'cpu-integrated',
+    supportedGpuBackends: primaryGpu?.supportedBackends || ['cpu'],
     vramMb: primaryGpu?.vramMb || 0,
     vramGb: primaryGpu?.vramGb || 0,
     hasDedicatedGpu: Boolean(primaryGpu?.dedicated),
@@ -659,23 +923,49 @@ export function computeResourceBudget(
   const isSmallModel =
     /\b(1b|1\.5b|2b|3b)\b/.test(lowerModel) || tierId === 'tier_compact_3b';
 
-  // GPU layer offload tuning calibrated for 4 GB VRAM (unlocked further when limit = 100%)
+  // Multi-vendor / multi-architecture GPU backend selection + layer offload calibration
+  const primaryGpu = hw.gpus[0];
+  const gpuVram = hw.vramGb;
+  const preferredGpuBackend: GpuComputeBackend = !primaryGpu
+    ? 'cpu'
+    : primaryGpu.vendor === 'apple' || (hw.platform === 'darwin' && hw.arch === 'arm64')
+      ? 'metal'
+      : primaryGpu.vendor === 'nvidia' && hw.platform !== 'darwin'
+        ? 'cuda'
+        : primaryGpu.supportedBackends?.includes('vulkan')
+          ? 'vulkan'
+          : primaryGpu.supportedBackends?.[0] || 'cpu';
+
   let recommendedNumGpu = 0;
-  if (hw.hasDedicatedGpu || hw.vramGb >= 3.5) {
-    if (hw.vramGb >= 10) {
+  const gpuUsableForOffload = Boolean(
+    primaryGpu &&
+      (hw.hasDedicatedGpu || gpuVram >= 1.5 || primaryGpu.unifiedMemory)
+  );
+  if (gpuUsableForOffload) {
+    if (gpuVram >= 10) {
       recommendedNumGpu = fullPowerMode ? 50 : 45;
-    } else if (hw.vramGb >= 7.5) {
-      recommendedNumGpu = isLargeModel ? (fullPowerMode ? 34 : 28) : (fullPowerMode ? 44 : 40);
-    } else if (hw.vramGb >= 3.5) {
+    } else if (gpuVram >= 7.5) {
+      recommendedNumGpu = isLargeModel ? (fullPowerMode ? 36 : 30) : fullPowerMode ? 45 : 40;
+    } else if (gpuVram >= 3.5) {
       recommendedNumGpu = isLargeModel
-        ? fullPowerMode ? 16 : 12
+        ? fullPowerMode ? 18 : 14
         : isSmallModel
-          ? fullPowerMode ? 32 : 28
-          : fullPowerMode ? 26 : 22;
-    } else if (hw.vramGb >= 2.0) {
-      recommendedNumGpu = isSmallModel ? (fullPowerMode ? 22 : 18) : (fullPowerMode ? 14 : 10);
+          ? fullPowerMode ? 36 : 32
+          : fullPowerMode ? 28 : 24;
+    } else if (gpuVram >= 1.8) {
+      recommendedNumGpu = isSmallModel ? (fullPowerMode ? 28 : 22) : fullPowerMode ? 16 : 12;
+    } else if (gpuVram >= 0.9 || primaryGpu.unifiedMemory) {
+      // Integrated APU / Apple / Intel Iris Xe shared memory offload for tiny/small models
+      recommendedNumGpu = isSmallModel ? (fullPowerMode ? 18 : 12) : 8;
     }
   }
+
+  const gpuExecutionMode: ResourceBudget['gpuExecutionMode'] =
+    recommendedNumGpu >= 32
+      ? 'gpu_full'
+      : recommendedNumGpu > 0
+        ? 'gpu_hybrid'
+        : 'cpu_only';
 
   // Context window calibrated to RAM limit (80–100%)
   let recommendedNumCtx = 3072;
@@ -717,6 +1007,8 @@ export function computeResourceBudget(
     maxSafeThreads,
     recommendedNumCtx,
     recommendedNumGpu,
+    preferredGpuBackend,
+    gpuExecutionMode,
     recommendedMaxOutputTokens: recommendedNumCtx <= 2048 ? 1800 : 2800,
     keepAlive: fullPowerMode ? '120s' : safeHeadroomRamGb < 4 ? '45s' : '90s',
     isOverRamCap,
@@ -834,7 +1126,7 @@ export interface LiveGpuTelemetry {
   usagePct: number | null;
   temperatureC: number | null;
   sensorAvailable: boolean;
-  sensorSource: 'nvidia-smi' | 'windows-counter' | 'none';
+  sensorSource: 'nvidia-smi' | 'linux-drm' | 'windows-counter' | 'none';
 }
 
 export interface LiveHardwareTelemetry {
@@ -847,6 +1139,8 @@ export interface LiveHardwareTelemetry {
     maxSafeThreads: number;
     recommendedNumCtx: number;
     recommendedNumGpu: number;
+    preferredGpuBackend: GpuComputeBackend;
+    gpuExecutionMode: 'gpu_full' | 'gpu_hybrid' | 'cpu_only';
     keepAlive: string;
     preFlightBlocked: boolean;
   };
@@ -881,7 +1175,7 @@ interface LiveGpuSample {
   vramTotalMb: number | null;
   temperatureC: number | null;
   sensorAvailable: boolean;
-  sensorSource: 'nvidia-smi' | 'windows-counter' | 'none';
+  sensorSource: 'nvidia-smi' | 'linux-drm' | 'windows-counter' | 'none';
 }
 
 let cachedLiveGpuSample: { expiresAt: number; sample: LiveGpuSample } | null = null;
@@ -944,7 +1238,41 @@ async function probeGpuLiveMetrics(primaryGpu: GpuDeviceInfo | undefined): Promi
     }
   }
 
-  // 2. Windows Performance Counter fallback for AMD / Intel GPUs
+  // 2. Linux DRM sysfs metrics for AMD Radeon / Intel GPU
+  if (process.platform === 'linux') {
+    try {
+      const busyPath = '/sys/class/drm/card0/device/gpu_busy_percent';
+      const vramUsedPath = '/sys/class/drm/card0/device/mem_info_vram_used';
+      const vramTotalPath = '/sys/class/drm/card0/device/mem_info_vram_total';
+      const hasBusy = fs.existsSync(busyPath);
+      const hasUsed = fs.existsSync(vramUsedPath);
+      if (hasBusy || hasUsed) {
+        const usagePct = hasBusy
+          ? Math.max(0, Math.min(100, Math.round(Number(fs.readFileSync(busyPath, 'utf8').trim()))))
+          : null;
+        const vramUsedMb = hasUsed
+          ? Math.round(Number(fs.readFileSync(vramUsedPath, 'utf8').trim()) / (1024 * 1024))
+          : null;
+        const vramTotalMb = fs.existsSync(vramTotalPath)
+          ? Math.round(Number(fs.readFileSync(vramTotalPath, 'utf8').trim()) / (1024 * 1024))
+          : primaryGpu?.vramMb ?? null;
+        const sample: LiveGpuSample = {
+          usagePct: Number.isFinite(usagePct as number) ? usagePct : null,
+          vramUsedMb: Number.isFinite(vramUsedMb as number) ? vramUsedMb : null,
+          vramTotalMb,
+          temperatureC: null,
+          sensorAvailable: usagePct !== null || vramUsedMb !== null,
+          sensorSource: 'linux-drm',
+        };
+        cachedLiveGpuSample = { expiresAt: Date.now() + 1200, sample };
+        return sample;
+      }
+    } catch {
+      // Linux DRM live counters unavailable
+    }
+  }
+
+  // 3. Windows Performance Counter fallback for AMD / Intel GPUs
   if (process.platform === 'win32') {
     try {
       const { stdout } = await execFileAsync(
@@ -1073,6 +1401,8 @@ export async function sampleLiveHardwareTelemetry(
       maxSafeThreads: budget.maxSafeThreads,
       recommendedNumCtx: budget.recommendedNumCtx,
       recommendedNumGpu: budget.recommendedNumGpu,
+      preferredGpuBackend: budget.preferredGpuBackend,
+      gpuExecutionMode: budget.gpuExecutionMode,
       keepAlive: budget.keepAlive,
       preFlightBlocked: budget.preFlightBlocked,
     },

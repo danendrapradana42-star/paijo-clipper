@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type {
   AiAspectRatio,
   AudioEnvelopeData,
@@ -18,13 +19,28 @@ import { formatClock } from './subtitles';
 
 interface AudioGraph {
   actx: AudioContext;
+  highpass: BiquadFilterNode;
+  presence: BiquadFilterNode;
+  compressor: DynamicsCompressorNode;
   gain: GainNode;
   monitorGain: GainNode;
   dest: MediaStreamAudioDestinationNode;
+  voiceEnhance: boolean;
 }
 
 // WeakMap prevents InvalidStateError ("HTMLMediaElement already connected") across repeated exports
 const elementAudioMap = new WeakMap<HTMLMediaElement, AudioGraph>();
+
+function applyVoiceEnhanceParams(graph: AudioGraph, enabled: boolean) {
+  graph.voiceEnhance = enabled;
+  const now = graph.actx.currentTime;
+  graph.highpass.frequency.setValueAtTime(enabled ? 85 : 10, now);
+  graph.presence.gain.setValueAtTime(enabled ? 3.5 : 0, now);
+  graph.compressor.threshold.setValueAtTime(enabled ? -20 : 0, now);
+  graph.compressor.ratio.setValueAtTime(enabled ? 4 : 1, now);
+  graph.compressor.attack.setValueAtTime(0.008, now);
+  graph.compressor.release.setValueAtTime(0.16, now);
+}
 
 function ensureExportAudio(videoEl: HTMLVideoElement): AudioGraph | null {
   const existing = elementAudioMap.get(videoEl);
@@ -36,14 +52,37 @@ function ensureExportAudio(videoEl: HTMLVideoElement): AudioGraph | null {
   try {
     const actx = new AC();
     const src = actx.createMediaElementSource(videoEl);
+    const highpass = actx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 10;
+    const presence = actx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 3000;
+    presence.Q.value = 0.9;
+    presence.gain.value = 0;
+    const compressor = actx.createDynamicsCompressor();
+    compressor.threshold.value = 0;
+    compressor.ratio.value = 1;
     const gain = actx.createGain();
     const monitorGain = actx.createGain();
     const dest = actx.createMediaStreamDestination();
-    src.connect(gain);
+    src.connect(highpass);
+    highpass.connect(presence);
+    presence.connect(compressor);
+    compressor.connect(gain);
     gain.connect(dest);
-    src.connect(monitorGain);
+    compressor.connect(monitorGain);
     monitorGain.connect(actx.destination);
-    const graph: AudioGraph = { actx, gain, monitorGain, dest };
+    const graph: AudioGraph = {
+      actx,
+      highpass,
+      presence,
+      compressor,
+      gain,
+      monitorGain,
+      dest,
+      voiceEnhance: false,
+    };
     elementAudioMap.set(videoEl, graph);
     return graph;
   } catch {
@@ -51,13 +90,24 @@ function ensureExportAudio(videoEl: HTMLVideoElement): AudioGraph | null {
   }
 }
 
-export async function syncPreviewAudio(videoEl: HTMLVideoElement, volume: number, muted: boolean): Promise<void> {
+export async function syncPreviewAudio(
+  videoEl: HTMLVideoElement,
+  volume: number,
+  muted: boolean,
+  voiceEnhance?: boolean
+): Promise<void> {
   videoEl.muted = muted;
   videoEl.volume = Math.max(0, Math.min(1, volume));
-  const graph = elementAudioMap.get(videoEl);
+  let graph = elementAudioMap.get(videoEl);
+  if (!graph && voiceEnhance) {
+    graph = ensureExportAudio(videoEl) ?? undefined;
+  }
   if (graph) {
     if (graph.actx.state === 'suspended') {
       await graph.actx.resume().catch(() => {});
+    }
+    if (typeof voiceEnhance === 'boolean') {
+      applyVoiceEnhanceParams(graph, voiceEnhance);
     }
     graph.monitorGain.gain.setValueAtTime(muted ? 0 : Math.max(0, Math.min(1, volume)), graph.actx.currentTime);
   }
@@ -204,21 +254,21 @@ export async function exportSingleClip(params: {
     onProgress,
   } = params;
 
-  if (signal.aborted) throw new Error('Ekspor dibatalkan.');
+  if (signal.aborted) throw new Error(tActive('utils.exportAborted'));
 
   const dims = getExportDimensions(aspectRatio, exportResolution);
   const exportCanvas = document.createElement('canvas');
   exportCanvas.width = dims.width;
   exportCanvas.height = dims.height;
   const exportCtx = exportCanvas.getContext('2d', { alpha: false });
-  if (!exportCtx) throw new Error('Kanvas ekspor gagal diinisialisasi.');
+  if (!exportCtx) throw new Error(tActive('utils.exportCanvasInitFail'));
 
   const segments = resolveClipTimelineSegments(
     cut,
     Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : undefined
   );
   if (!segments.length) {
-    throw new Error('Segmen klip tidak valid untuk diekspor.');
+    throw new Error(tActive('utils.exportInvalidSegment'));
   }
   const rate = Math.max(0.75, Math.min(1.5, Number(cut.playbackRate) || 1));
   const gainLevel = Math.max(0.25, Math.min(2.0, Number(cut.audioGain) || 1));
@@ -236,10 +286,12 @@ export async function exportSingleClip(params: {
   videoEl.playbackRate = rate;
 
   const audioGraph = ensureExportAudio(videoEl);
+  const prevEnhance = audioGraph?.voiceEnhance ?? false;
   if (audioGraph) {
     if (audioGraph.actx.state === 'suspended') {
       await audioGraph.actx.resume().catch(() => {});
     }
+    applyVoiceEnhanceParams(audioGraph, Boolean(cut.voiceEnhance));
     audioGraph.monitorGain.gain.setValueAtTime(0, audioGraph.actx.currentTime);
   }
 
@@ -324,6 +376,7 @@ export async function exportSingleClip(params: {
       videoEl.volume = prevVolume;
       videoEl.playbackRate = prevPlaybackRate;
       if (audioGraph) {
+        applyVoiceEnhanceParams(audioGraph, prevEnhance);
         audioGraph.gain.gain.setValueAtTime(1, audioGraph.actx.currentTime);
         audioGraph.monitorGain.gain.setValueAtTime(
           prevMuted ? 0 : prevVolume,
@@ -394,7 +447,7 @@ export async function exportSingleClip(params: {
           recorder.stop();
         } catch {}
       }
-      reject(new Error('Ekspor dihentikan oleh pengguna.'));
+      reject(new Error(tActive('utils.exportStoppedByUser')));
     };
 
     signal.addEventListener('abort', handleAbort, { once: true });
@@ -406,18 +459,18 @@ export async function exportSingleClip(params: {
 
     recorder.onerror = () => {
       cleanup();
-      reject(new Error('MediaRecorder gagal merekam klip. Coba format WebM.'));
+      reject(new Error(tActive('utils.exportRecorderFailed')));
     };
 
     recorder.onstop = () => {
       cleanup();
       if (signal.aborted) {
-        reject(new Error('Ekspor dihentikan oleh pengguna.'));
+        reject(new Error(tActive('utils.exportStoppedByUser')));
         return;
       }
       const blob = new Blob(chunks, { type: mime.split(';')[0] });
       if (!blob.size) {
-        reject(new Error('Ekspor menghasilkan file kosong. Coba format WebM.'));
+        reject(new Error(tActive('utils.exportEmptyFile')));
         return;
       }
       const url = URL.createObjectURL(blob);
@@ -457,7 +510,7 @@ export async function exportSingleClip(params: {
       }
 
       const progress = Math.min(1, Math.max(0, virtualNow / clipDur));
-      const segSuffix = segments.length > 1 ? ` · Bag ${segIdx + 1}/${segments.length}` : '';
+      const segSuffix = segments.length > 1 ? tActive('utils.exportSegSuffix', { cur: segIdx + 1, total: segments.length }) : '';
       onProgress(progress, `${formatClock(virtualNow)} / ${formatClock(clipDur)}${segSuffix}`);
 
       if (videoEl.ended || videoEl.currentTime >= curSeg.srcEnd - 0.025) {
@@ -504,7 +557,7 @@ export async function exportSingleClip(params: {
       })
       .catch((err) => {
         cleanup();
-        reject(new Error(`Browser gagal memutar video saat ekspor: ${err instanceof Error ? err.message : String(err)}`));
+        reject(new Error(tActive('utils.exportPlayFail', { msg: err instanceof Error ? err.message : String(err) })));
       });
   });
 }

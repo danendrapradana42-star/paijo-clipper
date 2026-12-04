@@ -1,3 +1,4 @@
+import { tActive } from '../i18n/translations';
 import type {
   AiAspectRatio,
   AiImageEngineMode,
@@ -104,7 +105,7 @@ export async function rasterizeImageUrlToCanvasDataUrl(
     const el = new Image();
     el.crossOrigin = 'anonymous';
     el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('Gagal merasterisasi gambar adegan.'));
+    el.onerror = () => reject(new Error(tActive('utils.artRasterFail')));
     el.src = srcUrl;
   });
 
@@ -112,7 +113,7 @@ export async function rasterizeImageUrlToCanvasDataUrl(
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) throw new Error('Kanvas gambar gagal disiapkan.');
+  if (!ctx) throw new Error(tActive('utils.artCanvasFail'));
 
   const iw = img.naturalWidth || width;
   const ih = img.naturalHeight || height;
@@ -431,7 +432,7 @@ export async function generateAutoSceneVisual(params: {
     source: 'studio_art',
     fallbackNote:
       imageEngineMode === 'local_image'
-        ? 'Endpoint lokal tidak merespons, memakai Studio Art.'
-        : 'Memakai Studio Art lokal untuk adegan ini.',
+        ? tActive('utils.artLocalFallback')
+        : tActive('utils.artUsingLocal'),
   };
 }

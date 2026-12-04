@@ -1,3 +1,5 @@
+import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
+import { tActive } from '../i18n/translations';
 import type {
   AiAspectRatio,
   AiRenderEngineMode,
@@ -189,7 +191,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Gagal memuat gambar adegan.'));
+    img.onerror = () => reject(new Error(tActive('utils.pipeLoadSceneFail')));
     img.src = src;
   });
 }
@@ -285,7 +287,10 @@ export async function renderSceneFrame(
   ctx.font = `700 ${tagSize}px "JetBrains Mono", monospace`;
   ctx.textAlign = 'left';
   ctx.fillText(
-    `ADEGAN ${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
+    tActive('utils.pipeSceneHeading', {
+      idx: String(index + 1).padStart(2, '0'),
+      total: String(total).padStart(2, '0'),
+    }),
     padX,
     tagY
   );
@@ -629,7 +634,7 @@ function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.88): Promise<U
     canvas.toBlob(
       (blob) => {
         if (!blob) {
-          reject(new Error('Gagal mengonversi frame canvas ke JPEG.'));
+          reject(new Error(tActive('utils.pipeJpegFail')));
           return;
         }
         blob
@@ -685,7 +690,7 @@ export async function renderAiVideoDesktopFfmpeg(params: {
 
   const totalSec = timeline[timeline.length - 1]?.endSec || 0;
   if (!timeline.length || totalSec <= 0) {
-    throw new Error('Timeline video AI kosong.');
+    throw new Error(tActive('utils.pipeTimelineEmpty'));
   }
 
   const fps = 30;
@@ -704,7 +709,7 @@ export async function renderAiVideoDesktopFfmpeg(params: {
     enhanceAudio,
     sampleRate: 48000,
   });
-  if (signal.aborted) throw new Error('Render video AI dibatalkan.');
+  if (signal.aborted) throw new Error(tActive('utils.pipeRenderCancelled'));
   const wavBlob = audioBufferToWavBlob(mixedAudio);
 
   const sessRes = await fetch('/api/desktop/ffmpeg/session', {
@@ -725,7 +730,9 @@ export async function renderAiVideoDesktopFfmpeg(params: {
     error?: string;
   };
   if (!sessRes.ok || !sessJson.sessionId) {
-    throw new Error(sessJson.error || 'Gagal memulai sesi render FFmpeg Desktop.');
+    throw new Error(
+      sessJson.error ? localizeServerMessage(sessJson.error) : tActive('utils.pipeFfmpegStartFail')
+    );
   }
   const sessionId = sessJson.sessionId;
   const codecLabel = sessJson.codecLabel || 'FFmpeg Desktop';
@@ -739,7 +746,9 @@ export async function renderAiVideoDesktopFfmpeg(params: {
     });
     if (!audioRes.ok) {
       const errBody = (await audioRes.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Gagal mengirim audio WAV ke FFmpeg.');
+      throw new Error(
+        errBody.error ? localizeServerMessage(errBody.error) : tActive('utils.pipeFfmpegAudioFail')
+      );
     }
 
     const canvas = document.createElement('canvas');
@@ -762,12 +771,14 @@ export async function renderAiVideoDesktopFfmpeg(params: {
       });
       if (!frameRes.ok) {
         const errBody = (await frameRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || 'Gagal mengirim batch frame ke FFmpeg.');
+        throw new Error(
+          errBody.error ? localizeServerMessage(errBody.error) : tActive('utils.pipeFfmpegBatchFail')
+        );
       }
     };
 
     for (let f = 0; f < totalFrames; f++) {
-      if (signal.aborted) throw new Error('Render video AI dibatalkan.');
+      if (signal.aborted) throw new Error(tActive('utils.pipeRenderCancelled'));
       const sec = Math.min(totalSec, f / fps);
       renderTimelineFrame(ctx, W, H, timeline, sec, {
         visualEffect,
@@ -798,7 +809,9 @@ export async function renderAiVideoDesktopFfmpeg(params: {
       error?: string;
     };
     if (!finishRes.ok) {
-      throw new Error(finishJson.error || 'FFmpeg gagal menyelesaikan pengodean video.');
+      throw new Error(
+        finishJson.error ? localizeServerMessage(finishJson.error) : tActive('utils.pipeFfmpegFinishFail')
+      );
     }
 
     onProgress(97, totalSec, totalSec);
@@ -806,10 +819,10 @@ export async function renderAiVideoDesktopFfmpeg(params: {
       signal,
     });
     if (!resultRes.ok) {
-      throw new Error('Gagal mengunduh hasil render FFmpeg.');
+      throw new Error(tActive('utils.pipeFfmpegResultFail'));
     }
     const blob = await resultRes.blob();
-    if (!blob.size) throw new Error('Hasil render video FFmpeg kosong.');
+    if (!blob.size) throw new Error(tActive('utils.pipeFfmpegEmpty'));
 
     const renderMs = performance.now() - startedAt;
     const renderSpeedFactor = totalSec / Math.max(0.05, renderMs / 1000);
@@ -863,10 +876,10 @@ async function renderAiVideoMediaRecorder(params: {
 
   const totalSec = timeline[timeline.length - 1]?.endSec || 0;
   if (!timeline.length || totalSec <= 0) {
-    throw new Error('Timeline video AI kosong.');
+    throw new Error(tActive('utils.pipeTimelineEmpty'));
   }
   const mime = supportedExportMime(exportFormat);
-  if (!mime) throw new Error('Browser tidak mendukung perekaman MediaRecorder.');
+  if (!mime) throw new Error(tActive('utils.pipeRecorderUnsupported'));
 
   const spec = getAiAspectRatioSpec(aspectRatio);
   const canvas = document.createElement('canvas');
@@ -949,25 +962,25 @@ async function renderAiVideoMediaRecorder(params: {
           recorder.stop();
         } catch {}
       }
-      reject(new Error('Render video AI dibatalkan.'));
+      reject(new Error(tActive('utils.pipeRenderCancelled')));
     };
 
     signal.addEventListener('abort', handleAbort, { once: true });
 
     recorder.onerror = () => {
       cleanup();
-      reject(new Error('MediaRecorder gagal saat merender video AI.'));
+      reject(new Error(tActive('utils.pipeRecorderFail')));
     };
 
     recorder.onstop = () => {
       cleanup();
       if (signal.aborted) {
-        reject(new Error('Render video AI dibatalkan.'));
+        reject(new Error(tActive('utils.pipeRenderCancelled')));
         return;
       }
       const blob = new Blob(chunks, { type: mime.split(';')[0] });
       if (!blob.size) {
-        reject(new Error('Hasil render video AI kosong.'));
+        reject(new Error(tActive('utils.pipeRenderEmpty')));
         return;
       }
       const renderMs = performance.now() - startedAt;

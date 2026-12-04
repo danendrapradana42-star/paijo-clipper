@@ -43,6 +43,14 @@ export interface LocalBinaryStatus {
   version?: string;
   optimized?: boolean;
   accelerators?: string[];
+  encoders?: string[];
+}
+
+export interface GpuExecutionMetadata {
+  usedGpu: boolean;
+  backendUsed: string;
+  gpuOffloadLayers: number;
+  fallbackReason?: string;
 }
 
 export interface LocalWhisperModelStatus {
@@ -232,8 +240,33 @@ async function probeFfmpegBinary(customPath?: string): Promise<LocalBinaryStatus
         accelerators = [];
       }
 
-      const hwAccelPriority = ['cuda', 'nvenc', 'qsv', 'd3d11va', 'dxva2', 'videotoolbox', 'vaapi', 'vulkan'];
-      const hasHw = accelerators.some((a) => hwAccelPriority.includes(a));
+      let encoders: string[] = [];
+      try {
+        const encOut = await execFileAsync(cmd, ['-hide_banner', '-encoders'], { timeout: 1400 });
+        const hwEncoderRx =
+          /\b(h264_nvenc|hevc_nvenc|h264_amf|hevc_amf|h264_qsv|hevc_qsv|h264_videotoolbox|hevc_videotoolbox|h264_vaapi|hevc_vaapi|h264_v4l2m2m|h264_mf|h264_omx)\b/gi;
+        const foundEnc = new Set<string>();
+        for (const m of String(encOut.stdout || '').matchAll(hwEncoderRx)) {
+          foundEnc.add(m[1].toLowerCase());
+        }
+        encoders = Array.from(foundEnc);
+      } catch {
+        encoders = [];
+      }
+
+      const hwAccelPriority = [
+        'cuda',
+        'nvenc',
+        'amf',
+        'qsv',
+        'd3d11va',
+        'dxva2',
+        'videotoolbox',
+        'vaapi',
+        'vulkan',
+        'rocm',
+      ];
+      const hasHw = accelerators.some((a) => hwAccelPriority.includes(a)) || encoders.length > 0;
       const hasSimd = /--enable-(avx|sse|libx264|libvpx|gpl)/i.test(stdout || '');
 
       return {
@@ -242,13 +275,14 @@ async function probeFfmpegBinary(customPath?: string): Promise<LocalBinaryStatus
         command: cmd,
         version,
         optimized: hasHw || hasSimd,
-        accelerators: accelerators.slice(0, 8),
+        accelerators: accelerators.slice(0, 12),
+        encoders: encoders.slice(0, 12),
       };
     } catch {
       // try next candidate
     }
   }
-  return { available: false, optimized: false, accelerators: [] };
+  return { available: false, optimized: false, accelerators: [], encoders: [] };
 }
 
 function buildBinarySpawnEnv(cmd: string): NodeJS.ProcessEnv {
@@ -341,8 +375,22 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-async function fetchJsonWithTimeout<T>(url: string, init: RequestInit, timeoutMs: number): Promise<T> {
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): Promise<T> {
+  if (externalSignal?.aborted) {
+    const abortErr = new Error('Permintaan AI dibatalkan.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
   const ctrl = new AbortController();
+  const onExternalAbort = () => ctrl.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: ctrl.signal });
@@ -353,6 +401,9 @@ async function fetchJsonWithTimeout<T>(url: string, init: RequestInit, timeoutMs
     return (await res.json()) as T;
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -452,7 +503,14 @@ export async function probeLocalAiEngines(
 async function resolveLiveOpenAiEndpoint(
   rawEndpoint: string,
   opts?: { preferredModel?: string; resourceLimit?: LocalLlmResourceLimit }
-): Promise<{ endpoint: string; model?: string }> {
+): Promise<{
+  endpoint: string;
+  model?: string;
+  usedGpu?: boolean;
+  backendUsed?: string;
+  gpuOffloadLayers?: number;
+  gpuFallbackReason?: string;
+}> {
   const trimmed = String(rawEndpoint || '').trim();
   const embeddedStatus = getEmbeddedLlmStatus();
   if (trimmed === EMBEDDED_LLAMA_ENDPOINT || (!trimmed && embeddedStatus.available)) {
@@ -462,7 +520,14 @@ async function resolveLiveOpenAiEndpoint(
       numThread: opts?.resourceLimit?.numThread,
       numGpu: opts?.resourceLimit?.numGpu,
     });
-    return { endpoint: live.endpoint, model: live.model };
+    return {
+      endpoint: live.endpoint,
+      model: live.model,
+      usedGpu: live.usedGpu,
+      backendUsed: live.backendUsed,
+      gpuOffloadLayers: live.gpuOffloadLayers,
+      gpuFallbackReason: live.gpuFallbackReason,
+    };
   }
   const cleanEp = (trimmed || process.env.LOCAL_OPENAI_URL || 'http://127.0.0.1:1234/v1').replace(/\/+$/, '');
   return { endpoint: cleanEp.endsWith('/v1') ? cleanEp : `${cleanEp}/v1` };
@@ -981,9 +1046,9 @@ export function generateBuiltinLocalScript(params: {
     const startSec = cursor;
     const isLast = idx === expanded.length - 1;
     const dur = isLast
-      ? Math.max(11, Math.round((params.targetTotalSec - startSec) * 10) / 10)
+      ? Math.max(11, Math.ceil((params.targetTotalSec - startSec) * 10) / 10)
       : perSceneSec;
-    const endSec = startSec + dur;
+    const endSec = Math.round((startSec + dur) * 10) / 10;
     cursor = endSec;
     return {
       index: idx,
@@ -1008,34 +1073,178 @@ export function generateBuiltinLocalScript(params: {
   return {
     title,
     summary,
-    totalDurationSec: cursor,
+    totalDurationSec: Math.round(cursor * 10) / 10,
     scenes,
     engineUsed: 'builtin-local',
   };
 }
 
-function parseJsonFromLlmText(rawText: string): {
+export interface ParsedLlmSceneDraft {
+  visualTitle?: string;
+  title?: string;
+  heading?: string;
+  narration?: string;
+  text?: string;
+  script?: string;
+  voiceover?: string;
+  imagePrompt?: string;
+  visual?: string;
+  visualCue?: string;
+  prompt?: string;
+  durationSec?: number;
+  duration?: number;
+}
+
+export interface ParsedLlmScriptPayload {
   title?: string;
   summary?: string;
-  scenes?: Array<{ visualTitle?: string; narration?: string; imagePrompt?: string; durationSec?: number }>;
-} {
-  const cleaned = rawText
+  scenes?: ParsedLlmSceneDraft[];
+}
+
+function tryJsonParseRelaxed<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    try {
+      const noTrailingCommas = text.replace(/,\s*([}\]])/g, '$1');
+      return JSON.parse(noTrailingCommas) as T;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export function extractRelaxedJsonObject<T extends object>(rawText: string): T | null {
+  const cleaned = String(rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
+  const direct = tryJsonParseRelaxed<T>(cleaned);
+  if (direct && typeof direct === 'object') return direct;
   const firstBrace = cleaned.indexOf('{');
   const lastBrace = cleaned.lastIndexOf('}');
-  const slice = firstBrace >= 0 && lastBrace > firstBrace ? cleaned.slice(firstBrace, lastBrace + 1) : cleaned;
-  return JSON.parse(slice);
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return tryJsonParseRelaxed<T>(cleaned.slice(firstBrace, lastBrace + 1));
+  }
+  return null;
 }
 
-function finalizeLocalLlmScenes(
-  raw: {
-    title?: string;
-    summary?: string;
-    scenes?: Array<{ visualTitle?: string; narration?: string; imagePrompt?: string; durationSec?: number }>;
-  },
+async function resolveStudioLocalLlmBudget(modelName = ''): Promise<{
+  resourceLimit: LocalLlmResourceLimit;
+  preFlightBlocked: boolean;
+  blockReason?: string;
+}> {
+  const policy = getDesktopResourcePolicy();
+  const hw = await scanDesktopHardware(false);
+  const budget = computeResourceBudget(hw, policy.ramCapPct, policy.selectedTierId, modelName);
+  return {
+    resourceLimit: {
+      numCtx: budget.recommendedNumCtx,
+      numThread: budget.maxSafeThreads,
+      numGpu: budget.recommendedNumGpu,
+      maxTokens: budget.recommendedMaxOutputTokens,
+      keepAlive: budget.keepAlive,
+    },
+    preFlightBlocked: budget.preFlightBlocked,
+    blockReason: budget.blockReason,
+  };
+}
+
+export function parseJsonFromLlmText(rawText: string): ParsedLlmScriptPayload {
+  const cleaned = String(rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  const slice =
+    firstBrace >= 0 && lastBrace > firstBrace ? cleaned.slice(firstBrace, lastBrace + 1) : cleaned;
+
+  const direct = tryJsonParseRelaxed<ParsedLlmScriptPayload>(slice);
+  if (direct && (Array.isArray(direct.scenes) || direct.title)) {
+    return direct;
+  }
+
+  // Fallback recovery for truncated or chatty small-LLM output: extract title/summary & all complete scene objects
+  const titleMatch = /"title"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(cleaned);
+  const summaryMatch = /"summary"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(cleaned);
+  const decodeJsonStr = (s?: string): string | undefined => {
+    if (!s) return undefined;
+    try {
+      return JSON.parse(`"${s}"`) as string;
+    } catch {
+      return s;
+    }
+  };
+
+  const recoveredScenes: ParsedLlmSceneDraft[] = [];
+  const scenesKeyIdx = cleaned.search(/"scenes"\s*:\s*\[/i);
+  const scanStart = scenesKeyIdx >= 0 ? cleaned.indexOf('[', scenesKeyIdx) + 1 : Math.max(0, firstBrace);
+  let depth = 0;
+  let objStart = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = scanStart; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth++;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && objStart >= 0) {
+          const objSlice = cleaned.slice(objStart, i + 1);
+          const parsedObj = tryJsonParseRelaxed<ParsedLlmSceneDraft>(objSlice);
+          if (
+            parsedObj &&
+            (parsedObj.narration ||
+              parsedObj.text ||
+              parsedObj.script ||
+              parsedObj.voiceover ||
+              parsedObj.visualTitle ||
+              parsedObj.title)
+          ) {
+            recoveredScenes.push(parsedObj);
+          }
+          objStart = -1;
+        }
+      }
+    }
+  }
+
+  if (recoveredScenes.length > 0) {
+    return {
+      title: decodeJsonStr(titleMatch?.[1]),
+      summary: decodeJsonStr(summaryMatch?.[1]),
+      scenes: recoveredScenes,
+    };
+  }
+
+  throw new Error('Output JSON dari model lokal tidak dapat dibaca.');
+}
+
+export function finalizeLocalLlmScenes(
+  raw: ParsedLlmScriptPayload,
   fallbackPrompt: string,
   targetScenes: number,
   targetTotalSec: number,
@@ -1044,22 +1253,33 @@ function finalizeLocalLlmScenes(
   videoType: string,
   engineUsed: string
 ) {
-  const validRaw = (Array.isArray(raw.scenes) ? raw.scenes : []).filter(
-    (s) => s && (String(s.narration || '').trim() || String(s.visualTitle || '').trim())
-  );
+  const normalized = (Array.isArray(raw.scenes) ? raw.scenes : [])
+    .map((s, idx) => {
+      const vt = String(s?.visualTitle || s?.title || s?.heading || `Adegan ${idx + 1}`)
+        .replace(/—/g, '-')
+        .trim();
+      const nar = String(s?.narration || s?.text || s?.script || s?.voiceover || vt)
+        .replace(/—/g, '-')
+        .trim();
+      const imgP = String(s?.imagePrompt || s?.visualCue || s?.visual || s?.prompt || vt)
+        .replace(/—/g, '-')
+        .trim();
+      const dur = Number(s?.durationSec ?? s?.duration) || Math.round(targetTotalSec / targetScenes);
+      return {
+        visualTitle: vt.slice(0, 76),
+        narration: nar,
+        imagePrompt: imgP,
+        durationSec: dur,
+      };
+    })
+    .filter((s) => Boolean(s.narration));
 
-  if (!validRaw.length) {
+  if (!normalized.length) {
     throw new Error('Model lokal tidak menghasilkan daftar adegan JSON yang valid.');
   }
 
-  // If local LLM produced fewer scenes than target, smoothly pad with built-in scenes so duration/scene targets match
-  let combined = validRaw.map((s, idx) => ({
-    visualTitle: String(s.visualTitle || `Scene ${idx + 1}`).trim(),
-    narration: String(s.narration || s.visualTitle || '').trim(),
-    imagePrompt: String(s.imagePrompt || s.visualTitle || '').trim(),
-    durationSec: Number(s.durationSec) || Math.round(targetTotalSec / targetScenes),
-  }));
-
+  // If local LLM produced fewer scenes than target, expand smoothly BEFORE the final conclusion scene
+  let combined = [...normalized];
   if (combined.length < targetScenes) {
     const pad = generateBuiltinLocalScript({
       prompt: fallbackPrompt,
@@ -1069,13 +1289,20 @@ function finalizeLocalLlmScenes(
       visualTheme,
       videoType,
     });
-    const extra = pad.scenes.slice(combined.length).map((s) => ({
+    const extraNeeded = targetScenes - combined.length;
+    const fillerPool = pad.scenes.slice(0, -1);
+    const extras = fillerPool.slice(-extraNeeded).map((s) => ({
       visualTitle: s.visualTitle,
       narration: s.narration,
       imagePrompt: s.imagePrompt,
       durationSec: s.durationSec,
     }));
-    combined = combined.concat(extra);
+    if (combined.length >= 2) {
+      const conclusion = combined[combined.length - 1];
+      combined = [...combined.slice(0, -1), ...extras, conclusion].slice(0, targetScenes);
+    } else {
+      combined = [...combined, ...extras].slice(0, targetScenes);
+    }
   } else if (combined.length > targetScenes) {
     combined = combined.slice(0, targetScenes);
   }
@@ -1090,9 +1317,13 @@ function finalizeLocalLlmScenes(
 
   let cursor = 0;
   const scenes: GeneratedSceneItem[] = combined.map((sc, idx) => {
-    const dur = Math.round(baseDurations[idx] * scale * 10) / 10;
     const startSec = cursor;
-    const endSec = cursor + dur;
+    const isLast = idx === combined.length - 1;
+    let dur = Math.round(baseDurations[idx] * scale * 10) / 10;
+    if (isLast && startSec + dur < requiredMinSec) {
+      dur = Math.ceil((requiredMinSec - startSec) * 10) / 10;
+    }
+    const endSec = Math.round((startSec + dur) * 10) / 10;
     cursor = endSec;
     return {
       index: idx,
@@ -1106,9 +1337,9 @@ function finalizeLocalLlmScenes(
   });
 
   return {
-    title: String(raw.title || fallbackPrompt).trim(),
-    summary: String(raw.summary || '').trim(),
-    totalDurationSec: cursor,
+    title: String(raw.title || fallbackPrompt).replace(/—/g, '-').trim(),
+    summary: String(raw.summary || '').replace(/—/g, '-').trim(),
+    totalDurationSec: Math.round(cursor * 10) / 10,
     scenes,
     engineUsed,
   };
@@ -1120,6 +1351,52 @@ export interface LocalLlmResourceLimit {
   numGpu?: number;
   maxTokens?: number;
   keepAlive?: string;
+}
+
+function pickBestMatchingModel(preferred: string, available: string[]): string {
+  const cleanPref = preferred.trim().toLowerCase();
+  if (!available.length) return preferred.trim();
+  if (!cleanPref) return available[0];
+  const exact = available.find((m) => m.toLowerCase() === cleanPref);
+  if (exact) return exact;
+  const prefix = available.find((m) => m.toLowerCase().startsWith(cleanPref.split(':')[0]));
+  if (prefix) return prefix;
+  return available[0];
+}
+
+function buildCompactLocalScriptPrompts(params: {
+  prompt: string;
+  aspectRatio?: string;
+  langLabel: string;
+  videoType: string;
+  visualTheme: AiTheme;
+  targetScenes: number;
+  targetTotalSec: number;
+  numCtx?: number;
+}) {
+  const ratioLabel = params.aspectRatio || '9:16';
+  const framingDesc =
+    ratioLabel === '16:9'
+      ? 'widescreen 16:9'
+      : ratioLabel === '1:1'
+        ? 'square 1:1'
+        : ratioLabel === '4:5'
+          ? 'portrait 4:5'
+          : 'vertical 9:16';
+  const ctxSize = params.numCtx || 2560;
+  // Cap local small-LLM scene generation count so compact 3B-4B models produce complete, high-quality JSON fast without token truncation
+  const llmSceneGoal = Math.max(8, Math.min(params.targetScenes, ctxSize <= 2560 ? 12 : 16));
+  const perSceneTarget = Math.max(12, Math.round(params.targetTotalSec / params.targetScenes));
+
+  const systemPrompt =
+    `You are a ${framingDesc} video scriptwriter. Reply with ONE valid JSON object ONLY (no markdown, no explanation): {"title":string,"summary":string,"scenes":[{"visualTitle":string,"narration":string,"imagePrompt":string,"durationSec":number}]}. Avoid em dashes.`;
+  const userPrompt = `Topic: "${params.prompt}"
+Language: ${params.langLabel}
+Style: ${params.videoType}, visual mood: ${params.visualTheme}, frame: ${ratioLabel}
+Write ${llmSceneGoal} cohesive scenes from Hook to Deep Insights to Strong Conclusion.
+Each scene: concise visualTitle (3-5 words), spoken narration (25-40 natural words), visual imagePrompt (${ratioLabel}), durationSec ~${perSceneTarget}. Output valid JSON only.`;
+
+  return { systemPrompt, userPrompt };
 }
 
 export async function generateOllamaScript(params: {
@@ -1135,68 +1412,104 @@ export async function generateOllamaScript(params: {
   endpoint?: string;
   model?: string;
   resourceLimit?: LocalLlmResourceLimit;
+  signal?: AbortSignal;
 }) {
   const ep = (params.endpoint || process.env.OLLAMA_HOST || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-  let model = (params.model || '').trim();
-  if (!model) {
+  let availableModels: string[] = [];
+  try {
     const tags = await fetchJsonWithTimeout<{ models?: Array<{ name?: string; model?: string }> }>(
       `${ep}/api/tags`,
       { method: 'GET' },
-      2000
+      2500,
+      params.signal
     );
-    model = String(tags.models?.[0]?.name || tags.models?.[0]?.model || '').trim();
+    availableModels = (tags.models || [])
+      .map((m) => String(m.name || m.model || '').trim())
+      .filter(Boolean);
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') throw err;
+    throw new Error('Server Ollama lokal tidak merespons di ' + ep);
   }
+
+  const model = pickBestMatchingModel(params.model || '', availableModels);
   if (!model) {
     throw new Error('Tidak ada model Ollama lokal yang terpasang.');
   }
 
-  const ratioLabel = params.aspectRatio || '9:16';
-  const framingDesc =
-    ratioLabel === '16:9'
-      ? 'widescreen 16:9'
-      : ratioLabel === '1:1'
-        ? 'square 1:1'
-        : ratioLabel === '4:5'
-          ? 'portrait 4:5'
-          : 'vertical 9:16';
-  const perSceneTarget = Math.max(12, Math.round(params.targetTotalSec / params.targetScenes));
-  const systemPrompt =
-    `You are a ${framingDesc} documentary scriptwriter. Output strictly valid JSON matching { "title": string, "summary": string, "scenes": [{ "visualTitle": string, "narration": string, "imagePrompt": string, "durationSec": number }] }.`;
-  const userPrompt = `Create a ${framingDesc} video script about: "${params.prompt}".
-Language: ${params.langLabel}. Style: ${params.videoType}, visual mood: ${params.visualTheme}.
-Target total duration: ${params.safeMinutes} minutes (${params.targetTotalSec} seconds).
-Generate ${params.targetScenes} sequential scenes (Hook -> Context -> Deep Dive -> Examples -> Conclusion).
-Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visualTitle (3-6 words), and descriptive imagePrompt composed for ${ratioLabel}. Return ONLY JSON.`;
-
   const limit = params.resourceLimit;
-  const ollamaOptions: Record<string, number> = {};
-  if (limit?.numCtx && limit.numCtx > 0) ollamaOptions.num_ctx = Math.round(limit.numCtx);
-  if (limit?.numThread && limit.numThread > 0) ollamaOptions.num_thread = Math.round(limit.numThread);
-  if (limit?.numGpu !== undefined && limit.numGpu >= 0) ollamaOptions.num_gpu = Math.round(limit.numGpu);
+  const { systemPrompt, userPrompt } = buildCompactLocalScriptPrompts({
+    prompt: params.prompt,
+    aspectRatio: params.aspectRatio,
+    langLabel: params.langLabel,
+    videoType: params.videoType,
+    visualTheme: params.visualTheme,
+    targetScenes: params.targetScenes,
+    targetTotalSec: params.targetTotalSec,
+    numCtx: limit?.numCtx,
+  });
 
-  const data = await fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
-    `${ep}/api/chat`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        stream: false,
-        format: 'json',
-        ...(limit?.keepAlive ? { keep_alive: limit.keepAlive } : { keep_alive: '90s' }),
-        ...(Object.keys(ollamaOptions).length > 0 ? { options: ollamaOptions } : {}),
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    },
-    120_000
-  );
+  const requestedGpuLayers =
+    limit?.numGpu !== undefined && limit.numGpu > 0 ? Math.round(limit.numGpu) : 0;
+
+  const callOllamaChat = (numGpuOverride?: number) => {
+    const ollamaOptions: Record<string, number> = {
+      num_predict: Math.max(1800, Math.min(3400, Math.round(limit?.maxTokens || 2400))),
+      temperature: 0.65,
+    };
+    if (limit?.numCtx && limit.numCtx > 0) ollamaOptions.num_ctx = Math.round(limit.numCtx);
+    if (limit?.numThread && limit.numThread > 0) ollamaOptions.num_thread = Math.round(limit.numThread);
+    const effectiveGpu = numGpuOverride !== undefined ? numGpuOverride : limit?.numGpu;
+    if (effectiveGpu !== undefined && effectiveGpu >= 0) {
+      ollamaOptions.num_gpu = Math.round(effectiveGpu);
+    }
+
+    return fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
+      `${ep}/api/chat`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          format: 'json',
+          ...(limit?.keepAlive ? { keep_alive: limit.keepAlive } : { keep_alive: '90s' }),
+          options: ollamaOptions,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      },
+      150_000,
+      params.signal
+    );
+  };
+
+  let data: { message?: { content?: string }; response?: string };
+  let usedGpu = requestedGpuLayers > 0;
+  let gpuOffloadLayers = requestedGpuLayers;
+  let fallbackReason: string | undefined;
+
+  try {
+    data = await callOllamaChat();
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError' || params.signal?.aborted) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (requestedGpuLayers > 0) {
+      fallbackReason = `Offload GPU Ollama (${requestedGpuLayers} layer) gagal (${msg}); otomatis dialihkan ke CPU (${Math.round(limit?.numThread || 4)} thread).`;
+      usedGpu = false;
+      gpuOffloadLayers = 0;
+      data = await callOllamaChat(0);
+    } else {
+      throw err;
+    }
+  }
 
   const rawText = data.message?.content || data.response || '{}';
   const parsed = parseJsonFromLlmText(rawText);
-  return finalizeLocalLlmScenes(
+  const finalized = finalizeLocalLlmScenes(
     parsed,
     params.prompt,
     params.targetScenes,
@@ -1206,6 +1519,16 @@ Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visua
     params.videoType,
     `ollama:${model}`
   );
+  const hardwareOptimization: GpuExecutionMetadata = {
+    usedGpu,
+    backendUsed: usedGpu ? 'gpu-offload' : 'cpu',
+    gpuOffloadLayers,
+    ...(fallbackReason ? { fallbackReason } : {}),
+  };
+  return {
+    ...finalized,
+    hardwareOptimization,
+  };
 }
 
 export async function generateOpenAiCompatScript(params: {
@@ -1221,6 +1544,7 @@ export async function generateOpenAiCompatScript(params: {
   endpoint?: string;
   model?: string;
   resourceLimit?: LocalLlmResourceLimit;
+  signal?: AbortSignal;
 }) {
   const requestedEp = String(params.endpoint || process.env.LOCAL_OPENAI_URL || '').trim();
   const resolved = await resolveLiveOpenAiEndpoint(requestedEp, {
@@ -1229,13 +1553,20 @@ export async function generateOpenAiCompatScript(params: {
   });
   const ep = resolved.endpoint;
 
+  if (params.signal?.aborted) {
+    const abortErr = new Error('Permintaan AI dibatalkan.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
   let model = (params.model || resolved.model || '').trim();
   if (!model) {
     try {
       const modelsRes = await fetchJsonWithTimeout<{ data?: Array<{ id?: string }> }>(
         `${ep}/models`,
         { method: 'GET' },
-        2000
+        2000,
+        params.signal
       );
       model = String(modelsRes.data?.[0]?.id || '').trim();
     } catch {
@@ -1244,49 +1575,61 @@ export async function generateOpenAiCompatScript(params: {
   }
   if (!model) model = 'local-model';
 
-  const ratioLabel = params.aspectRatio || '9:16';
-  const framingDesc =
-    ratioLabel === '16:9'
-      ? 'widescreen 16:9'
-      : ratioLabel === '1:1'
-        ? 'square 1:1'
-        : ratioLabel === '4:5'
-          ? 'portrait 4:5'
-          : 'vertical 9:16';
-  const perSceneTarget = Math.max(12, Math.round(params.targetTotalSec / params.targetScenes));
-  const systemPrompt =
-    `You are a ${framingDesc} documentary scriptwriter. Return ONLY valid JSON matching { "title": string, "summary": string, "scenes": [{ "visualTitle": string, "narration": string, "imagePrompt": string, "durationSec": number }] }.`;
-  const userPrompt = `Create a ${framingDesc} video script about: "${params.prompt}".
-Language: ${params.langLabel}. Style: ${params.videoType}, visual mood: ${params.visualTheme}.
-Target total duration: ${params.safeMinutes} minutes (${params.targetTotalSec} seconds).
-Generate ${params.targetScenes} sequential scenes (Hook -> Context -> Deep Dive -> Examples -> Conclusion).
-Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visualTitle (3-6 words), and descriptive imagePrompt composed for ${ratioLabel}. Output strictly valid JSON.`;
+  const { systemPrompt, userPrompt } = buildCompactLocalScriptPrompts({
+    prompt: params.prompt,
+    aspectRatio: params.aspectRatio,
+    langLabel: params.langLabel,
+    videoType: params.videoType,
+    visualTheme: params.visualTheme,
+    targetScenes: params.targetScenes,
+    targetTotalSec: params.targetTotalSec,
+    numCtx: params.resourceLimit?.numCtx,
+  });
 
-  const data = await fetchJsonWithTimeout<{
-    choices?: Array<{ message?: { content?: string } }>;
-  }>(
-    `${ep}/chat/completions`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        temperature: 0.7,
-        ...(params.resourceLimit?.maxTokens
-          ? { max_tokens: Math.round(params.resourceLimit.maxTokens) }
-          : { max_tokens: 2600 }),
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    },
-    120_000
-  );
+  const payloadBody = JSON.stringify({
+    model,
+    temperature: 0.65,
+    max_tokens: Math.max(1800, Math.min(3400, Math.round(params.resourceLimit?.maxTokens || 2400))),
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  });
+
+  let data: { choices?: Array<{ message?: { content?: string } }> };
+  try {
+    data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+      `${ep}/chat/completions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payloadBody,
+      },
+      150_000,
+      params.signal
+    );
+  } catch (err) {
+    // Embedded llama-server may briefly return HTTP 503 while warming KV cache right after /health
+    if ((err as { name?: string })?.name !== 'AbortError' && /HTTP 503/i.test(String(err))) {
+      await new Promise((r) => setTimeout(r, 1500));
+      data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+        `${ep}/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payloadBody,
+        },
+        150_000,
+        params.signal
+      );
+    } else {
+      throw err;
+    }
+  }
 
   const rawText = data.choices?.[0]?.message?.content || '{}';
   const parsed = parseJsonFromLlmText(rawText);
-  return finalizeLocalLlmScenes(
+  const finalized = finalizeLocalLlmScenes(
     parsed,
     params.prompt,
     params.targetScenes,
@@ -1296,6 +1639,16 @@ Each scene ~${perSceneTarget}s (~30-45 spoken words in narration), concise visua
     params.videoType,
     `local-openai:${model}`
   );
+  const hardwareOptimization: GpuExecutionMetadata = {
+    usedGpu: Boolean(resolved.usedGpu),
+    backendUsed: resolved.backendUsed || 'cpu',
+    gpuOffloadLayers: resolved.gpuOffloadLayers ?? 0,
+    ...(resolved.gpuFallbackReason ? { fallbackReason: resolved.gpuFallbackReason } : {}),
+  };
+  return {
+    ...finalized,
+    hardwareOptimization,
+  };
 }
 
 export interface LocalHighlightCueInput {
@@ -1644,8 +1997,14 @@ Return ONLY valid JSON: { "clips": [{ "startCueIndex": number, "endCueIndex": nu
 Transcript:
 ${indexedTranscript}`;
 
+  const totalTranscriptDur =
+    safeCues.length > 0 ? Math.max(0, safeCues[safeCues.length - 1].end - safeCues[0].start) : 0;
+  const minAcceptedSpanSec = compilationMode
+    ? 2.5
+    : Math.min(Math.max(4.5, effectiveMin * 0.45), Math.max(3, totalTranscriptDur * 0.5));
+
   const mapLlmClips = (rawList: LocalHighlightCandidate[]): LocalHighlightCandidate[] => {
-    return rawList
+    const mapped = rawList
       .map((c) => {
         const startCueIndex = Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.startCueIndex) || 0)));
         const endCueIndex = Math.max(0, Math.min(safeCues.length - 1, Math.round(Number(c.endCueIndex) || 0)));
@@ -1665,48 +2024,98 @@ ${indexedTranscript}`;
         return {
           startCueIndex,
           endCueIndex,
-          title: String(c.title || '').trim().slice(0, 80),
-          hook: String(c.hook || '').trim().slice(0, 140),
-          reason: String(c.reason || '').trim().slice(0, 240),
+          title: String(c.title || '').replace(/—/g, '-').trim().slice(0, 80),
+          hook: String(c.hook || '').replace(/—/g, '-').trim().slice(0, 140),
+          reason: String(c.reason || '').replace(/—/g, '-').trim().slice(0, 240),
           ...norm,
         };
       })
-      .filter((c) => c.endCueIndex >= c.startCueIndex && c.title);
+      .filter((c) => {
+        if (c.endCueIndex < c.startCueIndex || !c.title) return false;
+        const sCue = safeCues[c.startCueIndex];
+        const eCue = safeCues[c.endCueIndex];
+        if (!sCue || !eCue) return false;
+        return eCue.end - sCue.start >= minAcceptedSpanSec;
+      });
+
+    if (compilationMode || mapped.length <= 1) return mapped;
+
+    // Sort by score descending and filter overlapping candidates for clean standalone clips
+    const sortedByScore = [...mapped].sort((a, b) => b.score - a.score);
+    const nonOverlapping: LocalHighlightCandidate[] = [];
+    const usedRanges: Array<{ s: number; e: number }> = [];
+    for (const item of sortedByScore) {
+      const sSec = safeCues[item.startCueIndex].start;
+      const eSec = safeCues[item.endCueIndex].end;
+      const overlaps = usedRanges.some((r) => Math.max(r.s, sSec) < Math.min(r.e, eSec) - 2);
+      if (overlaps) continue;
+      usedRanges.push({ s: sSec, e: eSec });
+      nonOverlapping.push(item);
+    }
+    return nonOverlapping.sort((a, b) => a.startCueIndex - b.startCueIndex);
   };
 
   if (engines.ollama.available && engines.ollama.models.length > 0) {
     try {
       const model = engines.ollama.models[0];
-      const data = await fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
-        `${engines.ollama.endpoint}/api/chat`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            stream: false,
-            format: 'json',
-            messages: [
-              { role: 'system', content: 'Output strictly valid JSON matching the clips schema.' },
-              { role: 'user', content: prompt },
-            ],
-          }),
-        },
-        45_000
-      );
-      const parsed = JSON.parse(
-        String(data.message?.content || data.response || '{}')
-          .replace(/^```(?:json)?\s*/i, '')
-          .replace(/```\s*$/i, '')
-          .trim()
-      ) as { clips?: LocalHighlightCandidate[] };
-      const valid = mapLlmClips(Array.isArray(parsed.clips) ? parsed.clips : []);
-      if (valid.length > 0) {
-        if (compilationMode) {
-          const compiled = buildCompilationHighlight(valid, safeCues, compileTarget, focusPrompt);
-          if (compiled) return { clips: [compiled], engineUsed: `ollama:${model}` };
+      const budgetInfo = await resolveStudioLocalLlmBudget(model);
+      if (!budgetInfo.preFlightBlocked) {
+        const requestedGpuLayers =
+          budgetInfo.resourceLimit.numGpu && budgetInfo.resourceLimit.numGpu > 0
+            ? Math.round(budgetInfo.resourceLimit.numGpu)
+            : 0;
+        const runOllamaHighlight = (numGpuOverride?: number) => {
+          const ollamaOptions: Record<string, number> = {
+            num_predict: Math.min(2200, budgetInfo.resourceLimit.maxTokens || 1800),
+            temperature: 0.35,
+          };
+          if (budgetInfo.resourceLimit.numCtx) ollamaOptions.num_ctx = Math.round(budgetInfo.resourceLimit.numCtx);
+          if (budgetInfo.resourceLimit.numThread) ollamaOptions.num_thread = Math.round(budgetInfo.resourceLimit.numThread);
+          const effGpu = numGpuOverride !== undefined ? numGpuOverride : budgetInfo.resourceLimit.numGpu;
+          if (effGpu !== undefined && effGpu >= 0) ollamaOptions.num_gpu = Math.round(effGpu);
+
+          return fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
+            `${engines.ollama.endpoint}/api/chat`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model,
+                stream: false,
+                format: 'json',
+                ...(budgetInfo.resourceLimit.keepAlive ? { keep_alive: budgetInfo.resourceLimit.keepAlive } : {}),
+                options: ollamaOptions,
+                messages: [
+                  { role: 'system', content: 'Output strictly valid JSON matching the clips schema.' },
+                  { role: 'user', content: prompt },
+                ],
+              }),
+            },
+            45_000
+          );
+        };
+
+        let data: { message?: { content?: string }; response?: string };
+        try {
+          data = await runOllamaHighlight();
+        } catch (err) {
+          if (requestedGpuLayers > 0) {
+            data = await runOllamaHighlight(0);
+          } else {
+            throw err;
+          }
         }
-        return { clips: valid.slice(0, limit), engineUsed: `ollama:${model}` };
+        const parsed = extractRelaxedJsonObject<{ clips?: LocalHighlightCandidate[] }>(
+          String(data.message?.content || data.response || '{}')
+        );
+        const valid = mapLlmClips(Array.isArray(parsed?.clips) ? parsed!.clips! : []);
+        if (valid.length > 0) {
+          if (compilationMode) {
+            const compiled = buildCompilationHighlight(valid, safeCues, compileTarget, focusPrompt);
+            if (compiled) return { clips: [compiled], engineUsed: `ollama:${model}` };
+          }
+          return { clips: valid.slice(0, limit), engineUsed: `ollama:${model}` };
+        }
       }
     } catch {
       // Fall through cleanly to next local engine
@@ -1715,40 +2124,41 @@ ${indexedTranscript}`;
 
   if (engines.openaiLocal.available) {
     try {
-      const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
-        preferredModel: engines.openaiLocal.models[0],
-      });
-      const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
-      const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
-        `${resolved.endpoint}/chat/completions`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            temperature: 0.4,
-            max_tokens: 1800,
-            messages: [
-              { role: 'system', content: 'Return strictly valid JSON.' },
-              { role: 'user', content: prompt },
-            ],
-          }),
-        },
-        45_000
-      );
-      const raw = String(data.choices?.[0]?.message?.content || '{}');
-      const sIdx = raw.indexOf('{');
-      const eIdx = raw.lastIndexOf('}');
-      const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? raw.slice(sIdx, eIdx + 1) : raw) as {
-        clips?: LocalHighlightCandidate[];
-      };
-      const valid = mapLlmClips(Array.isArray(parsed.clips) ? parsed.clips : []);
-      if (valid.length > 0) {
-        if (compilationMode) {
-          const compiled = buildCompilationHighlight(valid, safeCues, compileTarget, focusPrompt);
-          if (compiled) return { clips: [compiled], engineUsed: `local-openai:${model}` };
+      const budgetInfo = await resolveStudioLocalLlmBudget(engines.openaiLocal.models[0] || '');
+      if (!budgetInfo.preFlightBlocked) {
+        const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
+          preferredModel: engines.openaiLocal.models[0],
+          resourceLimit: budgetInfo.resourceLimit,
+        });
+        const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
+        const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+          `${resolved.endpoint}/chat/completions`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              temperature: 0.4,
+              max_tokens: 1800,
+              messages: [
+                { role: 'system', content: 'Return strictly valid JSON.' },
+                { role: 'user', content: prompt },
+              ],
+            }),
+          },
+          45_000
+        );
+        const parsed = extractRelaxedJsonObject<{ clips?: LocalHighlightCandidate[] }>(
+          String(data.choices?.[0]?.message?.content || '{}')
+        );
+        const valid = mapLlmClips(Array.isArray(parsed?.clips) ? parsed!.clips! : []);
+        if (valid.length > 0) {
+          if (compilationMode) {
+            const compiled = buildCompilationHighlight(valid, safeCues, compileTarget, focusPrompt);
+            if (compiled) return { clips: [compiled], engineUsed: `local-openai:${model}` };
+          }
+          return { clips: valid.slice(0, limit), engineUsed: `local-openai:${model}` };
         }
-        return { clips: valid.slice(0, limit), engineUsed: `local-openai:${model}` };
       }
     } catch {
       // Fall through cleanly to offline heuristic analyzer
@@ -1940,14 +2350,14 @@ export async function transcribeLocalWhisperWav(params: {
         const parsed = JSON.parse(await fs.promises.readFile(outJsonPath, 'utf8')) as {
           transcription?: Array<{ offsets?: { from?: number; to?: number }; text?: string }>;
         };
-        const cues = (parsed.transcription || [])
-          .map((t) => ({
-            start: Math.max(0, (Number(t.offsets?.from) || 0) / 1000),
-            end: Math.max(0.2, (Number(t.offsets?.to) || 0) / 1000),
-            text: String(t.text || '').trim(),
-          }))
-          .filter((c) => c.text && c.end > c.start);
-        if (cues.length > 0) {
+        if (Array.isArray(parsed.transcription)) {
+          const cues = parsed.transcription
+            .map((t) => ({
+              start: Math.max(0, (Number(t.offsets?.from) || 0) / 1000),
+              end: Math.max(0.2, (Number(t.offsets?.to) || 0) / 1000),
+              text: String(t.text || '').trim(),
+            }))
+            .filter((c) => c.text && c.end > c.start);
           return {
             cues,
             engineUsed: `local-whisper-cpp:${path.basename(modelPath)}`,
@@ -1957,7 +2367,8 @@ export async function transcribeLocalWhisperWav(params: {
       return null;
     };
 
-    if (isWhisperCpp && modelPath) {
+    if (isWhisperCpp) {
+      if (!modelPath) return null;
       try {
         const resCpp = await runWhisperCpp();
         if (resCpp) return resCpp;
@@ -1979,14 +2390,14 @@ export async function transcribeLocalWhisperWav(params: {
         const parsed = JSON.parse(await fs.promises.readFile(outJsonPath, 'utf8')) as {
           segments?: Array<{ start?: number; end?: number; text?: string }>;
         };
-        const cues = (parsed.segments || [])
-          .map((s) => ({
-            start: Math.max(0, Number(s.start) || 0),
-            end: Math.max(0.2, Number(s.end) || 0),
-            text: String(s.text || '').trim(),
-          }))
-          .filter((c) => c.text && c.end > c.start);
-        if (cues.length > 0) {
+        if (Array.isArray(parsed.segments)) {
+          const cues = parsed.segments
+            .map((s) => ({
+              start: Math.max(0, Number(s.start) || 0),
+              end: Math.max(0.2, Number(s.end) || 0),
+              text: String(s.text || '').trim(),
+            }))
+            .filter((c) => c.text && c.end > c.start);
           return { cues, engineUsed: `local-whisper:${engines.binaries.whisper.binaryName || 'whisper'}` };
         }
       }
@@ -2030,21 +2441,50 @@ ${transcript || currentTitle}`;
     try {
       if (engines.ollama.available && engines.ollama.models.length > 0) {
         const model = engines.ollama.models[0];
-        const resp = await fetch(`${engines.ollama.endpoint}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            stream: false,
-            format: 'json',
-            messages: [{ role: 'user', content: prompt }],
-          }),
-          signal: AbortSignal.timeout(25000),
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as { message?: { content?: string } };
-          const parsed = JSON.parse(data.message?.content || '{}') as { title?: string; hook?: string };
-          if (parsed.title) {
+        const budgetInfo = await resolveStudioLocalLlmBudget(model);
+        if (!budgetInfo.preFlightBlocked) {
+          const requestedGpu =
+            budgetInfo.resourceLimit.numGpu && budgetInfo.resourceLimit.numGpu > 0
+              ? Math.round(budgetInfo.resourceLimit.numGpu)
+              : 0;
+          const runOllamaHook = (numGpuOverride?: number) => {
+            const ollamaOptions: Record<string, number> = { num_predict: 220, temperature: 0.7 };
+            if (budgetInfo.resourceLimit.numCtx) ollamaOptions.num_ctx = Math.round(budgetInfo.resourceLimit.numCtx);
+            if (budgetInfo.resourceLimit.numThread) ollamaOptions.num_thread = Math.round(budgetInfo.resourceLimit.numThread);
+            const effGpu = numGpuOverride !== undefined ? numGpuOverride : budgetInfo.resourceLimit.numGpu;
+            if (effGpu !== undefined && effGpu >= 0) ollamaOptions.num_gpu = Math.round(effGpu);
+
+            return fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
+              `${engines.ollama.endpoint}/api/chat`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  model,
+                  stream: false,
+                  format: 'json',
+                  ...(budgetInfo.resourceLimit.keepAlive ? { keep_alive: budgetInfo.resourceLimit.keepAlive } : {}),
+                  options: ollamaOptions,
+                  messages: [{ role: 'user', content: prompt }],
+                }),
+              },
+              25_000
+            );
+          };
+          let data: { message?: { content?: string }; response?: string };
+          try {
+            data = await runOllamaHook();
+          } catch (err) {
+            if (requestedGpu > 0) {
+              data = await runOllamaHook(0);
+            } else {
+              throw err;
+            }
+          }
+          const parsed = extractRelaxedJsonObject<{ title?: string; hook?: string }>(
+            String(data.message?.content || data.response || '{}')
+          );
+          if (parsed?.title) {
             return {
               title: String(parsed.title).replace(/—/g, '-').trim().slice(0, 68),
               hook: String(parsed.hook || parsed.title).replace(/—/g, '-').trim().slice(0, 130),
@@ -2054,34 +2494,36 @@ ${transcript || currentTitle}`;
         }
       }
       if (engines.openaiLocal.available) {
-        const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
-          preferredModel: engines.openaiLocal.models[0],
-        });
-        const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
-        const resp = await fetch(`${resolved.endpoint}/chat/completions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: 'user', content: prompt }],
-            temperature: 0.7,
-            max_tokens: 180,
-          }),
-          signal: AbortSignal.timeout(25000),
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
-          const raw = data.choices?.[0]?.message?.content || '';
-          const match = raw.match(/\{[\s\S]*\}/);
-          if (match) {
-            const parsed = JSON.parse(match[0]) as { title?: string; hook?: string };
-            if (parsed.title) {
-              return {
-                title: String(parsed.title).replace(/—/g, '-').trim().slice(0, 68),
-                hook: String(parsed.hook || parsed.title).replace(/—/g, '-').trim().slice(0, 130),
-                engineUsed: `local-openai:${model}`,
-              };
-            }
+        const budgetInfo = await resolveStudioLocalLlmBudget(engines.openaiLocal.models[0] || '');
+        if (!budgetInfo.preFlightBlocked) {
+          const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
+            preferredModel: engines.openaiLocal.models[0],
+            resourceLimit: budgetInfo.resourceLimit,
+          });
+          const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
+          const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+            `${resolved.endpoint}/chat/completions`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model,
+                messages: [{ role: 'user', content: prompt }],
+                temperature: 0.7,
+                max_tokens: 220,
+              }),
+            },
+            25_000
+          );
+          const parsed = extractRelaxedJsonObject<{ title?: string; hook?: string }>(
+            String(data.choices?.[0]?.message?.content || '')
+          );
+          if (parsed?.title) {
+            return {
+              title: String(parsed.title).replace(/—/g, '-').trim().slice(0, 68),
+              hook: String(parsed.hook || parsed.title).replace(/—/g, '-').trim().slice(0, 130),
+              engineUsed: `local-openai:${model}`,
+            };
           }
         }
       }
@@ -2091,6 +2533,7 @@ ${transcript || currentTitle}`;
   }
 
   const baseCore = (transcript || currentTitle || 'Momen Penting Ini')
+    .replace(/—/g, '-')
     .replace(/[.!?]+$/g, '')
     .split(/[.!?]/)[0]
     .trim()
@@ -2107,12 +2550,12 @@ ${transcript || currentTitle}`;
         { title: `Why ${baseCore}?`, hook: `Watch closely right here: ${baseCore}` },
         { title: `The truth about ${baseCore}`, hook: `Most people miss this detail: ${baseCore}` },
         { title: `Don't skip: ${baseCore}`, hook: `Here is why ${baseCore} changes everything` },
-        { title: `Unlocking ${baseCore}!`, hook: `Catch the exact moment ${baseCore} happens` },
+        { title: `Don't miss ${baseCore}!`, hook: `Catch the exact moment ${baseCore} happens` },
       ];
   const pick = templates[variation % templates.length];
   return {
-    title: pick.title.slice(0, 68),
-    hook: pick.hook.slice(0, 130),
+    title: pick.title.replace(/—/g, '-').slice(0, 68),
+    hook: pick.hook.replace(/—/g, '-').slice(0, 130),
     engineUsed: 'builtin-local-hook-rewriter',
   };
 }
@@ -2165,8 +2608,16 @@ export async function translateLocalSubtitles(params: {
   const engines = await probeLocalAiEngines();
   if (!engines.ollama.available && !engines.openaiLocal.available) {
     throw new Error(
-      'Ollama/LM Studio tidak aktif dan API Key AI belum diisi. Aktifkan Ollama lokal atau isi API Key di Pengaturan AI.'
+      'Ollama/LLM Mandiri tidak aktif dan API Key AI belum diisi. Aktifkan AI lokal atau isi API Key di Pengaturan AI.'
     );
+  }
+
+  const primaryModelName = engines.ollama.available
+    ? engines.ollama.models[0] || ''
+    : engines.openaiLocal.models[0] || '';
+  const budgetInfo = await resolveStudioLocalLlmBudget(primaryModelName);
+  if (budgetInfo.preFlightBlocked) {
+    throw new Error(budgetInfo.blockReason || 'Pemakaian RAM mencapai batas aman untuk penerjemahan lokal.');
   }
 
   const protectedCues = params.cues.map((c, idx) => {
@@ -2174,8 +2625,24 @@ export async function translateLocalSubtitles(params: {
     return { idx, start: c.start, end: c.end, ...res };
   });
 
-  const payloadLines = protectedCues.map((c) => `[${c.idx}] ${c.maskedText}`).join('\n');
-  const prompt = `Translate each numbered subtitle line naturally into ${params.targetLanguage} suitable for short-form video captions.
+  const batchSize =
+    budgetInfo.resourceLimit.numCtx && budgetInfo.resourceLimit.numCtx <= 2560 ? 25 : 35;
+  const byIdx = new Map<number, string>();
+  let engineUsed = 'local-llm';
+
+  if (engines.ollama.available && engines.ollama.models.length > 0) {
+    const model = engines.ollama.models[0];
+    engineUsed = `ollama:${model}`;
+    const requestedGpu =
+      budgetInfo.resourceLimit.numGpu && budgetInfo.resourceLimit.numGpu > 0
+        ? Math.round(budgetInfo.resourceLimit.numGpu)
+        : 0;
+    let forceCpu = false;
+
+    for (let i = 0; i < protectedCues.length; i += batchSize) {
+      const slice = protectedCues.slice(i, i + batchSize);
+      const payloadLines = slice.map((c) => `[${c.idx}] ${c.maskedText}`).join('\n');
+      const prompt = `Translate each numbered subtitle line naturally into ${params.targetLanguage} suitable for short-form video captions.
 CRITICAL RULES:
 - Keep every placeholder token matching __GLOSSARY_N__ completely untouched and in natural order.
 - Never use em dashes.
@@ -2184,66 +2651,101 @@ CRITICAL RULES:
 Lines:
 ${payloadLines}`;
 
-  let translations: Array<{ idx: number; text: string }> = [];
-  let engineUsed = 'local-llm';
+      const runOllamaBatch = (numGpuOverride?: number) => {
+        const ollamaOptions: Record<string, number> = {
+          num_predict: Math.min(2400, budgetInfo.resourceLimit.maxTokens || 2000),
+          temperature: 0.25,
+        };
+        if (budgetInfo.resourceLimit.numCtx) ollamaOptions.num_ctx = Math.round(budgetInfo.resourceLimit.numCtx);
+        if (budgetInfo.resourceLimit.numThread) ollamaOptions.num_thread = Math.round(budgetInfo.resourceLimit.numThread);
+        const effGpu = numGpuOverride !== undefined ? numGpuOverride : budgetInfo.resourceLimit.numGpu;
+        if (effGpu !== undefined && effGpu >= 0) ollamaOptions.num_gpu = Math.round(effGpu);
 
-  if (engines.ollama.available && engines.ollama.models.length > 0) {
-    const model = engines.ollama.models[0];
-    const data = await fetchJsonWithTimeout<{ message?: { content?: string } }>(
-      `${engines.ollama.endpoint}/api/chat`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          stream: false,
-          format: 'json',
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      },
-      60_000
-    );
-    const parsed = JSON.parse(data.message?.content || '{}') as {
-      translations?: Array<{ idx: number; text: string }>;
-    };
-    translations = Array.isArray(parsed.translations) ? parsed.translations : [];
-    engineUsed = `ollama:${model}`;
+        return fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
+          `${engines.ollama.endpoint}/api/chat`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              stream: false,
+              format: 'json',
+              ...(budgetInfo.resourceLimit.keepAlive ? { keep_alive: budgetInfo.resourceLimit.keepAlive } : {}),
+              options: ollamaOptions,
+              messages: [{ role: 'user', content: prompt }],
+            }),
+          },
+          60_000
+        );
+      };
+
+      let data: { message?: { content?: string }; response?: string };
+      try {
+        data = await runOllamaBatch(forceCpu ? 0 : undefined);
+      } catch (err) {
+        if (!forceCpu && requestedGpu > 0) {
+          forceCpu = true;
+          data = await runOllamaBatch(0);
+        } else {
+          throw err;
+        }
+      }
+      const parsed = extractRelaxedJsonObject<{
+        translations?: Array<{ idx: number; text: string }>;
+      }>(String(data.message?.content || data.response || '{}'));
+      for (const tr of Array.isArray(parsed?.translations) ? parsed!.translations! : []) {
+        byIdx.set(Number(tr.idx), String(tr.text || ''));
+      }
+    }
   } else if (engines.openaiLocal.available) {
     const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
       preferredModel: engines.openaiLocal.models[0],
+      resourceLimit: budgetInfo.resourceLimit,
     });
     const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
-    const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
-      `${resolved.endpoint}/chat/completions`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          temperature: 0.25,
-          max_tokens: 3000,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      },
-      60_000
-    );
-    const raw = data.choices?.[0]?.message?.content || '{}';
-    const sIdx = raw.indexOf('{');
-    const eIdx = raw.lastIndexOf('}');
-    const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? raw.slice(sIdx, eIdx + 1) : raw) as {
-      translations?: Array<{ idx: number; text: string }>;
-    };
-    translations = Array.isArray(parsed.translations) ? parsed.translations : [];
     engineUsed = `local-openai:${model}`;
+
+    for (let i = 0; i < protectedCues.length; i += batchSize) {
+      const slice = protectedCues.slice(i, i + batchSize);
+      const payloadLines = slice.map((c) => `[${c.idx}] ${c.maskedText}`).join('\n');
+      const prompt = `Translate each numbered subtitle line naturally into ${params.targetLanguage} suitable for short-form video captions.
+CRITICAL RULES:
+- Keep every placeholder token matching __GLOSSARY_N__ completely untouched and in natural order.
+- Never use em dashes.
+- Return strictly valid JSON: { "translations": [{ "idx": number, "text": string }] }.
+
+Lines:
+${payloadLines}`;
+
+      const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+        `${resolved.endpoint}/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            temperature: 0.25,
+            max_tokens: Math.min(2400, budgetInfo.resourceLimit.maxTokens || 2000),
+            messages: [{ role: 'user', content: prompt }],
+          }),
+        },
+        60_000
+      );
+      const parsed = extractRelaxedJsonObject<{
+        translations?: Array<{ idx: number; text: string }>;
+      }>(String(data.choices?.[0]?.message?.content || '{}'));
+      for (const tr of Array.isArray(parsed?.translations) ? parsed!.translations! : []) {
+        byIdx.set(Number(tr.idx), String(tr.text || ''));
+      }
+    }
   }
 
-  const byIdx = new Map(translations.map((tr) => [Number(tr.idx), String(tr.text || '')]));
   const finalCues = protectedCues.map((orig) => {
     const translated = byIdx.get(orig.idx) || orig.maskedText;
     return {
       start: orig.start,
       end: orig.end,
-      text: restoreProtectedGlossaryTerms(translated, orig.tokens).trim() || orig.maskedText,
+      text: restoreProtectedGlossaryTerms(translated, orig.tokens).replace(/—/g, '-').trim() || orig.maskedText,
     };
   });
   return { cues: finalCues, engineUsed };
@@ -2282,68 +2784,96 @@ Return strict JSON: {"action": string, "summary": string, "params": object}`;
   try {
     if (engines.ollama.available && engines.ollama.models.length > 0) {
       const model = engines.ollama.models[0];
-      const data = await fetchJsonWithTimeout<{ message?: { content?: string } }>(
-        `${engines.ollama.endpoint}/api/chat`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            stream: false,
-            format: 'json',
-            messages: [{ role: 'user', content: prompt }],
-          }),
-        },
-        20_000
-      );
-      const parsed = JSON.parse(data.message?.content || '{}') as {
-        action?: string;
-        summary?: string;
-        params?: Record<string, unknown>;
-      };
-      if (parsed.action) {
-        return {
-          action: parsed.action,
-          summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
-          params: parsed.params || {},
-          engineUsed: `ollama:${model}`,
+      const budgetInfo = await resolveStudioLocalLlmBudget(model);
+      if (!budgetInfo.preFlightBlocked) {
+        const requestedGpu =
+          budgetInfo.resourceLimit.numGpu && budgetInfo.resourceLimit.numGpu > 0
+            ? Math.round(budgetInfo.resourceLimit.numGpu)
+            : 0;
+        const runOllamaCmd = (numGpuOverride?: number) => {
+          const ollamaOptions: Record<string, number> = { num_predict: 260, temperature: 0.2 };
+          if (budgetInfo.resourceLimit.numCtx) ollamaOptions.num_ctx = Math.round(budgetInfo.resourceLimit.numCtx);
+          if (budgetInfo.resourceLimit.numThread) ollamaOptions.num_thread = Math.round(budgetInfo.resourceLimit.numThread);
+          const effGpu = numGpuOverride !== undefined ? numGpuOverride : budgetInfo.resourceLimit.numGpu;
+          if (effGpu !== undefined && effGpu >= 0) ollamaOptions.num_gpu = Math.round(effGpu);
+
+          return fetchJsonWithTimeout<{ message?: { content?: string }; response?: string }>(
+            `${engines.ollama.endpoint}/api/chat`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model,
+                stream: false,
+                format: 'json',
+                ...(budgetInfo.resourceLimit.keepAlive ? { keep_alive: budgetInfo.resourceLimit.keepAlive } : {}),
+                options: ollamaOptions,
+                messages: [{ role: 'user', content: prompt }],
+              }),
+            },
+            20_000
+          );
         };
+        let data: { message?: { content?: string }; response?: string };
+        try {
+          data = await runOllamaCmd();
+        } catch (err) {
+          if (requestedGpu > 0) {
+            data = await runOllamaCmd(0);
+          } else {
+            throw err;
+          }
+        }
+        const parsed = extractRelaxedJsonObject<{
+          action?: string;
+          summary?: string;
+          params?: Record<string, unknown>;
+        }>(String(data.message?.content || data.response || '{}'));
+        if (parsed?.action) {
+          return {
+            action: parsed.action,
+            summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
+            params: parsed.params || {},
+            engineUsed: `ollama:${model}`,
+          };
+        }
       }
     }
     if (engines.openaiLocal.available) {
-      const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
-        preferredModel: engines.openaiLocal.models[0],
-      });
-      const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
-      const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
-        `${resolved.endpoint}/chat/completions`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            temperature: 0.2,
-            max_tokens: 240,
-            messages: [{ role: 'user', content: prompt }],
-          }),
-        },
-        20_000
-      );
-      const raw = data.choices?.[0]?.message?.content || '{}';
-      const sIdx = raw.indexOf('{');
-      const eIdx = raw.lastIndexOf('}');
-      const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? raw.slice(sIdx, eIdx + 1) : raw) as {
-        action?: string;
-        summary?: string;
-        params?: Record<string, unknown>;
-      };
-      if (parsed.action) {
-        return {
-          action: parsed.action,
-          summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
-          params: parsed.params || {},
-          engineUsed: `local-openai:${model}`,
-        };
+      const budgetInfo = await resolveStudioLocalLlmBudget(engines.openaiLocal.models[0] || '');
+      if (!budgetInfo.preFlightBlocked) {
+        const resolved = await resolveLiveOpenAiEndpoint(engines.openaiLocal.endpoint, {
+          preferredModel: engines.openaiLocal.models[0],
+          resourceLimit: budgetInfo.resourceLimit,
+        });
+        const model = resolved.model || engines.openaiLocal.models[0] || 'local-model';
+        const data = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+          `${resolved.endpoint}/chat/completions`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              temperature: 0.2,
+              max_tokens: 260,
+              messages: [{ role: 'user', content: prompt }],
+            }),
+          },
+          20_000
+        );
+        const parsed = extractRelaxedJsonObject<{
+          action?: string;
+          summary?: string;
+          params?: Record<string, unknown>;
+        }>(String(data.choices?.[0]?.message?.content || '{}'));
+        if (parsed?.action) {
+          return {
+            action: parsed.action,
+            summary: String(parsed.summary || 'Perintah edit diterapkan.').replace(/—/g, '-'),
+            params: parsed.params || {},
+            engineUsed: `local-openai:${model}`,
+          };
+        }
       }
     }
   } catch {

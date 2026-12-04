@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Film, Loader2 } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
+import type { TranslationKey } from '../i18n/translations';
 import type {
   AiAspectRatio,
   AiTheme,
@@ -121,7 +123,8 @@ const SAMPLE_PALETTES: Record<
 function createSampleScenePair(
   W: number,
   H: number,
-  theme: AiTheme
+  theme: AiTheme,
+  labels: { tag1: string; title1: string; tag2: string; title2: string }
 ): [HTMLCanvasElement, HTMLCanvasElement] {
   const pal = SAMPLE_PALETTES[theme] || SAMPLE_PALETTES.cinematic;
   const makeScene = (
@@ -234,8 +237,8 @@ function createSampleScenePair(
   };
 
   return [
-    makeScene(pal.aTop, pal.aBot, pal.aAccent, 'ADEGAN 01', 'Fokus Visual', 'horizon'),
-    makeScene(pal.bTop, pal.bBot, pal.bAccent, 'ADEGAN 02', 'Lanjut Cerita', 'city'),
+    makeScene(pal.aTop, pal.aBot, pal.aAccent, labels.tag1, labels.title1, 'horizon'),
+    makeScene(pal.bTop, pal.bBot, pal.bAccent, labels.tag2, labels.title2, 'city'),
   ];
 }
 
@@ -247,34 +250,26 @@ function drawVignetteOverlay(ctx: CanvasRenderingContext2D, W: number, H: number
   ctx.fillRect(0, 0, W, H);
 }
 
-const VISUAL_EFFECT_ITEMS: Array<{
-  id: AiVisualEffect;
-  label: string;
-  desc: string;
-}> = [
-  { id: 'kenburns', label: 'Ken Burns', desc: 'Zoom halus + geser perlahan' },
-  { id: 'cinematic', label: 'Sinematik', desc: 'Bar film, zoom & kilau cahaya' },
-  { id: 'pulse', label: 'Pulse Ritmis', desc: 'Denyut zoom mengikuti ketukan' },
-  { id: 'pan_sweep', label: 'Pan Geser', desc: 'Kamera menyapu kiri-kanan' },
-  { id: 'handheld', label: 'Handheld Live', desc: 'Goyangan kamera organik' },
-  { id: 'vhs_retro', label: 'VHS Retro', desc: 'Scanline analog & tracking pita' },
-  { id: 'glitch_rgb', label: 'RGB Glitch', desc: 'Distorsi geser & split RGB' },
-  { id: 'none', label: 'Statis', desc: 'Tanpa gerak kamera' },
+const VISUAL_EFFECT_ITEMS: Array<{ id: AiVisualEffect }> = [
+  { id: 'kenburns' },
+  { id: 'cinematic' },
+  { id: 'pulse' },
+  { id: 'pan_sweep' },
+  { id: 'handheld' },
+  { id: 'vhs_retro' },
+  { id: 'glitch_rgb' },
+  { id: 'none' },
 ];
 
-const TRANSITION_ITEMS: Array<{
-  id: AiTransitionStyle;
-  label: string;
-  desc: string;
-}> = [
-  { id: 'fade', label: 'Fade Halus', desc: 'Cross-dissolve lembut' },
-  { id: 'zoom', label: 'Zoom Masuk', desc: 'Punch zoom cepat' },
-  { id: 'slide', label: 'Slide Geser', desc: 'Geser horizontal bersih' },
-  { id: 'wipe_up', label: 'Wipe Naik', desc: 'Tirai vertikal membuka adegan' },
-  { id: 'whip_blur', label: 'Whip Pan', desc: 'Sapuan cepat bertenaga' },
-  { id: 'flash_white', label: 'Kilat Cahaya', desc: 'Kilatan flash kamera singkat' },
-  { id: 'iris_circle', label: 'Iris Lingkar', desc: 'Membuka dari tengah frame' },
-  { id: 'none', label: 'Cut Langsung', desc: 'Pindah instan tanpa jeda' },
+const TRANSITION_ITEMS: Array<{ id: AiTransitionStyle }> = [
+  { id: 'fade' },
+  { id: 'zoom' },
+  { id: 'slide' },
+  { id: 'wipe_up' },
+  { id: 'whip_blur' },
+  { id: 'flash_white' },
+  { id: 'iris_circle' },
+  { id: 'none' },
 ];
 
 interface VisualEffectPreviewGridProps {
@@ -292,10 +287,21 @@ export function VisualEffectPreviewGrid({
   aspectRatio = '9:16',
   customFrames,
 }: VisualEffectPreviewGridProps) {
+  const { t } = useTranslation();
   const canvasRefs = useRef<Partial<Record<AiVisualEffect, HTMLCanvasElement | null>>>({});
   const spec = getAiAspectRatioSpec(aspectRatio);
   const W = spec.previewW;
   const H = spec.previewH;
+
+  const sceneLabels = useMemo(
+    () => ({
+      tag1: t('ai.sceneSampleTag1'),
+      title1: t('ai.sceneSampleTitle1'),
+      tag2: t('ai.sceneSampleTag2'),
+      title2: t('ai.sceneSampleTitle2'),
+    }),
+    [t]
+  );
 
   const samplePair = useMemo(() => {
     if (typeof document === 'undefined') return null;
@@ -305,8 +311,8 @@ export function VisualEffectPreviewGrid({
         HTMLCanvasElement,
       ];
     }
-    return createSampleScenePair(W, H, theme);
-  }, [theme, customFrames, W, H]);
+    return createSampleScenePair(W, H, theme, sceneLabels);
+  }, [theme, customFrames, W, H, sceneLabels]);
 
   useEffect(() => {
     if (!samplePair) return;
@@ -493,9 +499,9 @@ export function VisualEffectPreviewGrid({
                   selected ? 'text-[#c7ff55]' : 'text-white'
                 }`}
               >
-                {item.label}
+                {t(`ai.fx.${item.id}.label`)}
               </div>
-              <div className="text-[11px] text-[#93a7cc] truncate">{item.desc}</div>
+              <div className="text-[11px] text-[#93a7cc] truncate">{t(`ai.fx.${item.id}.desc`)}</div>
             </div>
           </button>
         );
@@ -519,10 +525,21 @@ export function TransitionPreviewGrid({
   aspectRatio = '9:16',
   customFrames,
 }: TransitionPreviewGridProps) {
+  const { t } = useTranslation();
   const canvasRefs = useRef<Partial<Record<AiTransitionStyle, HTMLCanvasElement | null>>>({});
   const spec = getAiAspectRatioSpec(aspectRatio);
   const W = spec.previewW;
   const H = spec.previewH;
+
+  const sceneLabels = useMemo(
+    () => ({
+      tag1: t('ai.sceneSampleTag1'),
+      title1: t('ai.sceneSampleTitle1'),
+      tag2: t('ai.sceneSampleTag2'),
+      title2: t('ai.sceneSampleTitle2'),
+    }),
+    [t]
+  );
 
   const samplePair = useMemo(() => {
     if (typeof document === 'undefined') return null;
@@ -532,8 +549,8 @@ export function TransitionPreviewGrid({
         HTMLCanvasElement,
       ];
     }
-    return createSampleScenePair(W, H, theme);
-  }, [theme, customFrames, W, H]);
+    return createSampleScenePair(W, H, theme, sceneLabels);
+  }, [theme, customFrames, W, H, sceneLabels]);
 
   useEffect(() => {
     if (!samplePair) return;
@@ -681,9 +698,9 @@ export function TransitionPreviewGrid({
                   selected ? 'text-[#c7ff55]' : 'text-white'
                 }`}
               >
-                {item.label}
+                {t(`ai.tr.${item.id}.label`)}
               </div>
-              <div className="text-[11px] text-[#93a7cc] truncate">{item.desc}</div>
+              <div className="text-[11px] text-[#93a7cc] truncate">{t(`ai.tr.${item.id}.desc`)}</div>
             </div>
           </button>
         );
@@ -692,10 +709,6 @@ export function TransitionPreviewGrid({
   );
 }
 
-const SAMPLE_SUBTITLE_CUES: SubtitleCue[] = [
-  { start: 0, end: 1.6, text: 'Rahasia video viral' },
-  { start: 1.6, end: 3.2, text: 'tampil lebih tajam' },
-];
 
 function drawSubtitleBackdropFrame(
   ctx: CanvasRenderingContext2D,
@@ -749,8 +762,11 @@ export function SubtitlePresetPreviewGrid({
   settings,
   onSelect,
 }: SubtitlePresetPreviewGridProps) {
+  const { t } = useTranslation();
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
   const [fontsLoadedTick, setFontsLoadedTick] = useState(0);
+  const sampleCue1 = t('style.sampleCue1');
+  const sampleCue2 = t('style.sampleCue2');
 
   useEffect(() => {
     let active = true;
@@ -773,7 +789,10 @@ export function SubtitlePresetPreviewGrid({
   useEffect(() => {
     const W = 320;
     const H = 160;
-    const baseCues = SAMPLE_SUBTITLE_CUES.map((c) => ({ ...c }));
+    const baseCues: SubtitleCue[] = [
+      { start: 0, end: 1.6, text: sampleCue1 },
+      { start: 1.6, end: 3.2, text: sampleCue2 },
+    ];
 
     return subscribePreviewClock((sec) => {
       const loopT = sec % 3.2;
@@ -796,7 +815,7 @@ export function SubtitlePresetPreviewGrid({
         drawCaption(loopT, ctx, cvs, baseCues, mergedSettings, null);
       }
     });
-  }, [presets, settings, fontsLoadedTick]);
+  }, [presets, settings, fontsLoadedTick, sampleCue1, sampleCue2]);
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
@@ -838,9 +857,11 @@ export function SubtitlePresetPreviewGrid({
                     isMatch ? 'text-[#c7ff55]' : 'text-white'
                   }`}
                 >
-                  {preset.name}
+                  {t(`capPreset.${preset.id}.name` as TranslationKey)}
                 </div>
-                <div className="text-[11px] text-[#93a7cc] truncate">{preset.subtitle}</div>
+                <div className="text-[11px] text-[#93a7cc] truncate">
+                  {t(`capPreset.${preset.id}.subtitle` as TranslationKey)}
+                </div>
               </div>
               <span
                 className="w-3 h-3 rounded-sm shrink-0 border border-white/15"
@@ -863,12 +884,18 @@ export function SubtitleStyleLiveCanvas({
   settings,
   sampleLabel,
 }: SubtitleStyleLiveCanvasProps) {
+  const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sampleCue1 = t('style.sampleCue1');
+  const sampleCue2 = t('style.sampleCue2');
 
   useEffect(() => {
     const W = 480;
     const H = 128;
-    const baseCues = SAMPLE_SUBTITLE_CUES.map((c) => ({ ...c }));
+    const baseCues: SubtitleCue[] = [
+      { start: 0, end: 1.6, text: sampleCue1 },
+      { start: 1.6, end: 3.2, text: sampleCue2 },
+    ];
 
     return subscribePreviewClock((sec) => {
       const cvs = canvasRef.current;
@@ -892,14 +919,14 @@ export function SubtitleStyleLiveCanvas({
         null
       );
     });
-  }, [settings]);
+  }, [settings, sampleCue1, sampleCue2]);
 
   return (
     <div className="bg-[#070e20] border border-[#1e3159] rounded-xl overflow-hidden">
       <canvas ref={canvasRef} width={480} height={128} className="w-full h-[92px] object-cover block" />
       <div className="px-3 py-1.5 border-t border-[#1e3159] flex items-center justify-between gap-2 text-[11px] text-[#93a7cc]">
         <span className="truncate">{sampleLabel}</span>
-        <span className="font-mono text-[#c7ff55] shrink-0">Live 24fps</span>
+        <span className="font-mono text-[#c7ff55] shrink-0">{t('style.liveFps')}</span>
       </div>
     </div>
   );
@@ -914,12 +941,18 @@ export function SubtitleAllStylesGallery({
   settings,
   onSelectStyle,
 }: SubtitleAllStylesGalleryProps) {
+  const { t } = useTranslation();
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
+  const sampleCue1 = t('style.sampleCue1');
+  const sampleCue2 = t('style.sampleCue2');
 
   useEffect(() => {
     const W = 280;
     const H = 120;
-    const baseCues = SAMPLE_SUBTITLE_CUES.map((c) => ({ ...c }));
+    const baseCues: SubtitleCue[] = [
+      { start: 0, end: 1.6, text: sampleCue1 },
+      { start: 1.6, end: 3.2, text: sampleCue2 },
+    ];
 
     return subscribePreviewClock((sec) => {
       const loopT = sec % 3.2;
@@ -946,7 +979,7 @@ export function SubtitleAllStylesGallery({
         );
       }
     });
-  }, [settings]);
+  }, [settings, sampleCue1, sampleCue2]);
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -978,7 +1011,7 @@ export function SubtitleAllStylesGallery({
                   active ? 'text-[#c7ff55]' : 'text-white'
                 }`}
               >
-                {opt.label}
+                {t(`capStyle.${opt.value}.label`)}
               </span>
               {active && <Check className="w-3 h-3 text-[#c7ff55] shrink-0" />}
             </div>

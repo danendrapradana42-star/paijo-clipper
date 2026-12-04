@@ -11,6 +11,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
+import type { TranslationKey } from '../i18n/translations';
 import type { CloudAiProviderId } from '../types/clipper';
 import {
   BYOK_PROVIDER_PRESETS,
@@ -39,11 +41,12 @@ interface AiApiKeyBoxProps {
 export function AiApiKeyBox({
   compact = false,
   defaultOpen = false,
-  title = 'Pengaturan API AI Pengguna (Multi-Provider)',
-  subtitle = 'Isi dengan API Key milik Anda sendiri (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, atau Custom) agar tidak bergantung pada satu API saja.',
+  title,
+  subtitle,
   onStatusMessage,
   onDesktopCloudUpdated,
 }: AiApiKeyBoxProps) {
+  const { t } = useTranslation();
   const isDesktop = isDesktopRuntime();
   const { prefs, apiKey, hasUserKey, activePreset, setPrefs, setApiKey, clearKey } = useByokAiConfig();
 
@@ -54,6 +57,14 @@ export function AiApiKeyBox({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [desktopVaultSummary, setDesktopVaultSummary] = useState<DesktopCloudConfigSummary | null>(null);
+
+  const resolvedTitle = title ?? t('byok.defaultTitle');
+  const resolvedSubtitle = subtitle ?? t('byok.defaultSubtitle');
+
+  const presetLabel = (id: CloudAiProviderId) => t(`byok.preset.${id}.label` as TranslationKey);
+  const presetShortLabel = (id: CloudAiProviderId) => t(`byok.preset.${id}.shortLabel` as TranslationKey);
+  const presetPlaceholder = (id: CloudAiProviderId) => t(`byok.preset.${id}.keyPlaceholder` as TranslationKey);
+  const presetHelperNote = (id: CloudAiProviderId) => t(`byok.preset.${id}.helperNote` as TranslationKey);
 
   useEffect(() => {
     setKeyDraft(apiKey);
@@ -90,10 +101,11 @@ export function AiApiKeyBox({
 
   const handleSaveAndTest = async (testToo: boolean) => {
     const cleanKey = keyDraft.trim();
+    const activeShort = presetShortLabel(activePreset.id);
     if (prefs.provider !== 'server_default' && !cleanKey && !(isDesktop && desktopVaultSummary?.vaultConfigured)) {
       setNotice({
         ok: false,
-        text: `Masukkan API Key untuk ${activePreset.shortLabel} terlebih dahulu.`,
+        text: t('byok.errEnterKey', { provider: activeShort }),
       });
       return;
     }
@@ -102,7 +114,7 @@ export function AiApiKeyBox({
       setShowAdvanced(true);
       setNotice({
         ok: false,
-        text: 'Masukkan Base URL HTTPS untuk provider Custom AI (misal: https://api.together.xyz/v1).',
+        text: t('byok.errCustomBaseUrl'),
       });
       return;
     }
@@ -136,23 +148,27 @@ export function AiApiKeyBox({
           baseUrl: prefs.baseUrl,
           clientMode: isDesktop ? 'desktop' : 'web',
         });
-        const msg = `Koneksi ${res.providerLabel} (${res.model}) berhasil · "${res.reply}"`;
+        const msg = t('byok.msgConnected', {
+          provider: activeShort || res.providerLabel,
+          model: res.model,
+          reply: res.reply,
+        });
         setNotice({ ok: true, text: msg });
         onStatusMessage?.(msg);
       } else {
         const msg =
           prefs.provider === 'server_default'
-            ? 'Beralih ke mode Default Server.'
+            ? t('byok.msgDefaultServer')
             : isDesktop
-              ? `API Key ${activePreset.shortLabel} tersimpan terenkripsi di Vault Desktop.`
-              : `API Key ${activePreset.shortLabel} aktif untuk sesi browser ini.`;
+              ? t('byok.msgSavedVault', { provider: activeShort })
+              : t('byok.msgSavedBrowser', { provider: activeShort });
         setNotice({ ok: true, text: msg });
         onStatusMessage?.(msg);
       }
     } catch (err) {
       setNotice({
         ok: false,
-        text: err instanceof Error ? err.message : 'Gagal menyimpan atau menguji API Key.',
+        text: err instanceof Error ? err.message : t('byok.errSaveTest'),
       });
     } finally {
       setBusy(false);
@@ -170,11 +186,11 @@ export function AiApiKeyBox({
         setDesktopVaultSummary(updated);
         onDesktopCloudUpdated?.(updated);
       }
-      setNotice({ ok: true, text: 'API Key pengguna dihapus. Kembali ke mode Default Server.' });
+      setNotice({ ok: true, text: t('byok.msgCleared') });
     } catch (err) {
       setNotice({
         ok: false,
-        text: err instanceof Error ? err.message : 'Gagal menghapus API Key.',
+        text: err instanceof Error ? err.message : t('byok.errClear'),
       });
     } finally {
       setBusy(false);
@@ -186,10 +202,12 @@ export function AiApiKeyBox({
     (hasUserKey || Boolean(isDesktop && desktopVaultSummary?.vaultConfigured));
 
   const badgeText = isCustomKeyActive
-    ? `${activePreset.shortLabel} Aktif`
+    ? t('byok.badgeActive', { provider: presetShortLabel(activePreset.id) })
     : isDesktop && desktopVaultSummary?.vaultConfigured
-      ? `${getProviderPreset(desktopVaultSummary.provider).shortLabel} Vault`
-      : 'Default Server';
+      ? t('byok.badgeVault', {
+          provider: presetShortLabel(getProviderPreset(desktopVaultSummary.provider).id),
+        })
+      : t('byok.badgeDefault');
 
   return (
     <div className="bg-[#0c1733] border border-[#1e3159] rounded-xl overflow-hidden">
@@ -201,10 +219,10 @@ export function AiApiKeyBox({
         <div className="flex items-center gap-2 min-w-0">
           <KeyRound className="w-4 h-4 text-[#ff8224] shrink-0" />
           <div className="min-w-0">
-            <div className="text-xs font-bold text-white truncate">{title}</div>
+            <div className="text-xs font-bold text-white truncate">{resolvedTitle}</div>
             {!compact && (
               <div className="text-[11px] text-[#93a7cc] truncate">
-                Pakai API Key pribadi: Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, atau Custom
+                {t('byok.headerHint')}
               </div>
             )}
           </div>
@@ -229,13 +247,13 @@ export function AiApiKeyBox({
 
       {expanded && (
         <div className="px-3.5 pb-3.5 pt-2 border-t border-[#1e3159] space-y-3">
-          <p className="text-[11px] text-[#93a7cc] leading-relaxed">{subtitle}</p>
+          <p className="text-[11px] text-[#93a7cc] leading-relaxed">{resolvedSubtitle}</p>
 
           {/* Provider Selection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className="block text-[11px] font-semibold text-[#b8c7e3] mb-1">
-                Penyedia AI (Provider)
+                {t('byok.providerLabel')}
               </label>
               <select
                 value={prefs.provider}
@@ -244,7 +262,7 @@ export function AiApiKeyBox({
               >
                 {BYOK_PROVIDER_PRESETS.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.label}
+                    {presetLabel(p.id)}
                   </option>
                 ))}
               </select>
@@ -252,7 +270,7 @@ export function AiApiKeyBox({
 
             <div>
               <label className="block text-[11px] font-semibold text-[#b8c7e3] mb-1">
-                API Key ({activePreset.shortLabel})
+                {t('byok.keyLabel', { provider: presetShortLabel(activePreset.id) })}
               </label>
               <div className="flex items-center gap-1.5">
                 <div className="relative flex-1 min-w-0">
@@ -266,8 +284,8 @@ export function AiApiKeyBox({
                     }}
                     placeholder={
                       isDesktop && desktopVaultSummary?.vaultConfigured && !keyDraft
-                        ? `Tersimpan di Vault (${desktopVaultSummary.maskedKey}) · isi untuk ganti`
-                        : activePreset.keyPlaceholder
+                        ? t('byok.vaultPlaceholder', { masked: desktopVaultSummary.maskedKey })
+                        : presetPlaceholder(activePreset.id)
                     }
                     autoComplete="off"
                     spellCheck={false}
@@ -277,7 +295,7 @@ export function AiApiKeyBox({
                     <button
                       type="button"
                       onClick={() => setShowKeyText((v) => !v)}
-                      aria-label={showKeyText ? 'Sembunyikan API Key' : 'Tampilkan API Key'}
+                      aria-label={showKeyText ? t('byok.hideKey') : t('byok.showKey')}
                       className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 rounded text-[#93a7cc] hover:text-white cursor-pointer"
                     >
                       {showKeyText ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -291,13 +309,13 @@ export function AiApiKeyBox({
           {/* Capability Chips + Provider Info */}
           <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-2.5 space-y-1.5">
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-              <span className="text-[#93a7cc] font-semibold mr-1">Dukungan:</span>
+              <span className="text-[#93a7cc] font-semibold mr-1">{t('byok.supportLabel')}</span>
               {(
                 [
-                  ['script', 'Naskah & Sorotan'],
-                  ['image', 'Gambar Adegan'],
-                  ['tts', 'Suara TTS'],
-                  ['transcribe', 'Transkrip Audio'],
+                  ['script', t('byok.capScript')],
+                  ['image', t('byok.capImage')],
+                  ['tts', t('byok.capTts')],
+                  ['transcribe', t('byok.capTranscribe')],
                 ] as const
               ).map(([capKey, capLabel]) => {
                 const ok = activePreset.capabilities[capKey];
@@ -315,7 +333,7 @@ export function AiApiKeyBox({
                 );
               })}
             </div>
-            <p className="text-[11px] text-[#93a7cc] leading-snug">{activePreset.helperNote}</p>
+            <p className="text-[11px] text-[#93a7cc] leading-snug">{presetHelperNote(activePreset.id)}</p>
           </div>
 
           {/* Advanced Model / Custom Base URL Settings */}
@@ -326,16 +344,14 @@ export function AiApiKeyBox({
               className="text-[11px] font-semibold text-[#c7ff55] hover:underline inline-flex items-center gap-1 cursor-pointer"
             >
               {showAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              {showAdvanced
-                ? 'Sembunyikan Pengaturan Model & Endpoint'
-                : 'Atur Model, Suara TTS, atau Custom Base URL (Opsional)'}
+              {showAdvanced ? t('byok.hideAdvanced') : t('byok.showAdvanced')}
             </button>
 
             {showAdvanced && (
               <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-[#070e20] border border-[#1e3159] rounded-lg p-3">
                 <div>
                   <label className="block text-[10.5px] text-[#b8c7e3] mb-1">
-                    Model Teks / Naskah (Opsional)
+                    {t('byok.textModelLabel')}
                   </label>
                   <input
                     type="text"
@@ -349,7 +365,7 @@ export function AiApiKeyBox({
                 {prefs.provider === 'custom' && (
                   <div>
                     <label className="block text-[10.5px] text-[#b8c7e3] mb-1">
-                      Custom Base URL (OpenAI-Compatible)
+                      {t('byok.baseUrlLabel')}
                     </label>
                     <input
                       type="url"
@@ -364,7 +380,7 @@ export function AiApiKeyBox({
                 {(prefs.provider === 'openai' || prefs.provider === 'xai' || prefs.provider === 'custom') && (
                   <div>
                     <label className="block text-[10.5px] text-[#b8c7e3] mb-1">
-                      Model Gambar AI (Opsional)
+                      {t('byok.imageModelLabel')}
                     </label>
                     <input
                       type="text"
@@ -379,20 +395,20 @@ export function AiApiKeyBox({
                 {(prefs.provider === 'openai' || prefs.provider === 'custom') && (
                   <div>
                     <label className="block text-[10.5px] text-[#b8c7e3] mb-1">
-                      Suara OpenAI TTS (Opsional)
+                      {t('byok.openaiVoiceLabel')}
                     </label>
                     <select
                       value={prefs.ttsVoice}
                       onChange={(e) => setPrefs({ ttsVoice: e.target.value })}
                       className="w-full bg-[#0c1733] text-white border border-[#2a4173] rounded-md px-2.5 py-1.5 text-xs"
                     >
-                      <option value="">Otomatis (sesuai pilihan narator)</option>
-                      <option value="onyx">onyx (Tegas &amp; Berat)</option>
-                      <option value="alloy">alloy (Netral Seimbang)</option>
-                      <option value="echo">echo (Hangat Pria)</option>
-                      <option value="fable">fable (Storytelling)</option>
-                      <option value="nova">nova (Jelas Wanita)</option>
-                      <option value="shimmer">shimmer (Lembut Wanita)</option>
+                      <option value="">{t('byok.voiceAuto')}</option>
+                      <option value="onyx">{t('byok.voiceOnyx')}</option>
+                      <option value="alloy">{t('byok.voiceAlloy')}</option>
+                      <option value="echo">{t('byok.voiceEcho')}</option>
+                      <option value="fable">{t('byok.voiceFable')}</option>
+                      <option value="nova">{t('byok.voiceNova')}</option>
+                      <option value="shimmer">{t('byok.voiceShimmer')}</option>
                       <option value="ash">ash</option>
                       <option value="coral">coral</option>
                       <option value="sage">sage</option>
@@ -413,7 +429,11 @@ export function AiApiKeyBox({
                 className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                {busy ? 'Menguji…' : isDesktop ? 'Simpan Vault & Uji Koneksi' : 'Aktifkan & Uji Koneksi'}
+                {busy
+                  ? t('byok.testing')
+                  : isDesktop
+                    ? t('byok.saveVaultTest')
+                    : t('byok.enableTest')}
               </button>
               <button
                 type="button"
@@ -421,7 +441,7 @@ export function AiApiKeyBox({
                 onClick={() => void handleSaveAndTest(false)}
                 className="min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] cursor-pointer disabled:opacity-50"
               >
-                Terapkan Saja
+                {t('byok.applyOnly')}
               </button>
               {(isCustomKeyActive || keyDraft) && (
                 <button
@@ -431,14 +451,12 @@ export function AiApiKeyBox({
                   className="min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg bg-red-950/40 hover:bg-red-950/70 border border-red-800/60 text-xs font-semibold text-red-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  Hapus Key
+                  {t('byok.deleteKey')}
                 </button>
               )}
             </div>
             <span className="text-[10.5px] text-[#8ca3cf]">
-              {isDesktop
-                ? 'Terenkripsi di Vault OS Desktop.'
-                : 'Di Web, kunci hanya aktif di memori tab ini via proxy HTTPS.'}
+              {isDesktop ? t('byok.footerDesktop') : t('byok.footerWeb')}
             </span>
           </div>
 
@@ -471,6 +489,8 @@ interface AiApiKeyModalProps {
 }
 
 export function AiApiKeyModal({ open, onClose, onStatusMessage }: AiApiKeyModalProps) {
+  const { t } = useTranslation();
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -498,13 +518,13 @@ export function AiApiKeyModal({ open, onClose, onStatusMessage }: AiApiKeyModalP
           <div className="flex items-center gap-2 min-w-0">
             <KeyRound className="w-4 h-4 text-[#ff8224] shrink-0" />
             <h2 id="byok-modal-title" className="text-sm font-bold text-white truncate">
-              Kunci API AI Pribadi (Multi-Provider)
+              {t('byok.modalTitle')}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup pengaturan API AI"
+            aria-label={t('byok.modalClose')}
             className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] text-[#dce6f7] cursor-pointer"
           >
             <X className="w-4 h-4" />

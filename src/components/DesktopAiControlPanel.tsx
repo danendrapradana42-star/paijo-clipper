@@ -10,17 +10,29 @@ import {
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
+  Zap,
 } from 'lucide-react';
 import { useTranslation } from '../i18n/LanguageContext';
+import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
 import { DesktopAddonsCard } from './DesktopAddonsCard';
 import { LocalAiTierModal } from './LocalAiTierModal';
 import {
+  cancelQwen3bDirectDownload,
   clearLocalAiRuntimeCache,
+  deleteQwen3bWeights,
+  getQwen3bManagementStatus,
+  installAndVerifyQwen3bGguf,
+  isStandaloneQwen3bReady,
+  optimizeDesktopHardware,
+  startStandaloneQwen3b,
   updateDesktopAiPolicy,
+  verifyQwen3bWeights,
   type DesktopCloudConfigSummary,
   type EvaluatedLocalAiTier,
+  type HardwareOptimizationReport,
   type LocalAiRuntimeReport,
   type LocalAiTierId,
+  type Qwen3bManagementStatus,
   type RamCapPercent,
   type ScriptEngineId,
   type VoiceEngineId,
@@ -46,6 +58,19 @@ interface DesktopAiControlPanelProps {
 
 const RAM_CAP_OPTIONS: RamCapPercent[] = [80, 85, 90, 100];
 
+function tierSlug(id: LocalAiTierId): 'instant' | 'compact' | 'optimal' | 'pro' {
+  switch (id) {
+    case 'tier_instant_builtin':
+      return 'instant';
+    case 'tier_compact_3b':
+      return 'compact';
+    case 'tier_pro_14b':
+      return 'pro';
+    default:
+      return 'optimal';
+  }
+}
+
 export function DesktopAiControlPanel({
   localStatus,
   checkingLocal,
@@ -63,7 +88,7 @@ export function DesktopAiControlPanel({
   externalOpenTierTick,
   onOpenApiKeyMenu,
 }: DesktopAiControlPanelProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
 
   const hw = localStatus?.hardware;
   const tiers = localStatus?.tiers || [];
@@ -81,6 +106,10 @@ export function DesktopAiControlPanel({
   const [cloudConfig, setCloudConfig] = useState<DesktopCloudConfigSummary | null>(
     localStatus?.cloudConfig || null
   );
+  const [qwenStatus, setQwenStatus] = useState<Qwen3bManagementStatus | null>(null);
+  const [qwenBusyAction, setQwenBusyAction] = useState<string | null>(null);
+  const [optimizingGpu, setOptimizingGpu] = useState(false);
+  const [gpuOptReport, setGpuOptReport] = useState<HardwareOptimizationReport | null>(null);
 
   useEffect(() => {
     if (policy?.ramCapPct) setRamCapPct(policy.ramCapPct);
@@ -105,6 +134,151 @@ export function DesktopAiControlPanel({
     }
   }, [externalOpenTierTick]);
 
+  useEffect(() => {
+    let active = true;
+    getQwen3bManagementStatus()
+      .then((st) => {
+        if (active) setQwenStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [localStatus?.checkedAt]);
+
+  const localizeGpuOptNotice = (report: HardwareOptimizationReport) => {
+    const threads = report.maxSafeThreads || budget?.maxSafeThreads || 4;
+    const cores = hw?.cpuCores ?? threads;
+    if (report.status === 'gpu_optimized') {
+      return t('desktopAi.gpuOpt.gpuActive', {
+        gpu: report.gpuName || hw?.primaryGpuName || 'GPU',
+        backend: report.activeComputeBackend.toUpperCase(),
+        layers: report.recommendedNumGpu,
+      });
+    }
+    if (report.status === 'cpu_only_no_gpu' || !report.gpuDetected) {
+      return t('desktopAi.gpuOpt.cpuOnlyNoGpu', { threads, cores });
+    }
+    if (!report.llamaServerInstalled) {
+      return t('desktopAi.gpuOpt.missingLlama', {
+        gpu: report.gpuName,
+        backend: report.activeComputeBackend.toUpperCase(),
+        threads,
+      });
+    }
+    if (!report.llamaSupportsGpu) {
+      return t('desktopAi.gpuOpt.cpuOnlyBinary', {
+        gpu: report.gpuName,
+        threads,
+      });
+    }
+    return t('desktopAi.gpuOpt.vramHybrid', {
+      gpu: report.gpuName,
+      threads,
+    });
+  };
+
+  const handleDownloadQwen3bStandalone = async () => {
+    if (qwenBusyAction) return;
+    setQwenBusyAction('download');
+    try {
+      const finalSt = await installAndVerifyQwen3bGguf({
+        includeEngine: true,
+        onProgress: (st) => setQwenStatus(st),
+      });
+      setQwenStatus(finalSt);
+      await onRefreshRuntime(true);
+      if (isStandaloneQwen3bReady(finalSt)) {
+        onChangeLocalModel(finalSt.alias);
+        onChangeAiProvider('local_openai');
+        onStatusMessage(t('desktopAi.qwenInstalledMsg'));
+      }
+    } catch (err) {
+      onStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQwenBusyAction(null);
+    }
+  };
+
+  const handleVerifyQwen3b = async () => {
+    if (qwenBusyAction) return;
+    setQwenBusyAction('verify');
+    try {
+      const st = await verifyQwen3bWeights();
+      setQwenStatus(st);
+      if (st.verification?.valid) {
+        onStatusMessage(
+          t('desktopAi.qwenVerifyOk', {
+            ver: st.verification.version ?? '?',
+            tensors: st.verification.tensorCount ?? '?',
+            fp: st.verification.fingerprint || '-',
+          })
+        );
+      } else {
+        onStatusMessage(
+          localizeServerMessage(st.verification?.reason, locale) || t('desktopAi.qwenVerifyFail')
+        );
+      }
+    } catch (err) {
+      onStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQwenBusyAction(null);
+    }
+  };
+
+  const handleStartQwen3b = async () => {
+    if (qwenBusyAction) return;
+    setQwenBusyAction('start');
+    try {
+      const started = await startStandaloneQwen3b();
+      const nextSt = await getQwen3bManagementStatus();
+      setQwenStatus(nextSt);
+      onChangeLocalModel(started.model);
+      onChangeAiProvider('local_openai');
+      await onRefreshRuntime(true);
+      onStatusMessage(
+        t('desktopAi.qwenStartedMsg', { model: started.model, endpoint: started.endpoint })
+      );
+    } catch (err) {
+      onStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQwenBusyAction(null);
+    }
+  };
+
+  const handleDeleteQwen3b = async () => {
+    if (qwenBusyAction) return;
+    setQwenBusyAction('delete');
+    try {
+      const st = await deleteQwen3bWeights();
+      setQwenStatus(st);
+      await onRefreshRuntime(true);
+      onStatusMessage(t('desktopAi.qwenDeletedMsg'));
+    } catch (err) {
+      onStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQwenBusyAction(null);
+    }
+  };
+
+  const handleOptimizeGpu = async () => {
+    if (optimizingGpu) return;
+    setOptimizingGpu(true);
+    try {
+      const report = await optimizeDesktopHardware({
+        allowBinaryUpgrade: true,
+        tierId: selectedTierId,
+      });
+      setGpuOptReport(report);
+      await onRefreshRuntime(true);
+      onStatusMessage(localizeGpuOptNotice(report));
+    } catch (err) {
+      onStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOptimizingGpu(false);
+    }
+  };
+
   const handleSelectRamCap = async (nextCap: RamCapPercent) => {
     setRamCapPct(nextCap);
     setSavingPolicy(true);
@@ -125,6 +299,8 @@ export function DesktopAiControlPanel({
   const handleSelectTier = async (tier: EvaluatedLocalAiTier, modelOverride?: string) => {
     const resolvedModel =
       String(modelOverride || '').trim() || tier.installedMatch || tier.recommendedModel;
+    const slug = tierSlug(tier.id);
+    const localizedTierName = t(`tier.${slug}.name`);
     setSelectedTierId(tier.id);
     if (tier.id === 'tier_instant_builtin') {
       onChangeAiProvider('local_builtin');
@@ -147,13 +323,65 @@ export function DesktopAiControlPanel({
         localModel: resolvedModel,
       });
       await onRefreshRuntime(true);
-      onStatusMessage(`Profil AI Lokal diatur ke: ${tier.name} (${resolvedModel})`);
+      onStatusMessage(
+        t('desktopAi.tierChangedMsg', { name: localizedTierName, model: resolvedModel })
+      );
     } catch (err) {
       onStatusMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingPolicy(false);
     }
   };
+
+  const verdictCopy = (() => {
+    if (!verdict || !hw) return { headline: verdict?.headline || '', summary: verdict?.summary || '' };
+    if (verdict.level === 'cloud_recommended' && hw.totalRamGb < 7) {
+      return {
+        headline: t('desktopAi.verdictHeadline.lowRam', { ram: hw.totalRamGb }),
+        summary: t('desktopAi.verdictSummary.lowRam'),
+      };
+    }
+    if (budget?.preFlightBlocked || (ramCapPct < 100 && hw.ramUsagePct >= ramCapPct)) {
+      return {
+        headline: t('desktopAi.verdictHeadline.ramCapReached', {
+          pct: hw.ramUsagePct,
+          cap: ramCapPct,
+        }),
+        summary: t('desktopAi.verdictSummary.ramCapReached'),
+      };
+    }
+    if (verdict.recommendedTierId === 'tier_pro_14b') {
+      return {
+        headline: t('desktopAi.verdictHeadline.proReady', {
+          ram: hw.totalRamGb,
+          vram: hw.vramGb,
+        }),
+        summary: t('desktopAi.verdictSummary.proReady', { cap: ramCapPct }),
+      };
+    }
+    if (verdict.recommendedTierId === 'tier_optimal_16g_4g') {
+      return {
+        headline: t('desktopAi.verdictHeadline.balancedReady', {
+          ram: hw.totalRamGb,
+          vram: hw.vramGb,
+        }),
+        summary: t('desktopAi.verdictSummary.balancedReady', { cap: ramCapPct }),
+      };
+    }
+    if (verdict.recommendedTierId === 'tier_compact_3b') {
+      return {
+        headline: t('desktopAi.verdictHeadline.compactReady', {
+          ram: hw.totalRamGb,
+          vram: hw.vramGb,
+        }),
+        summary: t('desktopAi.verdictSummary.compactReady', { cap: ramCapPct }),
+      };
+    }
+    return {
+      headline: t('desktopAi.verdictHeadline.headroomTight'),
+      summary: t('desktopAi.verdictSummary.headroomTight'),
+    };
+  })();
 
   const verdictTone =
     verdict?.level === 'local_llm_optimal'
@@ -180,7 +408,7 @@ export function DesktopAiControlPanel({
               {t('ai.localEngineTitle')}
             </div>
             <div className="text-[11px] text-[#93a7cc] truncate">
-              Scanner Spek Perangkat · Pembatas RAM {ramCapPct}% · Patokan 16 GB RAM + 4 GB VRAM
+              {t('desktopAi.scannerSub', { cap: ramCapPct })}
             </div>
           </div>
         </div>
@@ -190,12 +418,21 @@ export function DesktopAiControlPanel({
               className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap ${verdictTone}`}
             >
               {verdict.level === 'local_llm_optimal'
-                ? 'Siap AI Lokal Optimal'
+                ? t('desktopAi.verdictOptimal')
                 : verdict.level === 'local_light_only'
-                  ? 'Mode AI Lokal Ringan'
-                  : 'Disarankan AI Cloud / Bawaan'}
+                  ? t('desktopAi.verdictLight')
+                  : t('desktopAi.verdictCloud')}
             </span>
           )}
+          <button
+            type="button"
+            disabled={optimizingGpu || checkingLocal}
+            onClick={() => void handleOptimizeGpu()}
+            className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            <Zap className={`w-3 h-3 ${optimizingGpu ? 'animate-pulse' : ''}`} />
+            {optimizingGpu ? t('desktopAi.optimizingGpu') : t('desktopAi.optimizeGpu')}
+          </button>
           <button
             type="button"
             disabled={checkingLocal}
@@ -206,7 +443,7 @@ export function DesktopAiControlPanel({
             className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             <RefreshCw className={`w-3 h-3 ${checkingLocal ? 'animate-spin' : ''}`} />
-            Pindai Spek
+            {t('desktopAi.scanSpecs')}
           </button>
         </div>
       </div>
@@ -217,9 +454,11 @@ export function DesktopAiControlPanel({
           <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-2.5 space-y-1">
             <div className="flex items-center justify-between text-[10.5px] text-[#93a7cc]">
               <span className="inline-flex items-center gap-1">
-                <Cpu className="w-3 h-3 text-[#c7ff55]" /> Prosesor (CPU)
+                <Cpu className="w-3 h-3 text-[#c7ff55]" /> {t('desktopAi.cpuLabel')}
               </span>
-              <span className="font-mono tabular-nums text-[#dce6f7]">{hw.cpuCores} Core</span>
+              <span className="font-mono tabular-nums text-[#dce6f7]">
+                {t('desktopAi.coreUnit', { count: hw.cpuCores })}
+              </span>
             </div>
             <div className="text-[11.5px] font-semibold text-white truncate" title={hw.cpuModel}>
               {hw.cpuModel}
@@ -229,7 +468,7 @@ export function DesktopAiControlPanel({
           <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-2.5 space-y-1.5">
             <div className="flex items-center justify-between text-[10.5px] text-[#93a7cc]">
               <span className="inline-flex items-center gap-1">
-                <MemoryStick className="w-3 h-3 text-[#c7ff55]" /> RAM Sistem
+                <MemoryStick className="w-3 h-3 text-[#c7ff55]" /> {t('desktopAi.ramLabel')}
               </span>
               <span className="font-mono tabular-nums text-white font-semibold">
                 {hw.usedRamGb}/{hw.totalRamGb} GB ({hw.ramUsagePct}%)
@@ -243,7 +482,7 @@ export function DesktopAiControlPanel({
               <div
                 className="absolute top-0 bottom-0 w-0.5 bg-white/90"
                 style={{ left: `min(${ramCapPct}%, calc(100% - 2px))` }}
-                title={`Batas Maksimal ${ramCapPct}%`}
+                title={t('desktopAi.ramLimitTitle', { cap: ramCapPct })}
               />
             </div>
           </div>
@@ -251,15 +490,18 @@ export function DesktopAiControlPanel({
           <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-2.5 space-y-1">
             <div className="flex items-center justify-between text-[10.5px] text-[#93a7cc]">
               <span className="inline-flex items-center gap-1">
-                <MonitorCheck className="w-3 h-3 text-[#c7ff55]" /> GPU / VRAM
+                <MonitorCheck className="w-3 h-3 text-[#c7ff55]" /> {t('desktopAi.gpuLabel')}
               </span>
               <span className="font-mono tabular-nums text-[#dce6f7] font-semibold">
-                {hw.vramGb > 0 ? `${hw.vramGb} GB VRAM` : 'CPU / Terintegrasi'}
+                {hw.vramGb > 0 ? `${hw.vramGb} GB VRAM` : t('desktopAi.cpuIntegrated')}
+                {budget?.preferredGpuBackend
+                  ? ` · ${budget.preferredGpuBackend.toUpperCase()}`
+                  : ''}
               </span>
             </div>
             <div
               className="text-[11.5px] font-semibold text-white truncate"
-              title={hw.primaryGpuName}
+              title={`${hw.primaryGpuName} (${hw.primaryGpuArchitecture || 'cpu'})`}
             >
               {hw.primaryGpuName}
             </div>
@@ -268,16 +510,45 @@ export function DesktopAiControlPanel({
           <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-2.5 space-y-1">
             <div className="flex items-center justify-between text-[10.5px] text-[#93a7cc]">
               <span className="inline-flex items-center gap-1">
-                <HardDrive className="w-3 h-3 text-[#c7ff55]" /> Ruang Disk
+                <HardDrive className="w-3 h-3 text-[#c7ff55]" /> {t('desktopAi.diskLabel')}
               </span>
               <span className="font-mono tabular-nums text-[#dce6f7] font-semibold">
-                {hw.freeDiskGb} GB Bebas
+                {t('desktopAi.diskFree', { gb: hw.freeDiskGb })}
               </span>
             </div>
             <div className="text-[11px] text-[#93a7cc] font-mono tabular-nums truncate">
-              Sisa aman RAM AI: {budget?.safeHeadroomRamGb ?? hw.freeRamGb} GB
+              {t('desktopAi.safeHeadroom', { gb: budget?.safeHeadroomRamGb ?? hw.freeRamGb })}
             </div>
           </div>
+        </div>
+      )}
+
+      {gpuOptReport && (
+        <div
+          className={`rounded-lg border p-3 space-y-1 text-xs ${
+            gpuOptReport.status === 'gpu_optimized'
+              ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+              : 'border-amber-600/60 bg-amber-950/35 text-amber-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold">
+              {gpuOptReport.status === 'gpu_optimized'
+                ? t('desktopAi.gpuActiveBanner', {
+                    backend: gpuOptReport.activeComputeBackend.toUpperCase(),
+                    layers: gpuOptReport.recommendedNumGpu,
+                  })
+                : gpuOptReport.status === 'cpu_fallback_with_notice'
+                  ? t('desktopAi.gpuFallbackBanner')
+                  : t('desktopAi.cpuOnlyBanner')}
+            </span>
+            <span className="font-mono tabular-nums text-[11px] opacity-85">
+              {gpuOptReport.platformArch} · {gpuOptReport.gpuArchitecture}
+            </span>
+          </div>
+          <p className="text-[11px] leading-relaxed opacity-95">
+            {localizeGpuOptNotice(gpuOptReport)}
+          </p>
         </div>
       )}
 
@@ -286,16 +557,20 @@ export function DesktopAiControlPanel({
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-1.5 text-xs font-bold text-white">
             <Gauge className="w-3.5 h-3.5 text-[#ff6b00]" />
-            Batas Maksimal Pemakaian RAM &amp; Resource (80–100%)
+            {t('desktopAi.ramCapTitle')}
           </div>
           <p className="text-[11px] text-[#93a7cc]">
             {ramCapPct === 100
-              ? 'Mode Performa Penuh 100% aktif: seluruh core CPU & kapasitas RAM diizinkan untuk AI lokal:'
-              : 'Model AI lokal dibatasi agar OS tetap lancar:'}{' '}
+              ? t('desktopAi.ramCap100Desc')
+              : t('desktopAi.ramCapSafeDesc')}{' '}
             <span className="font-mono tabular-nums text-[#dce6f7]">
-              Thread max {budget?.maxSafeThreads ?? 4}/{hw?.cpuCores ?? 4} · Konteks{' '}
-              {budget?.recommendedNumCtx ?? 3072} · GPU {budget?.recommendedNumGpu ?? 0} layer ·
-              Auto-unload {budget?.keepAlive ?? '90s'}
+              {t('desktopAi.ramCapMetrics', {
+                threads: budget?.maxSafeThreads ?? 4,
+                cores: hw?.cpuCores ?? 4,
+                ctx: budget?.recommendedNumCtx ?? 3072,
+                layers: budget?.recommendedNumGpu ?? 0,
+                keep: budget?.keepAlive ?? '90s',
+              })}
             </span>
           </p>
         </div>
@@ -330,11 +605,14 @@ export function DesktopAiControlPanel({
             <div className="space-y-0.5 min-w-0">
               <div className="text-xs font-bold text-amber-200">
                 {budget?.preFlightBlocked
-                  ? `RAM Sistem Mencapai ${hw?.ramUsagePct}% (Plafon ${ramCapPct}%)`
-                  : verdict?.headline}
+                  ? t('desktopAi.ramExceededTitle', {
+                      pct: hw?.ramUsagePct ?? 0,
+                      cap: ramCapPct,
+                    })
+                  : verdictCopy.headline}
               </div>
               <p className="text-[11px] text-amber-100/80 leading-relaxed">
-                {budget?.blockReason || verdict?.summary}
+                {verdictCopy.summary}
               </p>
             </div>
           </div>
@@ -347,7 +625,7 @@ export function DesktopAiControlPanel({
               }}
               className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap"
             >
-              Pakai Bawaan Ringan
+              {t('desktopAi.useBuiltinLight')}
             </button>
             <button
               type="button"
@@ -357,7 +635,7 @@ export function DesktopAiControlPanel({
               }}
               className="px-2.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] text-[11px] font-bold text-[#070e20] cursor-pointer whitespace-nowrap"
             >
-              Atur API Key Cloud
+              {t('desktopAi.setupCloudKey')}
             </button>
           </div>
         </div>
@@ -368,7 +646,7 @@ export function DesktopAiControlPanel({
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-[#93a7cc]">
-              Pilihan Model &amp; Opsi AI Lokal (Tiny · Balanced · Performance)
+              {t('desktopAi.tierListHeading')}
             </span>
             <button
               type="button"
@@ -376,13 +654,44 @@ export function DesktopAiControlPanel({
               className="px-2.5 py-1 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <SlidersHorizontal className="w-3 h-3" />
-              Buka Local AI Tier Selector
+              {t('desktopAi.openTierModal')}
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             {tiers.map((tier) => {
               const isSelected = selectedTierId === tier.id && aiProvider !== 'gemini';
+              const slug = tierSlug(tier.id);
+              const compatBadge =
+                tier.compatibility === 'optimal'
+                  ? slug === 'instant'
+                    ? t('tier.compat.optimalFull')
+                    : slug === 'compact'
+                      ? t('tier.compat.optimalCompact')
+                      : slug === 'pro'
+                        ? t('tier.compat.optimalPro')
+                        : t('tier.compat.optimalBalanced')
+                  : tier.compatibility === 'limited'
+                    ? hw && hw.vramGb < tier.recommendedVramGb
+                      ? t('tier.compat.limitedCpu')
+                      : t('tier.compat.limitedCap')
+                    : hw && hw.totalRamGb < tier.minTotalRamGb
+                      ? t('tier.compat.heavyRam')
+                      : t('tier.compat.heavyOverCap', { cap: ramCapPct });
+              const tierReasonText =
+                tier.compatibility === 'optimal'
+                  ? t(`tier.${slug}.reason`)
+                  : tier.compatibility === 'limited'
+                    ? t('tier.sim.balancedLim', {
+                        headroom: budget?.safeHeadroomRamGb ?? hw?.freeRamGb ?? 0,
+                        vram: hw?.vramGb ?? 0,
+                      })
+                    : slug === 'pro'
+                      ? t('tier.sim.proHeavy')
+                      : t('tier.sim.tooHeavyRam', {
+                          min: tier.minTotalRamGb,
+                          sim: hw?.totalRamGb ?? 0,
+                        });
               const badgeClass =
                 tier.compatibility === 'optimal'
                   ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
@@ -401,28 +710,35 @@ export function DesktopAiControlPanel({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-white truncate">{tier.name}</span>
+                    <span className="text-xs font-bold text-white truncate">
+                      {t(`tier.${slug}.name`)}
+                    </span>
                     <span
                       className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${badgeClass}`}
                     >
-                      {tier.compatibilityLabel}
+                      {compatBadge}
                     </span>
                   </div>
-                  <p className="text-[11px] text-[#93a7cc] leading-snug">{tier.summary}</p>
+                  <p className="text-[11px] text-[#93a7cc] leading-snug">
+                    {t(`tier.${slug}.summary`)}
+                  </p>
                   <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 text-[10.5px] font-mono tabular-nums text-[#dce6f7]">
                     <span>
-                      Min: {tier.minTotalRamGb}GB RAM · {tier.recommendedVramGb}GB VRAM
+                      {t('desktopAi.minSpecs', {
+                        ram: tier.minTotalRamGb,
+                        vram: tier.recommendedVramGb,
+                      })}
                     </span>
                     <span className="text-[#c7ff55]">
                       {tier.installedMatch
-                        ? `Terpasang: ${tier.installedMatch}`
+                        ? t('desktopAi.installedTag', { model: tier.installedMatch })
                         : tier.recommendedModel}
                     </span>
                   </div>
-                  <div className="text-[10.5px] text-[#93a7cc]">{tier.reason}</div>
+                  <div className="text-[10.5px] text-[#93a7cc]">{tierReasonText}</div>
                   {tier.addonProfile && (
                     <div className="text-[10px] font-mono text-[#ff8224] truncate pt-0.5">
-                      Addon: {tier.addonProfile.addonSummary}
+                      {t('desktopAi.addonPrefix', { summary: t(`tier.${slug}.addonSummary`) })}
                     </div>
                   )}
                 </button>
@@ -459,7 +775,9 @@ export function DesktopAiControlPanel({
           <CheckCircle2 className="w-3 h-3 opacity-80" />
           {localStatus?.openaiLocal.available
             ? localStatus.openaiLocal.endpoint === 'embedded://paijo-llama'
-              ? `LLM Mandiri (${localStatus.openaiLocal.models[0] || 'Siap'})`
+              ? t('desktopAi.llmStandaloneReady', {
+                  model: localStatus.openaiLocal.models[0] || t('desktopAi.readyWord'),
+                })
               : t('ai.statusOpenAiReady')
             : t('ai.statusOpenAiOff')}
         </span>
@@ -487,8 +805,8 @@ export function DesktopAiControlPanel({
               }`}
             >
               {localStatus.binaries.ffmpeg.available
-                ? `FFmpeg${localStatus.binaries.ffmpeg.optimized ? ' (Optimized)' : ''}`
-                : 'FFmpeg (Browser WebCodecs)'}
+                ? `FFmpeg${localStatus.binaries.ffmpeg.optimized ? t('desktopAi.optimizedTag') : ''}`
+                : t('desktopAi.ffmpegBrowser')}
             </span>
             <span
               className={`px-2 py-0.5 rounded border ${
@@ -499,7 +817,7 @@ export function DesktopAiControlPanel({
             >
               {localStatus.binaries.whisper.available
                 ? `Whisper (${localStatus.binaries.whisper.binaryName || 'CLI'})`
-                : 'Whisper CLI (Opsional)'}
+                : t('desktopAi.whisperOpt')}
             </span>
           </>
         )}
@@ -509,6 +827,116 @@ export function DesktopAiControlPanel({
           </span>
         )}
       </div>
+
+      {/* Direct Standalone Qwen2.5:3B GGUF Manager (Independent of Ollama) */}
+      {qwenStatus && (
+        <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-xs font-bold text-white truncate">
+                {t('desktopAi.qwenTitle')}
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-[#93a7cc] truncate">
+                {qwenStatus.fileName} · {t('utils.qwenSizeLabel')}
+                {qwenStatus.modelInstalled
+                  ? ` · ${(qwenStatus.modelSizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+                  : ''}
+                {qwenStatus.verification?.valid
+                  ? ` · ${t('desktopAi.qwenVerified', { ver: qwenStatus.verification.version ?? '?' })}`
+                  : ''}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {qwenStatus.downloadJob.stage === 'downloading_engine' ||
+              qwenStatus.downloadJob.stage === 'downloading_model' ||
+              qwenStatus.downloadJob.stage === 'verifying' ? (
+                <button
+                  type="button"
+                  onClick={() => void cancelQwen3bDirectDownload().then(setQwenStatus)}
+                  className="px-2.5 py-1.5 rounded-md bg-red-950/50 hover:bg-red-900/60 border border-red-700/60 text-[11px] font-bold text-red-200 cursor-pointer whitespace-nowrap"
+                >
+                  {t('desktopAi.qwenCancel')}
+                </button>
+              ) : (
+                <>
+                  {!isStandaloneQwen3bReady(qwenStatus) && (
+                    <button
+                      type="button"
+                      disabled={Boolean(qwenBusyAction)}
+                      onClick={() => void handleDownloadQwen3bStandalone()}
+                      className="px-2.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] disabled:opacity-50 text-[11px] font-bold text-[#070e20] cursor-pointer whitespace-nowrap"
+                    >
+                      {qwenBusyAction === 'download'
+                        ? t('desktopAi.qwenDownloading')
+                        : t('desktopAi.qwenDownloadBtn')}
+                    </button>
+                  )}
+                  {qwenStatus.modelInstalled && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={Boolean(qwenBusyAction)}
+                        onClick={() => void handleVerifyQwen3b()}
+                        className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {qwenBusyAction === 'verify'
+                          ? t('desktopAi.qwenVerifying')
+                          : t('desktopAi.qwenVerifyBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(qwenBusyAction)}
+                        onClick={() => void handleStartQwen3b()}
+                        className="px-2.5 py-1.5 rounded-md bg-[#c7ff55] hover:bg-[#d6ff7d] disabled:opacity-50 text-[11px] font-bold text-[#070e20] cursor-pointer whitespace-nowrap"
+                      >
+                        {qwenStatus.running
+                          ? t('desktopAi.qwenRunning')
+                          : qwenBusyAction === 'start'
+                            ? t('desktopAi.qwenStarting')
+                            : t('desktopAi.qwenStartBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(qwenBusyAction)}
+                        onClick={() => void handleDeleteQwen3b()}
+                        className="px-2.5 py-1.5 rounded-md bg-[#101d3d] hover:bg-red-950/50 border border-[#2a4173] text-[11px] font-semibold text-[#93a7cc] hover:text-red-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {t('desktopAi.qwenDeleteBtn')}
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          {(qwenStatus.downloadJob.stage === 'downloading_engine' ||
+            qwenStatus.downloadJob.stage === 'downloading_model' ||
+            qwenStatus.downloadJob.stage === 'verifying') && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#dce6f7]">
+                <span>
+                  {qwenStatus.downloadJob.stage === 'downloading_engine'
+                    ? t('desktopAi.qwenStageEngine')
+                    : qwenStatus.downloadJob.stage === 'verifying'
+                      ? t('desktopAi.qwenStageVerify')
+                      : t('desktopAi.qwenStageModel')}
+                </span>
+                <span className="text-[#c7ff55]">
+                  {qwenStatus.downloadJob.pct}%
+                  {qwenStatus.downloadJob.speedText ? ` · ${qwenStatus.downloadJob.speedText}` : ''}
+                </span>
+              </div>
+              <div className="h-1.5 bg-[#16264d] rounded-sm overflow-hidden">
+                <div
+                  className="h-full bg-[#ff6b00] transition-all duration-150"
+                  style={{ width: `${Math.max(2, Math.min(100, qwenStatus.downloadJob.pct))}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Unified Tier-Scaled Desktop Addons Installer */}
       <DesktopAddonsCard
@@ -617,13 +1045,16 @@ export function DesktopAiControlPanel({
           <div className="min-w-0">
             <div className="text-xs font-bold text-white truncate">
               {cloudConfig?.vaultConfigured
-                ? `Platform API Key Aktif (${cloudConfig.provider.toUpperCase()} · ${cloudConfig.maskedKey})`
-                : 'Tanpa API Key: Otomatis Memakai AI Lokal Optimal (0 Token)'}
+                ? t('desktopAi.keyBarActive', {
+                    provider: cloudConfig.provider.toUpperCase(),
+                    masked: cloudConfig.maskedKey,
+                  })
+                : t('desktopAi.keyBarLocal')}
             </div>
             <div className="text-[11px] text-[#93a7cc] truncate">
               {cloudConfig?.vaultConfigured
-                ? 'Pemrosesan Video AI memakai platform API Key yang Anda atur di Vault.'
-                : 'Isi API Key hanya jika ingin beralih memproses lewat platform API Key pilihan Anda.'}
+                ? t('desktopAi.keyBarDescActive')
+                : t('desktopAi.keyBarDescLocal')}
             </div>
           </div>
         </div>
@@ -634,7 +1065,7 @@ export function DesktopAiControlPanel({
             className="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <KeyRound className="w-3.5 h-3.5 text-[#ff8224]" />
-            Buka Menu Kunci API AI
+            {t('desktopAi.openApiKeyMenu')}
           </button>
         )}
       </div>

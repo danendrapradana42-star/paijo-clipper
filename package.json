@@ -19,6 +19,7 @@
     "dist:win:bundled": "npm run addons:fetch-win && npm run dist:win",
     "dist:win:dir": "npm run electron:build && electron-builder --win --dir --config electron-builder.yml --publish never",
     "clean": "rm -rf dist dist-electron release server.js",
+    "test:local-ai": "tsx scripts/test-local-ai-video.ts",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

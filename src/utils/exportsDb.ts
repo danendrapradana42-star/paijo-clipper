@@ -60,6 +60,14 @@ export async function saveExportRecordToDb(
       captionText: record.captionText,
       aspectRatio: record.aspectRatio,
       renderSpeedFactor: record.renderSpeedFactor,
+      ...(record.thumbnailDataUrl ? { thumbnailDataUrl: record.thumbnailDataUrl } : {}),
+      ...(record.thumbnailFilename ? { thumbnailFilename: record.thumbnailFilename } : {}),
+      ...(typeof record.thumbnailPeakSec === 'number'
+        ? { thumbnailPeakSec: record.thumbnailPeakSec }
+        : {}),
+      ...(typeof record.thumbnailContrastScore === 'number'
+        ? { thumbnailContrastScore: record.thumbnailContrastScore }
+        : {}),
       createdAt: record.createdAt,
       ...(resolvedBlob ? { blob: resolvedBlob } : {}),
     };
@@ -105,6 +113,10 @@ export async function loadAllExportRecordsFromDb(): Promise<ExportedClipRecord[]
         captionText: row.captionText,
         aspectRatio: row.aspectRatio,
         renderSpeedFactor: row.renderSpeedFactor,
+        thumbnailDataUrl: row.thumbnailDataUrl,
+        thumbnailFilename: row.thumbnailFilename,
+        thumbnailPeakSec: row.thumbnailPeakSec,
+        thumbnailContrastScore: row.thumbnailContrastScore,
         createdAt: row.createdAt,
       });
     }

@@ -10,6 +10,7 @@ import {
   Film,
   Folder,
   FolderOpen,
+  Image as ImageIcon,
   Search,
   Share2,
   Trash2,
@@ -72,7 +73,7 @@ export function ExportsView({
       } else {
         map.set(key, {
           projectId: key,
-          projectName: rec.projectName || rec.sourceLabel || 'Paijo Clip Project',
+          projectName: rec.projectName || rec.sourceLabel || t('utils.zipDefaultProject'),
           items: [rec],
           totalSizeBytes: rec.sizeBytes,
           latestAt: rec.createdAt,
@@ -109,7 +110,7 @@ export function ExportsView({
         setZipStatusText(label);
       });
     } catch (err) {
-      setZipStatusText(err instanceof Error ? err.message : 'ZIP Error');
+      setZipStatusText(err instanceof Error ? err.message : t('exports.zipError'));
     } finally {
       setZipBusyKey(null);
     }
@@ -126,7 +127,7 @@ export function ExportsView({
         setZipStatusText(label);
       });
     } catch (err) {
-      setZipStatusText(err instanceof Error ? err.message : 'ZIP Error');
+      setZipStatusText(err instanceof Error ? err.message : t('exports.zipError'));
     } finally {
       setZipBusyKey(null);
     }
@@ -376,6 +377,7 @@ export function ExportsView({
                       >
                         <video
                           src={rec.url}
+                          poster={rec.thumbnailDataUrl || undefined}
                           controls
                           playsInline
                           preload="metadata"
@@ -403,6 +405,11 @@ export function ExportsView({
                                   {' '}· {rec.renderSpeedFactor.toFixed(1)}x
                                 </span>
                               )}
+                              {rec.thumbnailContrastScore !== undefined && (
+                                <span className="text-[#c7ff55]">
+                                  {t('exports.peakBadge', { score: Math.round(rec.thumbnailContrastScore) })}
+                                </span>
+                              )}
                             </div>
                             {rec.hook && (
                               <p className="text-[11px] text-[#b8c7e3] line-clamp-2 italic">
@@ -419,12 +426,26 @@ export function ExportsView({
                               <Download className="w-3.5 h-3.5 text-[#c7ff55]" />
                               {t('exports.download')}
                             </a>
+                            {rec.thumbnailDataUrl && (
+                              <a
+                                href={rec.thumbnailDataUrl}
+                                download={
+                                  rec.thumbnailFilename ||
+                                  `${rec.filename.replace(/\.[^.]+$/, '')}-peak.jpg`
+                                }
+                                title={t('exports.downloadThumbTip')}
+                                aria-label={t('exports.downloadThumbAria', { label: rec.label })}
+                                className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] p-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#c7ff55] hover:text-white inline-flex items-center justify-center transition-colors"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                              </a>
+                            )}
                             {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
                               <button
                                 type="button"
                                 onClick={() => void handleShareRecord(rec)}
-                                title="Bagikan video"
-                                aria-label={`Bagikan ${rec.label}`}
+                                title={t('exports.shareVideoTip')}
+                                aria-label={t('exports.shareVideoAria', { label: rec.label })}
                                 className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] p-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#c7ff55] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
                               >
                                 <Share2 className="w-3.5 h-3.5" />

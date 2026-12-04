@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Layers, Plus, Trash2, X } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
 import type { ClipSegment } from '../types/clipper';
 import { formatClock, formatTimeDecimal } from '../utils/subtitles';
 
@@ -22,6 +23,7 @@ export function CompilationSegmentsModal({
   onClose,
   onSave,
 }: CompilationSegmentsModalProps) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState<ClipSegment[]>(segments);
 
   useEffect(() => {
@@ -85,7 +87,7 @@ export function CompilationSegmentsModal({
       {
         s: Math.round(baseStart * 100) / 100,
         e: Math.round(baseEnd * 100) / 100,
-        note: `Potongan ${prev.length + 1}`,
+        note: t('compModal.segmentWord', { num: prev.length + 1 }),
       },
     ]);
   };
@@ -107,17 +109,18 @@ export function CompilationSegmentsModal({
             <Layers className="w-4 h-4 text-[#c7ff55] shrink-0" />
             <div className="min-w-0">
               <h3 id="comp-seg-modal-title" className="text-sm font-bold text-white truncate">
-                Editor Segmen Kompilasi ({draft.length} Potongan)
+                {t('compModal.title', { count: draft.length })}
               </h3>
               <p className="text-[11px] text-[#93a7cc] truncate">
-                {clipTitle} · Total durasi: <span className="font-mono text-[#c7ff55]">{formatClock(totalSec)}</span>
+                {clipTitle} · {t('compModal.totalDuration')}{' '}
+                <span className="font-mono text-[#c7ff55]">{formatClock(totalSec)}</span>
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup editor segmen kompilasi"
+            aria-label={t('compModal.closeAria')}
             className="p-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] text-[#dce6f7] cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -148,7 +151,7 @@ export function CompilationSegmentsModal({
                     type="button"
                     disabled={idx === 0}
                     onClick={() => moveSeg(idx, -1)}
-                    title="Geser ke atas"
+                    title={t('compModal.moveUpTip')}
                     className="p-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
                     <ChevronUp className="w-3.5 h-3.5" />
@@ -157,7 +160,7 @@ export function CompilationSegmentsModal({
                     type="button"
                     disabled={idx === draft.length - 1}
                     onClick={() => moveSeg(idx, 1)}
-                    title="Geser ke bawah"
+                    title={t('compModal.moveDownTip')}
                     className="p-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#dce6f7] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
                     <ChevronDown className="w-3.5 h-3.5" />
@@ -166,7 +169,7 @@ export function CompilationSegmentsModal({
                     type="button"
                     disabled={draft.length <= 1}
                     onClick={() => removeSeg(idx)}
-                    title="Hapus segmen"
+                    title={t('compModal.deleteTip')}
                     className="p-1 rounded bg-[#16264d] hover:bg-red-950/60 border border-[#2a4173] text-[#dce6f7] hover:text-red-300 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -179,7 +182,7 @@ export function CompilationSegmentsModal({
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10.5px] font-mono">
-                <span className="text-[#93a7cc]">Awal:</span>
+                <span className="text-[#93a7cc]">{t('compModal.startLabel')}</span>
                 {[-5, -2, 2, 5].map((d) => (
                   <button
                     key={`s-${d}`}
@@ -191,7 +194,7 @@ export function CompilationSegmentsModal({
                   </button>
                 ))}
                 <span className="text-[#2a4173]">|</span>
-                <span className="text-[#93a7cc]">Akhir:</span>
+                <span className="text-[#93a7cc]">{t('compModal.endLabel')}</span>
                 {[-5, -2, 2, 5].map((d) => (
                   <button
                     key={`e-${d}`}
@@ -212,7 +215,7 @@ export function CompilationSegmentsModal({
             className="w-full py-2 px-3 rounded-lg bg-[#0c1733] hover:bg-[#16264d] border border-dashed border-[#2a4173] text-xs font-semibold text-[#c7ff55] inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            Tambah Potongan di Playhead ({formatClock(Math.max(0, currentPlayheadSec))})
+            {t('compModal.addPlayhead', { time: formatClock(Math.max(0, currentPlayheadSec)) })}
           </button>
         </div>
 
@@ -222,7 +225,7 @@ export function CompilationSegmentsModal({
             onClick={onClose}
             className="px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#dce6f7] cursor-pointer"
           >
-            Batal
+            {t('compModal.cancelBtn')}
           </button>
           <button
             type="button"
@@ -233,7 +236,7 @@ export function CompilationSegmentsModal({
             className="px-4 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
-            Terapkan Segmen
+            {t('compModal.applyBtn')}
           </button>
         </div>
       </div>
