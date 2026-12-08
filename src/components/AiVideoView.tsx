@@ -22,6 +22,7 @@ import {
   Square,
   Subtitles,
   Trash2,
+  Type,
   Undo2,
   Volume2,
   Wand2,
@@ -39,6 +40,7 @@ import type {
   CaptionSettings,
   ExportFormat,
   ExportedClipRecord,
+  HookOverlaySettings,
   SubtitleCue,
   SubtitlePosition,
 } from '../types/clipper';
@@ -55,7 +57,9 @@ import {
   renderTimelineFrame,
   type RenderedSceneFrame,
 } from '../utils/aiPipeline';
-import { FONT_CATALOG, HIGHLIGHT_SWATCHES } from '../utils/fontCatalog';
+import { drawHookOverlay } from '../utils/canvasRenderer';
+import { ensureFontLoaded, FONT_CATALOG, HIGHLIGHT_SWATCHES } from '../utils/fontCatalog';
+import { resolveEffectiveHookOverlay } from '../utils/introTypography';
 import { buildSrtFromScenes, formatClock } from '../utils/subtitles';
 import { readApiJson } from '../utils/safeApiJson';
 import { getByokFetchHeaders, getProviderPreset, useByokAiConfig } from '../utils/byokStore';
@@ -77,8 +81,9 @@ import { AiApiKeyBox } from './AiApiKeyBox';
 import { CaptionStylePanel } from './CaptionStylePanel';
 import { DesktopAiControlPanel } from './DesktopAiControlPanel';
 import { HardwareMonitor, type AiPipelineStage } from './HardwareMonitor';
+import { IntroTypographyPanel } from './IntroTypographyPanel';
 import { LocalAiTierModal } from './LocalAiTierModal';
-import { NleTimeline, type NleVideoBlock } from './NleTimeline';
+import { NleTimeline, type NleTitleBlock, type NleVideoBlock } from './NleTimeline';
 import {
   TransitionPreviewGrid,
   VisualEffectPreviewGrid,
@@ -91,13 +96,15 @@ import { isWebCodecsRenderSupported } from '../utils/webcodecsRenderer';
 interface AiVideoViewProps {
   captionSettings: CaptionSettings;
   onChangeCaptionSettings: (patch: Partial<CaptionSettings>) => void;
+  hookOverlay: HookOverlaySettings;
+  onChangeHookOverlay: (patch: Partial<HookOverlaySettings>) => void;
   onRegisterExport: (record: ExportedClipRecord) => void;
   onSendToStudio: (file: File, srtText: string, title: string) => void;
   onOpenApiKeyMenu?: () => void;
 }
 
 type AiRightTab = 'inspector' | 'captions' | 'pipeline';
-type AiLeftRailTool = 'scenes' | 'captions' | 'audio' | 'effects';
+type AiLeftRailTool = 'scenes' | 'typography' | 'captions' | 'audio' | 'effects';
 type SceneFilterMode = 'all' | 'voiced' | 'custom_art';
 type ZoomSetting = 'fit' | '0.75' | '1' | '1.25';
 
@@ -328,6 +335,8 @@ const SceneNarrationInput = memo(function SceneNarrationInput({
 export function AiVideoView({
   captionSettings,
   onChangeCaptionSettings,
+  hookOverlay,
+  onChangeHookOverlay,
   onRegisterExport,
   onSendToStudio,
   onOpenApiKeyMenu,
@@ -341,6 +350,7 @@ export function AiVideoView({
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const audioInspectorRef = useRef<HTMLDivElement>(null);
   const effectsSectionRef = useRef<HTMLDivElement>(null);
+  const introTypoSectionRef = useRef<HTMLDivElement>(null);
   const micRecorderRef = useRef<{ recorder: MediaRecorder; chunks: BlobPart[]; stream: MediaStream } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const voiceSampleAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -524,6 +534,7 @@ export function AiVideoView({
   const [exportFormat, setExportFormat] = useState<ExportFormat>('webm');
 
   const [title, setTitle] = useState('');
+  const [introTitle, setIntroTitle] = useState('');
   const [scenes, setScenes] = useState<AiScene[]>([]);
   const [frames, setFrames] = useState<RenderedSceneFrame[]>([]);
   const [voices, setVoices] = useState<Array<AiVoiceTrack | null>>([]);
@@ -560,8 +571,51 @@ export function AiVideoView({
     () => buildTimeline(scenes, frames, voices),
     [scenes, frames, voices]
   );
+  const displayTimeline = useMemo(() => {
+    if (timeline.length > 0) return timeline;
+    let cursor = 0;
+    return scenes.map((sc, i) => {
+      const voice = voices[i] || null;
+      const dur = Math.max(sc.durationSec || 5, voice ? voice.durationSec + 0.35 : 0);
+      const startSec = cursor;
+      const endSec = cursor + dur;
+      cursor = endSec;
+      return {
+        index: i,
+        scene: sc,
+        voice,
+        startSec,
+        endSec,
+        durationSec: dur,
+      };
+    });
+  }, [timeline, scenes, voices]);
   const totalSec = timeline[timeline.length - 1]?.endSec || 0;
+  const resolvedHookOverlay = useMemo(
+    () => resolveEffectiveHookOverlay(hookOverlay),
+    [hookOverlay]
+  );
+  const displayTotalSec = Math.max(
+    1,
+    totalSec ||
+      displayTimeline[displayTimeline.length - 1]?.endSec ||
+      Math.ceil(resolvedHookOverlay.startSec + resolvedHookOverlay.durationSec + 2)
+  );
+  const effectiveIntroTitle =
+    introTitle.trim() || title.trim() || hookOverlay.customTitle?.trim() || prompt.trim().slice(0, 64);
   const handleFontReady = useCallback(() => setFontTick((v) => v + 1), []);
+
+  useEffect(() => {
+    if (!hookOverlay.enabled) return;
+    let active = true;
+    const resolved = resolveEffectiveHookOverlay(hookOverlay);
+    ensureFontLoaded(resolved.fontFamily, false, '800').then(() => {
+      if (active) setFontTick((v) => v + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hookOverlay]);
 
   const previewSecRef = useRef(0);
   previewSecRef.current = previewSec;
@@ -750,6 +804,16 @@ export function AiVideoView({
       ctx.fillStyle = '#8ca3cf';
       ctx.font = `500 ${subPx}px "Plus Jakarta Sans", sans-serif`;
       ctx.fillText(t('ai.previewEmptyCanvasSub'), W / 2, H / 2 + Math.round(subPx * 1.1));
+      if (hookOverlay.enabled) {
+        drawHookOverlay(
+          ctx,
+          W,
+          H,
+          effectiveIntroTitle || t('introTypo.samplePreviewTitle'),
+          previewSec,
+          hookOverlay
+        );
+      }
       return;
     }
 
@@ -758,6 +822,8 @@ export function AiVideoView({
       transitionStyle,
       includeCaptions,
       captionSettings,
+      hookOverlay,
+      introTitle: effectiveIntroTitle,
     });
   }, [
     previewPlaying,
@@ -768,6 +834,8 @@ export function AiVideoView({
     transitionStyle,
     includeCaptions,
     captionSettings,
+    hookOverlay,
+    effectiveIntroTitle,
     fontTick,
     ratioSpec.width,
     ratioSpec.height,
@@ -806,9 +874,11 @@ export function AiVideoView({
           transitionStyle,
           includeCaptions,
           captionSettings,
+          hookOverlay,
+          introTitle: effectiveIntroTitle,
         });
       }
-      if (now - lastUiSyncAt >= 150) {
+      if (now - lastUiSyncAt >= 33) {
         lastUiSyncAt = now;
         setPreviewSec(elapsed);
       }
@@ -828,6 +898,8 @@ export function AiVideoView({
     transitionStyle,
     includeCaptions,
     captionSettings,
+    hookOverlay,
+    effectiveIntroTitle,
     ratioSpec.width,
     ratioSpec.height,
   ]);
@@ -839,6 +911,7 @@ export function AiVideoView({
         if (!active || !draft) return;
         if (draft.prompt) setPrompt(draft.prompt);
         if (draft.title) setTitle(draft.title);
+        if (draft.introTitle !== undefined) setIntroTitle(draft.introTitle);
         if (draft.durationMinutes) setDurationMinutes(draft.durationMinutes);
         if (draft.videoType) setVideoType(draft.videoType);
         if (draft.theme) setTheme(draft.theme);
@@ -892,6 +965,7 @@ export function AiVideoView({
     const timer = window.setTimeout(() => {
       void saveAiProjectDraft({
         title,
+        introTitle,
         prompt,
         durationMinutes,
         videoType,
@@ -913,6 +987,7 @@ export function AiVideoView({
     return () => window.clearTimeout(timer);
   }, [
     title,
+    introTitle,
     prompt,
     durationMinutes,
     videoType,
@@ -935,6 +1010,7 @@ export function AiVideoView({
     const syncedScenes = flushPendingNarrations(scenes);
     await saveAiProjectDraft({
       title,
+      introTitle,
       prompt,
       durationMinutes,
       videoType,
@@ -1225,7 +1301,9 @@ export function AiVideoView({
       pushHistory();
       const nextScenes: AiScene[] = data.scenes || [];
       draftNarrationsRef.current = {};
-      setTitle(data.title || prompt.trim());
+      const nextTitle = data.title || prompt.trim();
+      setTitle(nextTitle);
+      setIntroTitle((prev) => (prev.trim() ? prev : nextTitle));
       setScenes(nextScenes);
       setFrames([]);
       setVoices(new Array(nextScenes.length).fill(null));
@@ -1539,6 +1617,7 @@ export function AiVideoView({
       }
     });
     setTitle('');
+    setIntroTitle('');
     setPrompt('');
     setScenes([]);
     setFrames([]);
@@ -1756,6 +1835,8 @@ export function AiVideoView({
         transitionStyle,
         includeCaptions,
         captionSettings,
+        hookOverlay,
+        introTitle: effectiveIntroTitle,
         audioGain: audioGainPct / 100,
         enhanceAudio,
         exportFormat,
@@ -1967,12 +2048,12 @@ export function AiVideoView({
   };
 
   const handleSplitSceneAtPlayhead = async () => {
-    if (busy || timeline.length === 0) return;
-    const curSegIdx = timeline.findIndex(
+    if (busy || displayTimeline.length === 0) return;
+    const curSegIdx = displayTimeline.findIndex(
       (seg) => previewSec >= seg.startSec - 0.05 && previewSec <= seg.endSec + 0.05
     );
     const segIdx = curSegIdx >= 0 ? curSegIdx : selectedSceneIdx;
-    const seg = timeline[segIdx];
+    const seg = displayTimeline[segIdx];
     if (!seg) return;
     const splitOffset = previewSec - seg.startSec;
     const d1 =
@@ -2009,11 +2090,14 @@ export function AiVideoView({
     ].map((sc, i) => ({ ...sc, index: i }));
 
     const nextVoices = [...voices.slice(0, segIdx), voices[segIdx] || null, null, ...voices.slice(segIdx + 1)];
-    const [f1, f2] = await Promise.all([
-      renderSceneFrame(sc1, segIdx, nextScenes.length, theme, aspectRatio),
-      renderSceneFrame(sc2, segIdx + 1, nextScenes.length, theme, aspectRatio),
-    ]);
-    const nextFrames = [...frames.slice(0, segIdx), f1, f2, ...frames.slice(segIdx + 1)];
+    let nextFrames = frames;
+    if (frames.length > 0) {
+      const [f1, f2] = await Promise.all([
+        renderSceneFrame(sc1, segIdx, nextScenes.length, theme, aspectRatio),
+        renderSceneFrame(sc2, segIdx + 1, nextScenes.length, theme, aspectRatio),
+      ]);
+      nextFrames = [...frames.slice(0, segIdx), f1, f2, ...frames.slice(segIdx + 1)];
+    }
 
     setScenes(nextScenes);
     setVoices(nextVoices);
@@ -2077,7 +2161,12 @@ export function AiVideoView({
 
   const handleLeftRailClick = (tool: AiLeftRailTool) => {
     setLeftRail(tool);
-    if (tool === 'captions') {
+    if (tool === 'typography') {
+      setRightTab('captions');
+      window.setTimeout(() => {
+        introTypoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 40);
+    } else if (tool === 'captions') {
       setRightTab('captions');
     } else if (tool === 'audio') {
       setRightTab('inspector');
@@ -2110,37 +2199,38 @@ export function AiVideoView({
   }, [scenes, voices, sceneFilter, sceneSearch]);
 
   const nleVideoBlocks: NleVideoBlock[] = useMemo(() => {
-    return timeline.map((seg, idx) => ({
+    return displayTimeline.map((seg, idx) => ({
       id: `sc-${idx}`,
       label: `${String(idx + 1).padStart(2, '0')}. ${seg.scene.visualTitle}`,
       start: seg.startSec,
       end: seg.endSec,
       active: idx === selectedSceneIdx,
       selected: selectedBlockId === `sc-${idx}` || (selectedBlockId === null && idx === selectedSceneIdx),
+      trimLeftLocked: idx === 0,
       badgeText: seg.voice
         ? seg.voice.source === 'microphone'
           ? t('ai.micBtn')
           : 'TTS'
         : undefined,
     }));
-  }, [timeline, selectedSceneIdx, selectedBlockId, t]);
+  }, [displayTimeline, selectedSceneIdx, selectedBlockId, t]);
 
   const nleCues: SubtitleCue[] = useMemo(() => {
     if (!includeCaptions) return [];
-    return timeline.map((seg) => ({
+    return displayTimeline.map((seg) => ({
       start: seg.startSec,
       end: seg.endSec,
       text: seg.scene.captionText || seg.scene.narration || seg.scene.visualTitle,
     }));
-  }, [timeline, includeCaptions]);
+  }, [displayTimeline, includeCaptions]);
 
   const nleAudioBars = useMemo(() => {
-    if (!timeline.length || totalSec <= 0) return [];
+    if (!displayTimeline.length || displayTotalSec <= 0) return [];
     const count = 120;
     const bars: number[] = [];
     for (let i = 0; i < count; i++) {
-      const sec = (i / count) * totalSec;
-      const seg = timeline.find((s) => sec >= s.startSec && sec <= s.endSec);
+      const sec = (i / count) * displayTotalSec;
+      const seg = displayTimeline.find((s) => sec >= s.startSec && sec <= s.endSec);
       if (seg?.voice) {
         const wave = 0.38 + Math.abs(Math.sin(i * 0.72 + seg.index)) * 0.56;
         bars.push(Math.min(1, wave));
@@ -2149,7 +2239,7 @@ export function AiVideoView({
       }
     }
     return bars;
-  }, [timeline, totalSec]);
+  }, [displayTimeline, displayTotalSec]);
 
   const activeScene = scenes[selectedSceneIdx] || scenes[0] || null;
   const activePresetQuick: 'bold' | 'clean' | 'minimal' | null =
@@ -2315,6 +2405,7 @@ export function AiVideoView({
           {(
             [
               { id: 'scenes', icon: Film, label: t('nle.railScenes') },
+              { id: 'typography', icon: Type, label: t('nle.railTypo') },
               { id: 'captions', icon: Subtitles, label: t('nle.railCaptions') },
               { id: 'audio', icon: Volume2, label: t('nle.railAudio') },
               { id: 'effects', icon: Wand2, label: t('nle.railEffects') },
@@ -2642,7 +2733,10 @@ export function AiVideoView({
               type="button"
               disabled={!frames.length}
               onClick={() => {
-                if (previewSec >= totalSec - 0.1) setPreviewSec(0);
+                if (!previewPlaying && previewSec >= totalSec - 0.1) {
+                  previewSecRef.current = 0;
+                  setPreviewSec(0);
+                }
                 setPreviewPlaying((p) => !p);
               }}
               aria-label={previewPlaying ? t('studio.pause') : t('ai.previewBtn')}
@@ -2740,6 +2834,26 @@ export function AiVideoView({
                       />
                     </div>
                   )}
+                </div>
+
+                {/* Intro Typography Title (prominent right below active scene) */}
+                <div className="pb-3 border-b border-[#1a2b52]">
+                  <IntroTypographyPanel
+                    compact
+                    settings={hookOverlay}
+                    onChange={onChangeHookOverlay}
+                    titleValue={introTitle}
+                    onChangeTitle={(nextVal) => {
+                      setIntroTitle(nextVal);
+                      onChangeHookOverlay({ customTitle: nextVal });
+                      setIsSaved(false);
+                    }}
+                    titlePlaceholder={title || t('introTypo.aiPlaceholder')}
+                    defaultTitleFallback={title || undefined}
+                    maxDurationSec={displayTotalSec}
+                    onFontReady={handleFontReady}
+                    onPreviewAtStart={() => schedulePreviewScrub(resolvedHookOverlay.startSec + 0.15)}
+                  />
                 </div>
 
                 {/* Caption Style */}
@@ -3044,6 +3158,25 @@ export function AiVideoView({
                       </a>
                     </div>
                   )}
+                </div>
+
+                {/* Full Intro Typography Title right near top of Captions tab */}
+                <div ref={introTypoSectionRef}>
+                  <IntroTypographyPanel
+                    settings={hookOverlay}
+                    onChange={onChangeHookOverlay}
+                    titleValue={introTitle}
+                    onChangeTitle={(nextVal) => {
+                      setIntroTitle(nextVal);
+                      onChangeHookOverlay({ customTitle: nextVal });
+                      setIsSaved(false);
+                    }}
+                    titlePlaceholder={title || t('introTypo.aiPlaceholder')}
+                    defaultTitleFallback={title || undefined}
+                    maxDurationSec={displayTotalSec}
+                    onFontReady={handleFontReady}
+                    onPreviewAtStart={() => schedulePreviewScrub(resolvedHookOverlay.startSec + 0.15)}
+                  />
                 </div>
 
                 <CaptionStylePanel
@@ -3590,9 +3723,68 @@ export function AiVideoView({
                   )}
                 </section>
 
-                {/* Stage 4: Visual Effects, Transitions & Render Engine */}
+                {/* Stage 4: Intro Typography, Visual Effects, Transitions & Render Engine */}
                 <section ref={effectsSectionRef} className="bg-[#070c17] border border-[#1e3159] rounded-xl p-3 space-y-3">
                   <h2 className="text-xs font-bold text-white">{trRatio('ai.stage4Title')}</h2>
+
+                  {/* Intro Typography Quick Card right inside Pipeline */}
+                  <div className="bg-[#0a1329] border border-[#1e3159] rounded-lg p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-white inline-flex items-center gap-1.5 truncate">
+                        <Type className="w-3.5 h-3.5 text-[#ff6b00] shrink-0" />
+                        {t('studio.hookOverlayTitle')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleLeftRailClick('typography')}
+                        className="text-[10.5px] font-semibold text-[#c7ff55] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {t('introTypo.openFullEditorBtn')} →
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#070c17] border border-[#1e3159] rounded-md">
+                      <button
+                        type="button"
+                        onClick={() => onChangeHookOverlay({ enabled: false })}
+                        className={`py-1 px-2 rounded text-[10.5px] font-semibold cursor-pointer ${
+                          !hookOverlay.enabled ? 'bg-[#16264d] text-white' : 'text-[#8ca3cf] hover:text-white'
+                        }`}
+                      >
+                        {t('introTypo.modeOff')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeHookOverlay({ enabled: true })}
+                        className={`py-1 px-2 rounded text-[10.5px] font-bold cursor-pointer ${
+                          hookOverlay.enabled ? 'bg-[#ff6b00] text-[#070e20]' : 'text-[#8ca3cf] hover:text-white'
+                        }`}
+                      >
+                        {t('introTypo.modeOn')}
+                      </button>
+                    </div>
+                    {hookOverlay.enabled && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={introTitle}
+                          onChange={(e) => {
+                            setIntroTitle(e.target.value);
+                            onChangeHookOverlay({ customTitle: e.target.value });
+                            setIsSaved(false);
+                          }}
+                          placeholder={title || t('introTypo.aiPlaceholder')}
+                          className="flex-1 min-w-0 bg-[#070c17] text-white border border-[#24396b] rounded px-2 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => schedulePreviewScrub(resolvedHookOverlay.startSec + 0.15)}
+                          className="px-2 py-1 rounded bg-[#16264d] border border-[#2a4173] text-[10px] font-semibold text-[#c7ff55] cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {t('introTypo.previewWindowBtn', { time: formatClock(resolvedHookOverlay.startSec) })}
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
                   <div className="space-y-1.5">
                     <label className="block text-[11px] font-semibold text-[#dce6f7]">
@@ -3688,72 +3880,141 @@ export function AiVideoView({
       </div>
 
       {/* 3. BOTTOM DOCKED MULTI-TRACK TIMELINE */}
-      <NleTimeline
-        duration={Math.max(1, totalSec)}
-        currentTime={previewSec}
-        cues={nleCues}
-        videoBlocks={nleVideoBlocks}
-        selectedBlockId={selectedBlockId}
-        selectedCueIndex={selectedCueIndex}
-        audioBars={nleAudioBars}
-        snapEnabled={snapEnabled}
-        zoom={timelineZoom}
-        videoTrackLabel={t('nle.trackScenes')}
-        audioTrackLabel={t('nle.trackNarration')}
-        canSplit={Boolean(timeline.length > 0 && !busy)}
-        canDelete={Boolean((selectedCueIndex !== null || scenes.length > 1) && !busy)}
-        onSeek={(sec) => schedulePreviewScrub(sec)}
-        onSelectBlock={(blockId, startSec) => {
-          setSelectedBlockId(blockId);
-          setSelectedCueIndex(null);
-          const idx = Number(blockId.replace('sc-', ''));
-          if (!Number.isNaN(idx)) setSelectedSceneIdx(idx);
-          schedulePreviewScrub(startSec);
-        }}
-        onTrimBlock={(blockId, nextStart, nextEnd) => {
-          const idx = Number(blockId.replace('sc-', ''));
-          if (Number.isNaN(idx) || idx < 0 || idx >= scenes.length) return;
-          pushHistory();
-          const nextDur = Math.max(1.5, Math.round((nextEnd - nextStart) * 10) / 10);
-          setScenes((prev) =>
-            prev.map((sc, i) => (i === idx ? { ...sc, durationSec: nextDur } : sc))
-          );
-        }}
-        onSelectCue={(cueIdx) => {
-          setSelectedCueIndex(cueIdx);
-          if (cueIdx !== null && timeline[cueIdx]) {
-            setSelectedSceneIdx(cueIdx);
-            schedulePreviewScrub(timeline[cueIdx].startSec + 0.05);
-          }
-        }}
-        onUpdateCueText={(cueIdx, text) => {
-          if (cueIdx < 0 || cueIdx >= scenes.length) return;
-          pushHistory();
-          setScenes((prev) =>
-            prev.map((sc, i) =>
-              i === cueIdx ? { ...sc, captionText: text, narration: text } : sc
-            )
-          );
-        }}
-        onTrimCue={(cueIdx, nextStart, nextEnd) => {
-          if (cueIdx < 0 || cueIdx >= scenes.length) return;
-          pushHistory();
-          const nextDur = Math.max(1.5, Math.round((nextEnd - nextStart) * 10) / 10);
-          setScenes((prev) =>
-            prev.map((sc, i) => (i === cueIdx ? { ...sc, durationSec: nextDur } : sc))
-          );
-        }}
-        onSplitAtPlayhead={() => void handleSplitSceneAtPlayhead()}
-        onDeleteSelected={() => {
-          if (selectedCueIndex !== null) {
-            setSelectedCueIndex(null);
-            return;
-          }
-          void handleDeleteSceneAt(selectedSceneIdx);
-        }}
-        onToggleSnap={() => setSnapEnabled((s) => !s)}
-        onChangeZoom={(z) => setTimelineZoom(z)}
-      />
+      {(() => {
+        const tStart = Math.min(
+          Math.max(0, displayTotalSec - 0.5),
+          resolvedHookOverlay.startSec
+        );
+        const tEnd = Math.min(
+          displayTotalSec,
+          Math.max(tStart + 0.5, tStart + resolvedHookOverlay.durationSec)
+        );
+        const titleBlock: NleTitleBlock = {
+          enabled: resolvedHookOverlay.enabled,
+          text: effectiveIntroTitle || t('introTypo.samplePreviewTitle'),
+          start: tStart,
+          end: tEnd,
+          minStart: 0,
+          maxEnd: displayTotalSec,
+          accentColor: resolvedHookOverlay.accentColor,
+        };
+        return (
+          <NleTimeline
+            duration={displayTotalSec}
+            currentTime={previewSec}
+            cues={nleCues}
+            videoBlocks={nleVideoBlocks}
+            titleBlock={titleBlock}
+            selectedBlockId={selectedBlockId}
+            selectedCueIndex={selectedCueIndex}
+            audioBars={nleAudioBars}
+            snapEnabled={snapEnabled}
+            zoom={timelineZoom}
+            titleTrackLabel={t('nle.trackTitle')}
+            videoTrackLabel={t('nle.trackScenes')}
+            audioTrackLabel={t('nle.trackNarration')}
+            canSplit={Boolean(displayTimeline.length > 0 && !busy)}
+            canDelete={Boolean(scenes.length > 1 && !busy)}
+            onSeek={(sec) => schedulePreviewScrub(sec)}
+            onBeginTrim={pushHistory}
+            onSelectBlock={(blockId, startSec, shouldSeek = false) => {
+              setSelectedBlockId(blockId);
+              setSelectedCueIndex(null);
+              const idx = Number(blockId.replace('sc-', ''));
+              if (!Number.isNaN(idx)) setSelectedSceneIdx(idx);
+              if (shouldSeek) {
+                schedulePreviewScrub(startSec);
+              }
+            }}
+            onTrimBlock={(blockId, nextStart, nextEnd) => {
+              const idx = Number(blockId.replace('sc-', ''));
+              const seg = displayTimeline[idx];
+              if (Number.isNaN(idx) || idx < 0 || idx >= scenes.length || !seg) return;
+              const startMoved = idx > 0 && Math.abs(nextStart - seg.startSec) > 0.02;
+              if (startMoved && displayTimeline[idx - 1]) {
+                const prevOrigDur = scenes[idx - 1].durationSec;
+                const delta = nextStart - seg.startSec;
+                const nextPrevDur = Math.max(1.5, Math.round((prevOrigDur + delta) * 10) / 10);
+                const actualDelta = nextPrevDur - prevOrigDur;
+                const nextCurDur = Math.max(1.5, Math.round((seg.durationSec - actualDelta) * 10) / 10);
+                setScenes((prev) =>
+                  prev.map((sc, i) =>
+                    i === idx - 1
+                      ? { ...sc, durationSec: nextPrevDur }
+                      : i === idx
+                        ? { ...sc, durationSec: nextCurDur }
+                        : sc
+                  )
+                );
+                return;
+              }
+              const nextDur = Math.max(1.5, Math.round((nextEnd - seg.startSec) * 10) / 10);
+              setScenes((prev) =>
+                prev.map((sc, i) => (i === idx ? { ...sc, durationSec: nextDur } : sc))
+              );
+            }}
+            onSelectCue={(cueIdx) => {
+              setSelectedCueIndex(cueIdx);
+              if (cueIdx !== null && displayTimeline[cueIdx]) {
+                setSelectedSceneIdx(cueIdx);
+              }
+            }}
+            onUpdateCueText={(cueIdx, text) => {
+              if (cueIdx < 0 || cueIdx >= scenes.length) return;
+              setScenes((prev) =>
+                prev.map((sc, i) =>
+                  i === cueIdx ? { ...sc, captionText: text, narration: text } : sc
+                )
+              );
+            }}
+            onTrimCue={(cueIdx, nextStart, nextEnd) => {
+              const seg = displayTimeline[cueIdx];
+              if (cueIdx < 0 || cueIdx >= scenes.length || !seg) return;
+              const startMoved = cueIdx > 0 && Math.abs(nextStart - seg.startSec) > 0.02;
+              if (startMoved && displayTimeline[cueIdx - 1]) {
+                const prevOrigDur = scenes[cueIdx - 1].durationSec;
+                const delta = nextStart - seg.startSec;
+                const nextPrevDur = Math.max(1.5, Math.round((prevOrigDur + delta) * 10) / 10);
+                const actualDelta = nextPrevDur - prevOrigDur;
+                const nextCurDur = Math.max(1.5, Math.round((seg.durationSec - actualDelta) * 10) / 10);
+                setScenes((prev) =>
+                  prev.map((sc, i) =>
+                    i === cueIdx - 1
+                      ? { ...sc, durationSec: nextPrevDur }
+                      : i === cueIdx
+                        ? { ...sc, durationSec: nextCurDur }
+                        : sc
+                  )
+                );
+                return;
+              }
+              const nextDur = Math.max(1.5, Math.round((nextEnd - seg.startSec) * 10) / 10);
+              setScenes((prev) =>
+                prev.map((sc, i) => (i === cueIdx ? { ...sc, durationSec: nextDur } : sc))
+              );
+            }}
+            onChangeTitleWindow={(nextStart, nextEnd) => {
+              const safeStart = Math.max(0, Math.round(nextStart * 10) / 10);
+              const safeDur = Math.max(0.5, Math.round((nextEnd - nextStart) * 10) / 10);
+              onChangeHookOverlay({ startSec: safeStart, durationSec: safeDur });
+            }}
+            onToggleTitleEnabled={(enabled) => {
+              onChangeHookOverlay({ enabled });
+            }}
+            onSelectTitleTrack={() => {
+              handleLeftRailClick('typography');
+            }}
+            onSplitAtPlayhead={() => void handleSplitSceneAtPlayhead()}
+            onDeleteSelected={() => {
+              const targetIdx = selectedCueIndex !== null ? selectedCueIndex : selectedSceneIdx;
+              setSelectedCueIndex(null);
+              void handleDeleteSceneAt(targetIdx);
+            }}
+            onToggleSnap={() => setSnapEnabled((s) => !s)}
+            onChangeZoom={(z) => setTimelineZoom(z)}
+          />
+        );
+      })()}
     </div>
   );
 }

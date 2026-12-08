@@ -11,8 +11,9 @@ import type {
   CaptionSettings,
   ExportFormat,
   ExportResolution,
+  HookOverlaySettings,
 } from '../types/clipper';
-import { drawCaption } from './canvasRenderer';
+import { drawCaption, drawHookOverlay } from './canvasRenderer';
 import { supportedExportMime } from './videoExporter';
 import type { LocalAiTierId } from './localAiEngine';
 import {
@@ -400,6 +401,8 @@ export function renderTimelineFrame(
     transitionStyle: AiTransitionStyle;
     includeCaptions: boolean;
     captionSettings: CaptionSettings;
+    hookOverlay?: HookOverlaySettings;
+    introTitle?: string;
   }
 ) {
   ctx.fillStyle = '#07090d';
@@ -600,6 +603,10 @@ export function renderTimelineFrame(
     };
     drawCaption(sec, ctx, ctx.canvas, [cue], { ...options.captionSettings, showCaptions: true }, null);
   }
+
+  if (options.hookOverlay?.enabled && options.introTitle) {
+    drawHookOverlay(ctx, W, H, options.introTitle, sec, options.hookOverlay);
+  }
 }
 
 export interface RenderAiVideoResult {
@@ -655,6 +662,8 @@ export async function renderAiVideoDesktopFfmpeg(params: {
   transitionStyle: AiTransitionStyle;
   includeCaptions: boolean;
   captionSettings: CaptionSettings;
+  hookOverlay?: HookOverlaySettings;
+  introTitle?: string;
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
@@ -669,6 +678,8 @@ export async function renderAiVideoDesktopFfmpeg(params: {
     transitionStyle,
     includeCaptions,
     captionSettings,
+    hookOverlay,
+    introTitle,
     audioGain,
     enhanceAudio,
     exportFormat,
@@ -785,6 +796,8 @@ export async function renderAiVideoDesktopFfmpeg(params: {
         transitionStyle,
         includeCaptions,
         captionSettings,
+        hookOverlay,
+        introTitle,
       });
 
       const jpeg = await canvasToJpegBytes(canvas, jpegQuality);
@@ -854,6 +867,8 @@ async function renderAiVideoMediaRecorder(params: {
   transitionStyle: AiTransitionStyle;
   includeCaptions: boolean;
   captionSettings: CaptionSettings;
+  hookOverlay?: HookOverlaySettings;
+  introTitle?: string;
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
@@ -867,6 +882,8 @@ async function renderAiVideoMediaRecorder(params: {
     transitionStyle,
     includeCaptions,
     captionSettings,
+    hookOverlay,
+    introTitle,
     audioGain,
     enhanceAudio,
     exportFormat,
@@ -1012,6 +1029,8 @@ async function renderAiVideoMediaRecorder(params: {
         transitionStyle,
         includeCaptions,
         captionSettings,
+        hookOverlay,
+        introTitle,
       });
       if (now - lastProgressAt >= 200) {
         lastProgressAt = now;
@@ -1039,6 +1058,8 @@ export async function renderAiVideo(params: {
   transitionStyle: AiTransitionStyle;
   includeCaptions: boolean;
   captionSettings: CaptionSettings;
+  hookOverlay?: HookOverlaySettings;
+  introTitle?: string;
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;

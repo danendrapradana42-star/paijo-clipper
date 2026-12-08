@@ -78,13 +78,13 @@ export function registerDesktopCryptoBridge(bridge: DesktopCryptoBridge): void {
   customCryptoBridge = bridge;
 }
 
-function getVaultBaseDir(): string {
+export function getVaultBaseDir(): string {
   const userDir = process.env.PAIJO_USER_DATA || process.env.PAIJO_EXE_DIR || '';
   if (userDir) return userDir;
   return path.join(os.homedir(), '.paijoclip');
 }
 
-function ensureDir(dir: string): void {
+export function ensureDir(dir: string): void {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -130,7 +130,7 @@ function isOsSafeStorageActive(): boolean {
   }
 }
 
-function encryptSecret(plain: string): { mode: 'os-safeStorage' | 'machine-aes256'; cipher: string } {
+export function encryptSecret(plain: string): { mode: 'os-safeStorage' | 'machine-aes256'; cipher: string } {
   if (isOsSafeStorageActive() && customCryptoBridge) {
     return {
       mode: 'os-safeStorage',
@@ -143,7 +143,7 @@ function encryptSecret(plain: string): { mode: 'os-safeStorage' | 'machine-aes25
   };
 }
 
-function decryptSecret(mode: string, cipher: string): string {
+export function decryptSecret(mode: string, cipher: string): string {
   try {
     if (mode === 'os-safeStorage' && isOsSafeStorageActive() && customCryptoBridge) {
       return customCryptoBridge.decrypt(cipher);

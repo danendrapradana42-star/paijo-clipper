@@ -104,7 +104,7 @@ export async function syncPreviewAudio(
   }
   if (graph) {
     if (graph.actx.state === 'suspended') {
-      await graph.actx.resume().catch(() => {});
+      void graph.actx.resume().catch(() => {});
     }
     if (typeof voiceEnhance === 'boolean') {
       applyVoiceEnhanceParams(graph, voiceEnhance);

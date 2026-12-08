@@ -27,8 +27,15 @@ export const DEFAULT_GAMING_SPLIT_CONFIG: GamingSplitConfig = {
 
 export const DEFAULT_HOOK_OVERLAY_SETTINGS: HookOverlaySettings = {
   enabled: false,
+  startSec: 0,
   durationSec: 3,
+  customTitle: '',
   style: 'bold_card',
+  fontFamily: '"Montserrat", "Plus Jakarta Sans", sans-serif',
+  accentColor: '#ff6b00',
+  position: 'upper_third',
+  scalePct: 100,
+  caps: false,
 };
 
 export const DEFAULT_WATERMARK_SETTINGS: WatermarkSettings = {

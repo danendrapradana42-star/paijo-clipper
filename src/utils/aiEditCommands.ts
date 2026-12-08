@@ -130,12 +130,27 @@ export function parseLocalStudioEditCommand(rawText: string): ParsedStudioEditPl
     };
   }
 
-  // 7. Hook title overlay / watermark toggles
-  if (/(?:overlay|kartu)\s*judul/i.test(low)) {
+  // 7. Hook intro typography title overlay / watermark toggles
+  if (/(?:overlay|kartu|typogra(?:fi|phi|phy)|intro)\s*judul|(?:judul\s*typogra(?:fi|phi|phy))/i.test(low)) {
     const enable = !/matikan|nonaktif|hapus|off|disable/i.test(low);
+    const style = /neon/i.test(low)
+      ? 'neon_glow'
+      : /stabilo|marker/i.test(low)
+        ? 'marker_highlight'
+        : /komik|comic/i.test(low)
+          ? 'comic_pop'
+          : /editorial|serif/i.test(low)
+            ? 'editorial_serif'
+            : /gradient/i.test(low)
+              ? 'gradient_flare'
+              : /impact|kinetic/i.test(low)
+                ? 'kinetic_impact'
+                : /banner/i.test(low)
+                  ? 'banner'
+                  : undefined;
     return {
       handled: true,
-      hookOverlayPatch: { enabled: enable },
+      hookOverlayPatch: style ? { enabled: enable, style } : { enabled: enable },
       summary: enable ? tActive('utils.editHookCardOn') : tActive('utils.editHookCardOff'),
     };
   }

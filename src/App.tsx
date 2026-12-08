@@ -9,12 +9,14 @@ import {
   Menu,
   MonitorDown,
   RefreshCw,
+  Send,
   Sliders,
   X,
 } from 'lucide-react';
 import { AiApiKeyModal } from './components/AiApiKeyBox';
 import { AiVideoView } from './components/AiVideoView';
 import { ApiKeysView } from './components/ApiKeysView';
+import { AutoPostView } from './components/AutoPostView';
 import { DesktopDownloadView } from './components/DesktopDownloadView';
 import { DesktopUpdatePopupModal } from './components/DesktopUpdatePopupModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -35,6 +37,7 @@ import type {
   AiAspectRatio,
   AppView,
   AudioEnvelopeData,
+  BatchClipPostItem,
   BatchQueueItem,
   CaptionSettings,
   ClipCandidate,
@@ -64,6 +67,7 @@ import {
   resolveClipTimelineSegments,
   totalTimelineDuration,
 } from './utils/clipTimeline';
+import { createBatchClipFromExportRecord } from './utils/socialApi';
 import { detectVideoPlatform, extractMultipleVideoUrls } from './utils/videoLinks';
 import {
   buildAudioBurstSignals,
@@ -331,6 +335,21 @@ export default function App() {
   >([]);
   const [latestExportRecords, setLatestExportRecords] = useState<ExportedClipRecord[]>([]);
   const [exportedRecords, setExportedRecords] = useState<ExportedClipRecord[]>([]);
+  const [autoPostBatchItems, setAutoPostBatchItems] = useState<BatchClipPostItem[]>([]);
+  const [autoPostQueueCount, setAutoPostQueueCount] = useState<number>(0);
+
+  const handleSendToAutoPost = useCallback((selectedRecords: ExportedClipRecord[]) => {
+    if (!selectedRecords.length) return;
+    setAutoPostBatchItems((prev) => {
+      const existingIds = new Set(prev.map((item) => item.sourceRecordId).filter(Boolean));
+      const additions = selectedRecords
+        .filter((rec) => !existingIds.has(rec.id))
+        .map((rec) => createBatchClipFromExportRecord(rec));
+      return additions.length > 0 ? [...prev, ...additions] : prev;
+    });
+    setView('autopost');
+    setMobileMenuOpen(false);
+  }, []);
 
   // Multi-platform Video Link State
   const [ytPreview, setYtPreview] = useState<YoutubePreviewInfo | null>(null);
@@ -2000,18 +2019,41 @@ export default function App() {
 
   const handleSplitClipAtPlayhead = useCallback(
     (id: string, atSec: number): boolean => {
-      const target = clips.find((c) => c.id === id);
-      if (!target) return false;
-      const baseSegs =
-        target.segments && target.segments.length > 0
-          ? target.segments.map((s) => ({ ...s }))
-          : [{ s: target.start, e: target.end }];
-      const segIdx = baseSegs.findIndex((seg) => atSec > seg.s + 1.0 && atSec < seg.e - 1.0);
-      if (segIdx < 0) return false;
+      const findSplittable = (c: ClipCandidate) => {
+        const baseSegs =
+          c.segments && c.segments.length > 0
+            ? c.segments.map((s) => ({ ...s }))
+            : [{ s: c.start, e: c.end }];
+        const segIdx = baseSegs.findIndex((seg) => atSec > seg.s + 1.0 && atSec < seg.e - 1.0);
+        return { baseSegs, segIdx };
+      };
+
+      let target = clips.find((c) => c.id === id);
+      let match = target ? findSplittable(target) : null;
+      if (!target || !match || match.segIdx < 0) {
+        for (const candidate of clips) {
+          const m = findSplittable(candidate);
+          if (m.segIdx >= 0) {
+            target = candidate;
+            match = m;
+            break;
+          }
+        }
+      }
+      if (!target || !match || match.segIdx < 0) {
+        setStatusMessage(t('nle.splitOutOfRange'));
+        return false;
+      }
+
+      const { baseSegs, segIdx } = match;
+      const targetId = target.id;
       const seg = baseSegs[segIdx];
       const leftEnd = Math.round((atSec - 0.04) * 100) / 100;
       const rightStart = Math.round((atSec + 0.04) * 100) / 100;
-      if (leftEnd - seg.s < 0.8 || seg.e - rightStart < 0.8) return false;
+      if (leftEnd - seg.s < 0.8 || seg.e - rightStart < 0.8) {
+        setStatusMessage(t('nle.splitOutOfRange'));
+        return false;
+      }
       const nextSegs: ClipSegment[] = [
         ...baseSegs.slice(0, segIdx),
         { s: seg.s, e: leftEnd, note: seg.note },
@@ -2021,7 +2063,7 @@ export default function App() {
       pushHistoryCheckpoint();
       setClips((prev) =>
         prev.map((c) =>
-          c.id === id
+          c.id === targetId
             ? {
                 ...c,
                 segments: nextSegs,
@@ -2745,6 +2787,7 @@ export default function App() {
       activeLabel || t('crumb.studioFallback'),
     ],
     exports: [t('nav.exports'), t('crumb.exportsSub', { count: exportedRecords.length })],
+    autopost: [t('nav.autoPost'), t('crumb.autoPostSub')],
     apikeys: [
       t('nav.apiKeys'),
       isRunningDesktop
@@ -2773,7 +2816,7 @@ export default function App() {
           ref={videoRef}
           playsInline
           preload="auto"
-          className="fixed left-0 bottom-0 w-1 h-1 opacity-0 pointer-events-none -z-10"
+          className="fixed left-0 bottom-0 w-2 h-2 opacity-[0.005] pointer-events-none"
         />
 
         {/* Mobile Drawer Backdrop */}
@@ -2879,6 +2922,27 @@ export default function App() {
                 {exportedRecords.length > 0 && (
                   <span className="ml-auto font-mono tabular-nums text-[11px] text-[#93a7cc]">
                     {exportedRecords.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setView('autopost');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
+                  view === 'autopost'
+                    ? 'bg-[#16264d] text-white'
+                    : 'text-[#93a7cc] hover:bg-[#101d3d] hover:text-white'
+                }`}
+              >
+                <Send className={`w-4 h-4 shrink-0 ${view === 'autopost' ? 'text-[#ff6b00]' : ''}`} />
+                <span className="truncate">{t('nav.autoPost')}</span>
+                {autoPostQueueCount > 0 && (
+                  <span className="ml-auto font-mono tabular-nums text-[11px] text-[#c7ff55]">
+                    {autoPostQueueCount}
                   </span>
                 )}
               </button>
@@ -3347,8 +3411,9 @@ export default function App() {
                     })
                   );
                 }}
-                onUpdateClipSegments={(id, nextSegs) => {
-                  pushHistoryCheckpoint();
+                onUpdateClipSegments={(id, nextSegs, opts) => {
+                  if (!opts?.skipHistory) pushHistoryCheckpoint();
+                  setStudioSaved(false);
                   setClips((prev) =>
                     prev.map((c) => {
                       if (c.id !== id || !nextSegs.length) return c;
@@ -3469,6 +3534,8 @@ export default function App() {
               <AiVideoView
                 captionSettings={captionSettings}
                 onChangeCaptionSettings={handleChangeCaptionSettings}
+                hookOverlay={hookOverlay}
+                onChangeHookOverlay={handleChangeHookOverlay}
                 onRegisterExport={handleRegisterExport}
                 onOpenApiKeyMenu={() => setView('apikeys')}
                 onSendToStudio={async (file, srtText, title) => {
@@ -3492,6 +3559,7 @@ export default function App() {
               <ExportsView
                 records={exportedRecords}
                 onBackToStudio={() => navigateStudio('clips')}
+                onSendToAutoPost={handleSendToAutoPost}
                 onRemoveRecord={(id) => {
                   void deleteExportRecordFromDb(id);
                   setExportedRecords((prev) => {
@@ -3528,6 +3596,18 @@ export default function App() {
                   });
                   setExportedRecords([]);
                 }}
+              />
+            )}
+
+            {view === 'autopost' && (
+              <AutoPostView
+                exportedRecords={exportedRecords}
+                batchItems={autoPostBatchItems}
+                onChangeBatchItems={setAutoPostBatchItems}
+                onJobsCountChange={setAutoPostQueueCount}
+                onStatusMessage={setStatusMessage}
+                onOpenExportsGallery={() => setView('exports')}
+                onOpenApiKeys={() => setView('apikeys')}
               />
             )}
 

@@ -7,6 +7,7 @@ import type {
   AiVisualEffect,
   CaptionSettings,
   ExportFormat,
+  HookOverlaySettings,
 } from '../types/clipper';
 import {
   getAiAspectRatioSpec,
@@ -245,6 +246,8 @@ export async function renderAiVideoWebCodecs(params: {
   transitionStyle: AiTransitionStyle;
   includeCaptions: boolean;
   captionSettings: CaptionSettings;
+  hookOverlay?: HookOverlaySettings;
+  introTitle?: string;
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
@@ -267,6 +270,8 @@ export async function renderAiVideoWebCodecs(params: {
     transitionStyle,
     includeCaptions,
     captionSettings,
+    hookOverlay,
+    introTitle,
     audioGain,
     enhanceAudio,
     exportFormat,
@@ -397,6 +402,8 @@ export async function renderAiVideoWebCodecs(params: {
         transitionStyle,
         includeCaptions,
         captionSettings,
+        hookOverlay,
+        introTitle,
       });
 
       const vf = new VideoFrame(canvas, {

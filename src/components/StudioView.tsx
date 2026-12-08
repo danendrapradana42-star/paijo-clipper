@@ -77,6 +77,7 @@ import {
 import { silentRuns } from '../utils/audioAnalyzer';
 import {
   createMotionState,
+  drawHookOverlay,
   drawIdleCanvas,
   drawVideoFrame,
   updateMotionFocus,
@@ -87,6 +88,7 @@ import {
   totalTimelineDuration,
 } from '../utils/clipTimeline';
 import { ensureFontLoaded, FONT_CATALOG, HIGHLIGHT_SWATCHES } from '../utils/fontCatalog';
+import { resolveEffectiveHookOverlay } from '../utils/introTypography';
 import { formatClock, formatTimeDecimal } from '../utils/subtitles';
 import { supportedExportMime, syncPreviewAudio } from '../utils/videoExporter';
 import { downloadProjectZip } from '../utils/zipExporter';
@@ -101,7 +103,8 @@ import { AiApiKeyBox } from './AiApiKeyBox';
 import { CaptionStylePanel } from './CaptionStylePanel';
 import { CompilationSegmentsModal } from './CompilationSegmentsModal';
 import { GamingCropEditorModal } from './GamingCropEditorModal';
-import { NleTimeline, type NleVideoBlock } from './NleTimeline';
+import { IntroTypographyPanel } from './IntroTypographyPanel';
+import { NleTimeline, type NleTitleBlock, type NleVideoBlock } from './NleTimeline';
 import { TrimBar } from './TrimBar';
 
 interface StudioViewProps {
@@ -154,7 +157,7 @@ interface StudioViewProps {
   onToggleHookTeaser: (id: string) => void;
   onUpdateClipTitle: (id: string, title: string) => void;
   onUpdateClipPeak: (id: string, peakSec: number) => void;
-  onUpdateClipSegments: (id: string, segments: ClipSegment[]) => void;
+  onUpdateClipSegments: (id: string, segments: ClipSegment[], opts?: { skipHistory?: boolean }) => void;
   onUpdateClipControls: (id: string, patch: Partial<ClipCandidate>) => void;
   onRemoveDeadAir: (id: string) => void;
   onTranslateSubtitles: (targetLanguage: string, glossaryText: string) => Promise<void>;
@@ -223,7 +226,7 @@ interface StudioViewProps {
 }
 
 type RightInspectorTab = 'inspector' | 'captions' | 'aitips';
-type LeftRailTool = 'clips' | 'captions' | 'audio' | 'framing';
+type LeftRailTool = 'clips' | 'typography' | 'captions' | 'audio' | 'framing';
 type ClipBrowserMode = 'standard' | 'hook5s' | 'compilation';
 type ZoomSetting = 'fit' | '0.75' | '1' | '1.25';
 
@@ -338,6 +341,7 @@ export function StudioView(props: StudioViewProps) {
     canRedo,
     onUndo,
     onRedo,
+    onCheckpointHistory,
     studioSaved,
     onSaveProject,
     onUpdateCues,
@@ -353,6 +357,7 @@ export function StudioView(props: StudioViewProps) {
   const srtInputRef = useRef<HTMLInputElement>(null);
   const watermarkImgInputRef = useRef<HTMLInputElement>(null);
   const audioSectionRef = useRef<HTMLDivElement>(null);
+  const introTypoSectionRef = useRef<HTMLDivElement>(null);
   const motionRef = useRef(createMotionState());
 
   const [selectedClipIdx, setSelectedClipIdx] = useState(0);
@@ -410,6 +415,7 @@ export function StudioView(props: StudioViewProps) {
 
   const seekRafRef = useRef<number>(0);
   const pendingSeekTimeRef = useRef<number | null>(null);
+  const lastSeekIssuedAtRef = useRef<number>(0);
   const transcriptDebounceRef = useRef<number>(0);
 
   useEffect(() => {
@@ -515,12 +521,57 @@ export function StudioView(props: StudioViewProps) {
     };
   }, []);
 
+  const activeClip = clips[selectedClipIdx] || clips[0] || null;
+  const activeGamingCrop = activeClip?.gamingCrop || gamingSplitConfig;
+  const timelineSegments = useMemo(
+    () => resolveClipTimelineSegments(activeClip, videoDuration > 0 ? videoDuration : undefined),
+    [activeClip, videoDuration]
+  );
+  const virtualDuration = useMemo(() => totalTimelineDuration(timelineSegments), [timelineSegments]);
+
+  const resolvedHookOverlay = useMemo(
+    () => resolveEffectiveHookOverlay(hookOverlay),
+    [hookOverlay]
+  );
+  const idleTimelineFallbackSec = Math.max(
+    10,
+    Math.ceil(resolvedHookOverlay.startSec + resolvedHookOverlay.durationSec + 2)
+  );
+  const totalTimelineSec = Math.max(
+    1,
+    videoDuration ||
+      (clips.length ? Math.max(...clips.map((c) => c.end)) : idleTimelineFallbackSec)
+  );
+
   const scheduleVideoSeek = (targetTime: number) => {
     const vid = videoElRef.current;
-    if (!vid || !videoReady || exporting) return;
-    const maxDur = videoDuration || vid.duration || 0;
+    const maxDur = videoDuration || (vid?.duration || 0) || totalTimelineSec;
     const clamped = Math.max(0, maxDur > 0 ? Math.min(maxDur, targetTime) : targetTime);
+    if (!vid || !videoReady || exporting) {
+      if (!exporting) {
+        setCurrentTime(clamped);
+        setVirtualPlayTime(Math.max(0, clamped - (timelineSegments[0]?.srcStart ?? activeClip?.start ?? 0)));
+      }
+      return;
+    }
+    if (!vid.paused) {
+      vid.pause();
+      setIsPlaying(false);
+    }
+    const segHit = timelineSegments.findIndex(
+      (s) => clamped >= s.srcStart - 0.05 && clamped <= s.srcEnd + 0.05
+    );
+    if (segHit >= 0) {
+      playSegIdxRef.current = segHit;
+      const seg = timelineSegments[segHit];
+      setVirtualPlayTime(
+        seg.outStart + Math.max(0, Math.min(seg.srcEnd - seg.srcStart, clamped - seg.srcStart))
+      );
+    } else {
+      setVirtualPlayTime(Math.max(0, clamped - (activeClip?.start || 0)));
+    }
     pendingSeekTimeRef.current = clamped;
+    lastSeekIssuedAtRef.current = performance.now();
     setCurrentTime(clamped);
     if (seekRafRef.current) return;
     seekRafRef.current = requestAnimationFrame(() => {
@@ -529,6 +580,7 @@ export function StudioView(props: StudioViewProps) {
       pendingSeekTimeRef.current = null;
       const v = videoElRef.current;
       if (v && nextTime !== null && v.readyState >= 1) {
+        lastSeekIssuedAtRef.current = performance.now();
         v.currentTime = nextTime;
       }
     });
@@ -547,14 +599,6 @@ export function StudioView(props: StudioViewProps) {
     onChangeTranscriptEditorText(draftTranscript);
     onApplyTranscriptEdit(draftTranscript);
   };
-
-  const activeClip = clips[selectedClipIdx] || clips[0] || null;
-  const activeGamingCrop = activeClip?.gamingCrop || gamingSplitConfig;
-  const timelineSegments = useMemo(
-    () => resolveClipTimelineSegments(activeClip, videoDuration > 0 ? videoDuration : undefined),
-    [activeClip, videoDuration]
-  );
-  const virtualDuration = useMemo(() => totalTimelineDuration(timelineSegments), [timelineSegments]);
 
   useEffect(() => {
     if (selectedClipIdx >= clips.length && clips.length > 0) {
@@ -619,13 +663,28 @@ export function StudioView(props: StudioViewProps) {
           if (vid && vid.readyState >= 2) {
             const vidTime = vid.currentTime;
             const isActivePlay = !vid.paused && !vid.ended;
+            const isSeekingLock =
+              vid.seeking ||
+              pendingSeekTimeRef.current !== null ||
+              (!isActivePlay && now - lastSeekIssuedAtRef.current < 160);
             const curSeg = timelineSegments[playSegIdxRef.current] || timelineSegments[0] || null;
             const computedVirtualTime = curSeg
-              ? curSeg.outStart +
-                Math.max(0, Math.min(curSeg.srcEnd - curSeg.srcStart, vidTime - curSeg.srcStart))
-              : Math.max(0, vidTime - (activeClip?.start || 0));
+              ? vidTime < curSeg.srcStart - 0.03
+                ? -1
+                : curSeg.outStart +
+                  Math.max(0, Math.min(curSeg.srcEnd - curSeg.srcStart, vidTime - curSeg.srcStart))
+              : activeClip
+                ? vidTime < activeClip.start - 0.03
+                  ? -1
+                  : vidTime - activeClip.start
+                : vidTime;
 
-            const drawKey = `v:${vidTime.toFixed(3)}|${computedVirtualTime.toFixed(2)}|${fontLoadedTick}|${studioAspectRatio}|${framingMode}|${manualPanX}|${exporting}|${JSON.stringify(activeGamingCrop)}|${JSON.stringify(captionSettings)}|${hookOverlay.enabled}:${hookOverlay.durationSec}:${hookOverlay.style}|${watermark.enabled}:${watermark.mode}:${watermark.text}:${watermark.position}:${watermark.opacity}|${activeClip?.title || ''}|${(activeClip?.mutedWords || []).join(',')}`;
+            const effectiveTitleText =
+              (activeClip ? activeClip.title : resolvedHookOverlay.customTitle) ||
+              resolvedHookOverlay.customTitle ||
+              activeLabel;
+
+            const drawKey = `v:${vidTime.toFixed(3)}|${computedVirtualTime.toFixed(2)}|${fontLoadedTick}|${studioAspectRatio}|${framingMode}|${manualPanX}|${exporting}|${JSON.stringify(activeGamingCrop)}|${JSON.stringify(captionSettings)}|${JSON.stringify(hookOverlay)}|${watermark.enabled}:${watermark.mode}:${watermark.text}:${watermark.position}:${watermark.opacity}|${effectiveTitleText}|${(activeClip?.mutedWords || []).join(',')}`;
 
             if (isActivePlay || drawKey !== lastDrawnKey) {
               lastDrawnKey = drawKey;
@@ -641,7 +700,7 @@ export function StudioView(props: StudioViewProps) {
                 audioEnv,
                 gamingCrop: activeGamingCrop,
                 hookOverlay,
-                clipTitle: activeClip?.title || activeLabel,
+                clipTitle: effectiveTitleText,
                 clipVirtualTime: computedVirtualTime,
                 watermark,
                 mutedWords: activeClip?.mutedWords,
@@ -649,13 +708,14 @@ export function StudioView(props: StudioViewProps) {
             }
 
             if (
-              (!isActivePlay && Math.abs(vidTime - lastUiTime) > 0.01) ||
-              (isActivePlay && now - lastUiSyncAt >= 120)
+              !isSeekingLock &&
+              ((!isActivePlay && Math.abs(vidTime - lastUiTime) > 0.01) ||
+                (isActivePlay && now - lastUiSyncAt >= 33))
             ) {
               lastUiSyncAt = now;
               lastUiTime = vidTime;
               setCurrentTime(vidTime);
-              setVirtualPlayTime(computedVirtualTime);
+              setVirtualPlayTime(Math.max(0, computedVirtualTime));
             }
 
             if (
@@ -663,6 +723,9 @@ export function StudioView(props: StudioViewProps) {
               activeClip &&
               curSeg &&
               !vid.paused &&
+              !vid.seeking &&
+              pendingSeekTimeRef.current === null &&
+              now - lastSeekIssuedAtRef.current > 220 &&
               !segTransitioningRef.current &&
               vidTime >= curSeg.srcEnd - 0.03
             ) {
@@ -694,10 +757,30 @@ export function StudioView(props: StudioViewProps) {
               }
             }
           } else {
-            const idleKey = `idle:${studioAspectRatio}:${ytPreview?.id || ''}:${ytPreview?.state || ''}:${ytPreview?.title || ''}`;
+            const idleTitleText =
+              (activeClip ? activeClip.title : resolvedHookOverlay.customTitle) ||
+              resolvedHookOverlay.customTitle ||
+              activeLabel ||
+              t('introTypo.samplePreviewTitle');
+            const idleKey = `idle:${studioAspectRatio}:${ytPreview?.id || ''}:${ytPreview?.state || ''}:${ytPreview?.title || ''}:${fontLoadedTick}:${JSON.stringify(hookOverlay)}:${idleTitleText}:${currentTime.toFixed(2)}`;
             if (idleKey !== lastDrawnKey) {
               lastDrawnKey = idleKey;
               drawIdleCanvas(cvs, ctx, ytPreview, studioAspectRatio);
+              if (hookOverlay.enabled) {
+                const clipBase = timelineSegments[0]?.srcStart ?? activeClip?.start ?? 0;
+                const idleHookTime =
+                  activeClip && currentTime < clipBase - 0.03
+                    ? -1
+                    : Math.max(0, currentTime - clipBase);
+                drawHookOverlay(
+                  ctx,
+                  cvs.width,
+                  cvs.height,
+                  idleTitleText,
+                  idleHookTime,
+                  hookOverlay
+                );
+              }
             }
           }
         }
@@ -720,10 +803,13 @@ export function StudioView(props: StudioViewProps) {
     activeLabel,
     activeGamingCrop,
     hookOverlay,
+    resolvedHookOverlay,
     watermark,
     timelineSegments,
     exporting,
     fontLoadedTick,
+    currentTime,
+    t,
   ]);
 
   useEffect(() => {
@@ -739,6 +825,17 @@ export function StudioView(props: StudioViewProps) {
       active = false;
     };
   }, [captionSettings.fontFamily, captionSettings.italic, captionSettings.fontWeight]);
+
+  useEffect(() => {
+    if (!hookOverlay.enabled || !hookOverlay.fontFamily) return;
+    let active = true;
+    ensureFontLoaded(hookOverlay.fontFamily, false, '800').then(() => {
+      if (active) setFontLoadedTick((v) => v + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hookOverlay.enabled, hookOverlay.fontFamily]);
 
   // Keyboard shortcuts (Space play/pause, Left/Right seek)
   useEffect(() => {
@@ -794,6 +891,22 @@ export function StudioView(props: StudioViewProps) {
     setMutedWordDraft((activeClip?.mutedWords || []).join(', '));
   }, [activeClip?.id]);
 
+  useEffect(() => {
+    const vid = videoElRef.current;
+    if (!vid) return;
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onEnded = () => setIsPlaying(false);
+    vid.addEventListener('play', onPlay);
+    vid.addEventListener('pause', onPause);
+    vid.addEventListener('ended', onEnded);
+    return () => {
+      vid.removeEventListener('play', onPlay);
+      vid.removeEventListener('pause', onPause);
+      vid.removeEventListener('ended', onEnded);
+    };
+  }, [videoElRef, videoReady]);
+
   const handleTogglePlay = async () => {
     const vid = videoElRef.current;
     if (!vid || !videoReady || exporting) return;
@@ -803,16 +916,26 @@ export function StudioView(props: StudioViewProps) {
       return;
     }
     const curSeg = timelineSegments[playSegIdxRef.current] || timelineSegments[0];
-    if (curSeg && (vid.currentTime < curSeg.srcStart || vid.currentTime >= curSeg.srcEnd - 0.05)) {
+    if (curSeg && (vid.currentTime < curSeg.srcStart - 0.05 || vid.currentTime >= curSeg.srcEnd - 0.08)) {
       playSegIdxRef.current = 0;
-      vid.currentTime = timelineSegments[0]?.srcStart ?? activeClip?.start ?? 0;
+      const startTarget = timelineSegments[0]?.srcStart ?? activeClip?.start ?? 0;
+      lastSeekIssuedAtRef.current = performance.now();
+      vid.currentTime = startTarget;
+      setCurrentTime(startTarget);
       setVirtualPlayTime(0);
     }
     try {
       await syncPreviewAudio(vid, previewVolume, previewMuted, Boolean(activeClip?.voiceEnhance));
       await vid.play();
       setIsPlaying(true);
-    } catch {}
+    } catch {
+      try {
+        vid.muted = true;
+        setPreviewMuted(true);
+        await vid.play();
+        setIsPlaying(true);
+      } catch {}
+    }
   };
 
   const handleStep = (delta: number) => {
@@ -883,7 +1006,12 @@ export function StudioView(props: StudioViewProps) {
 
   const handleRailClick = (tool: LeftRailTool) => {
     setLeftRail(tool);
-    if (tool === 'captions') {
+    if (tool === 'typography') {
+      handleSwitchRightTab('captions');
+      window.setTimeout(() => {
+        introTypoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 40);
+    } else if (tool === 'captions') {
       handleSwitchRightTab('captions');
     } else if (tool === 'audio') {
       handleSwitchRightTab('inspector');
@@ -971,7 +1099,6 @@ export function StudioView(props: StudioViewProps) {
   const exportDims = getExportDimensions(studioAspectRatio, exportResolution);
 
   const zoomScale = previewZoom === 'fit' ? 1 : Number(previewZoom);
-  const totalTimelineSec = Math.max(1, videoDuration || (clips.length ? Math.max(...clips.map((c) => c.end)) : 1));
   const stageFitScale =
     stageSize.w > 48 && stageSize.h > 48
       ? Math.min((stageSize.w - 16) / studioSpec.width, (stageSize.h - 12) / studioSpec.height)
@@ -1139,6 +1266,7 @@ export function StudioView(props: StudioViewProps) {
           {(
             [
               { id: 'clips', icon: Film, label: t('nle.railMedia') },
+              { id: 'typography', icon: Type, label: t('nle.railTypo') },
               { id: 'captions', icon: Subtitles, label: t('nle.railCaptions') },
               { id: 'audio', icon: Volume2, label: t('nle.railAudio') },
               { id: 'framing', icon: Crop, label: t('nle.railFraming') },
@@ -1690,6 +1818,42 @@ export function StudioView(props: StudioViewProps) {
                       </div>
                     </div>
                   )}
+                </div>
+
+                {/* Intro Typography Title Overlay (prominent right inside Inspector) */}
+                <div className="pb-3 border-b border-[#1a2b52]">
+                  <IntroTypographyPanel
+                    compact
+                    settings={hookOverlay}
+                    onChange={onChangeHookOverlay}
+                    titleValue={activeClip ? activeClip.title : hookOverlay.customTitle || ''}
+                    onChangeTitle={(nextTitle) => {
+                      if (activeClip) {
+                        onUpdateClipTitle(activeClip.id, nextTitle);
+                      } else {
+                        onChangeHookOverlay({ customTitle: nextTitle });
+                      }
+                    }}
+                    titleLabel={
+                      activeClip
+                        ? t('studio.hookActiveTitleLabel')
+                        : t('introTypo.titleInputLabel')
+                    }
+                    onRewriteAiTitle={
+                      activeClip ? () => onRewriteClipHook(activeClip.id) : undefined
+                    }
+                    rewritingTitle={Boolean(activeClip && rewritingClipHookId === activeClip.id)}
+                    maxDurationSec={
+                      activeClip
+                        ? Math.max(2, virtualDuration || activeClip.end - activeClip.start)
+                        : totalTimelineSec
+                    }
+                    onFontReady={() => setFontLoadedTick((v) => v + 1)}
+                    onPreviewAtStart={() => {
+                      const base = timelineSegments[0]?.srcStart ?? activeClip?.start ?? 0;
+                      scheduleVideoSeek(base + resolvedHookOverlay.startSec + 0.15);
+                    }}
+                  />
                 </div>
 
                 {/* Caption Style Quick Controls */}
@@ -2304,6 +2468,41 @@ export function StudioView(props: StudioViewProps) {
                   )}
                 </div>
 
+                {/* Full Intro Typography Title Overlay (near top of Captions tab for fast discovery) */}
+                <div ref={introTypoSectionRef}>
+                  <IntroTypographyPanel
+                    settings={hookOverlay}
+                    onChange={onChangeHookOverlay}
+                    titleValue={activeClip ? activeClip.title : hookOverlay.customTitle || ''}
+                    onChangeTitle={(nextTitle) => {
+                      if (activeClip) {
+                        onUpdateClipTitle(activeClip.id, nextTitle);
+                      } else {
+                        onChangeHookOverlay({ customTitle: nextTitle });
+                      }
+                    }}
+                    titleLabel={
+                      activeClip
+                        ? t('studio.hookActiveTitleLabel')
+                        : t('introTypo.titleInputLabel')
+                    }
+                    onRewriteAiTitle={
+                      activeClip ? () => onRewriteClipHook(activeClip.id) : undefined
+                    }
+                    rewritingTitle={Boolean(activeClip && rewritingClipHookId === activeClip.id)}
+                    maxDurationSec={
+                      activeClip
+                        ? Math.max(2, virtualDuration || activeClip.end - activeClip.start)
+                        : totalTimelineSec
+                    }
+                    onFontReady={() => setFontLoadedTick((v) => v + 1)}
+                    onPreviewAtStart={() => {
+                      const base = timelineSegments[0]?.srcStart ?? activeClip?.start ?? 0;
+                      scheduleVideoSeek(base + resolvedHookOverlay.startSec + 0.15);
+                    }}
+                  />
+                </div>
+
                 {/* Full CaptionStylePanel (20 styles, 23 fonts, presets, weight/italic) */}
                 <div className="bg-[#070c17] border border-[#1e3159] rounded-xl p-3 space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -2321,75 +2520,6 @@ export function StudioView(props: StudioViewProps) {
                     settings={captionSettings}
                     onChange={onChangeCaptionSettings}
                   />
-                </div>
-
-                {/* Hook Title Overlay */}
-                <div className="bg-[#070c17] border border-[#1e3159] rounded-xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Type className="w-3.5 h-3.5 text-[#ff6b00] shrink-0" />
-                      <span className="text-xs font-bold text-white truncate">
-                        {t('studio.hookOverlayTitle')}
-                      </span>
-                    </div>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#dce6f7] cursor-pointer shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={hookOverlay.enabled}
-                        onChange={(e) => onChangeHookOverlay({ enabled: e.target.checked })}
-                      />
-                      <span>{t('studio.enableLabel')}</span>
-                    </label>
-                  </div>
-                  {hookOverlay.enabled && (
-                    <div className="space-y-2">
-                      <div className="flex gap-1.5">
-                        <input
-                          type="text"
-                          disabled={!activeClip}
-                          value={activeClip?.title || ''}
-                          onChange={(e) => activeClip && onUpdateClipTitle(activeClip.id, e.target.value)}
-                          placeholder={t('studio.hookInputPh')}
-                          className="flex-1 bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1 text-xs"
-                        />
-                        <button
-                          type="button"
-                          disabled={!activeClip || rewritingClipHookId === activeClip?.id}
-                          onClick={() => activeClip && onRewriteClipHook(activeClip.id)}
-                          title={t('studio.hookAiBtn')}
-                          className="px-2 py-1 rounded bg-[#16264d] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] cursor-pointer disabled:opacity-45 shrink-0"
-                        >
-                          <RefreshCw
-                            className={`w-3 h-3 ${
-                              activeClip && rewritingClipHookId === activeClip.id ? 'animate-spin' : ''
-                            }`}
-                          />
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <select
-                          value={hookOverlay.durationSec}
-                          onChange={(e) => onChangeHookOverlay({ durationSec: Number(e.target.value) })}
-                          className="bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1 text-[11px]"
-                        >
-                          <option value={2}>{t('studio.hookDurSec', { sec: 2 })}</option>
-                          <option value={3}>{t('studio.hookDurRec')}</option>
-                          <option value={4}>{t('studio.hookDurSec', { sec: 4 })}</option>
-                          <option value={5}>{t('studio.hookDurSec', { sec: 5 })}</option>
-                        </select>
-                        <select
-                          value={hookOverlay.style}
-                          onChange={(e) =>
-                            onChangeHookOverlay({ style: e.target.value as 'banner' | 'bold_card' })
-                          }
-                          className="bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1 text-[11px]"
-                        >
-                          <option value="bold_card">{t('studio.hookStyleBadge')}</option>
-                          <option value="banner">{t('studio.hookStyleBanner')}</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
                 </div>
 
                 {/* Watermark */}
@@ -2662,6 +2792,7 @@ export function StudioView(props: StudioViewProps) {
                       audioEnv={audioEnv}
                       heatmap={heatmap}
                       disabled={exporting}
+                      onBeginEdit={onCheckpointHistory}
                       onCommit={(nextStart, nextEnd) => onSetClipRange(activeClip.id, nextStart, nextEnd)}
                     />
 
@@ -3230,62 +3361,108 @@ export function StudioView(props: StudioViewProps) {
       </div>
 
       {/* 3. BOTTOM DOCKED MULTI-TRACK TIMELINE */}
-      <NleTimeline
-        duration={totalTimelineSec}
-        currentTime={currentTime}
-        cues={cues}
-        videoBlocks={timelineVideoBlocks}
-        selectedBlockId={selectedBlockId}
-        selectedCueIndex={selectedCueIndex}
-        audioBars={timelineAudioBars}
-        silences={timelineSilences}
-        snapEnabled={snapEnabled}
-        zoom={timelineZoom}
-        videoTrackLabel={t('nle.trackVideo')}
-        audioTrackLabel={t('nle.trackDialogue')}
-        canSplit={Boolean(activeClip && videoReady && !exporting)}
-        canDelete={Boolean((selectedCueIndex !== null || (activeClip && clips.length > 1)) && !exporting)}
-        onSeek={(sec) => scheduleVideoSeek(sec)}
-        onSelectBlock={(blockId, startSec) => {
-          setSelectedBlockId(blockId);
-          setSelectedCueIndex(null);
-          const cid = blockId.startsWith('seg:') ? blockId.split(':')[1] : blockId;
-          const idx = clips.findIndex((c) => c.id === cid);
-          if (idx >= 0) {
-            setSelectedClipIdx(idx);
-          }
-          scheduleVideoSeek(startSec);
-        }}
-        onTrimBlock={(blockId, nextStart, nextEnd) => {
-          if (blockId.startsWith('seg:')) {
-            const [, cid, segIdxStr] = blockId.split(':');
-            const segIdx = Number(segIdxStr);
-            const target = clips.find((c) => c.id === cid);
-            if (!target?.segments || Number.isNaN(segIdx)) return;
-            const nextSegs = target.segments.map((s, i) =>
-              i === segIdx ? { ...s, s: nextStart, e: nextEnd } : s
-            );
-            onUpdateClipSegments(cid, nextSegs);
-          } else {
-            onSetClipRange(blockId, nextStart, nextEnd);
-          }
-        }}
-        onSelectCue={(cueIdx) => {
-          setSelectedCueIndex(cueIdx);
-          if (cueIdx !== null && cues[cueIdx]) {
-            scheduleVideoSeek(cues[cueIdx].start + 0.05);
-          }
-        }}
-        onUpdateCueText={(cueIdx, text) => {
-          const next = cues.map((c, i) => (i === cueIdx ? { ...c, text } : c));
-          onUpdateCues(next);
-        }}
-        onTrimCue={(cueIdx, nextStart, nextEnd) => {
-          const next = cues.map((c, i) =>
-            i === cueIdx ? { ...c, start: nextStart, end: nextEnd } : c
-          );
-          onUpdateCues(next);
-        }}
+      {(() => {
+        const clipBase = timelineSegments[0]?.srcStart ?? activeClip?.start ?? 0;
+        const clipMaxEnd = activeClip
+          ? Math.min(totalTimelineSec, Math.max(clipBase + 1, activeClip.end))
+          : totalTimelineSec;
+        const tStart = Math.min(
+          Math.max(clipBase, clipMaxEnd - 0.5),
+          clipBase + resolvedHookOverlay.startSec
+        );
+        const tEnd = Math.min(clipMaxEnd, Math.max(tStart + 0.5, tStart + resolvedHookOverlay.durationSec));
+        const titleBlock: NleTitleBlock = {
+          enabled: resolvedHookOverlay.enabled,
+          text:
+            (activeClip ? activeClip.title : resolvedHookOverlay.customTitle) ||
+            resolvedHookOverlay.customTitle ||
+            t('introTypo.samplePreviewTitle'),
+          start: tStart,
+          end: tEnd,
+          minStart: clipBase,
+          maxEnd: clipMaxEnd,
+          accentColor: resolvedHookOverlay.accentColor,
+        };
+        return (
+          <NleTimeline
+            duration={totalTimelineSec}
+            currentTime={currentTime}
+            cues={cues}
+            videoBlocks={timelineVideoBlocks}
+            titleBlock={titleBlock}
+            selectedBlockId={selectedBlockId}
+            selectedCueIndex={selectedCueIndex}
+            audioBars={timelineAudioBars}
+            silences={timelineSilences}
+            snapEnabled={snapEnabled}
+            zoom={timelineZoom}
+            titleTrackLabel={t('nle.trackTitle')}
+            videoTrackLabel={t('nle.trackVideo')}
+            audioTrackLabel={t('nle.trackDialogue')}
+            canSplit={Boolean(clips.length > 0 && videoReady && !exporting)}
+            canDelete={Boolean(
+              (selectedCueIndex !== null ||
+                (selectedBlockId?.startsWith('seg:') && (activeClip?.segments?.length || 0) > 1) ||
+                (activeClip && clips.length > 1)) &&
+                !exporting
+            )}
+            onSeek={(sec) => scheduleVideoSeek(sec)}
+            onBeginTrim={onCheckpointHistory}
+            onSelectBlock={(blockId, startSec, shouldSeek = false) => {
+              setSelectedBlockId(blockId);
+              setSelectedCueIndex(null);
+              const isSeg = blockId.startsWith('seg:');
+              const cid = isSeg ? blockId.split(':')[1] : blockId;
+              const idx = clips.findIndex((c) => c.id === cid);
+              if (idx >= 0) {
+                setSelectedClipIdx(idx);
+              }
+              if (isSeg) {
+                const segIdx = Number(blockId.split(':')[2]);
+                if (!Number.isNaN(segIdx)) playSegIdxRef.current = segIdx;
+              }
+              if (shouldSeek) {
+                scheduleVideoSeek(startSec);
+              }
+            }}
+            onTrimBlock={(blockId, nextStart, nextEnd) => {
+              if (blockId.startsWith('seg:')) {
+                const [, cid, segIdxStr] = blockId.split(':');
+                const segIdx = Number(segIdxStr);
+                const target = clips.find((c) => c.id === cid);
+                if (!target?.segments || Number.isNaN(segIdx)) return;
+                const nextSegs = target.segments.map((s, i) =>
+                  i === segIdx ? { ...s, s: nextStart, e: nextEnd } : s
+                );
+                onUpdateClipSegments(cid, nextSegs, { skipHistory: true });
+              } else {
+                onSetClipRange(blockId, nextStart, nextEnd);
+              }
+            }}
+            onSelectCue={(cueIdx) => {
+              setSelectedCueIndex(cueIdx);
+            }}
+            onUpdateCueText={(cueIdx, text) => {
+              const next = cues.map((c, i) => (i === cueIdx ? { ...c, text } : c));
+              onUpdateCues(next);
+            }}
+            onTrimCue={(cueIdx, nextStart, nextEnd) => {
+              const next = cues.map((c, i) =>
+                i === cueIdx ? { ...c, start: nextStart, end: nextEnd } : c
+              );
+              onUpdateCues(next);
+            }}
+            onChangeTitleWindow={(nextGlobalStart, nextGlobalEnd) => {
+              const relStart = Math.max(0, Math.round((nextGlobalStart - clipBase) * 10) / 10);
+              const dur = Math.max(0.5, Math.round((nextGlobalEnd - nextGlobalStart) * 10) / 10);
+              onChangeHookOverlay({ startSec: relStart, durationSec: dur });
+            }}
+            onToggleTitleEnabled={(enabled) => {
+              onChangeHookOverlay({ enabled });
+            }}
+            onSelectTitleTrack={() => {
+              handleRailClick('typography');
+            }}
         onSplitAtPlayhead={() => {
           if (activeClip) {
             onSplitClipAtPlayhead(activeClip.id, currentTime);
@@ -3293,6 +3470,7 @@ export function StudioView(props: StudioViewProps) {
         }}
         onDeleteSelected={() => {
           if (selectedCueIndex !== null) {
+            onCheckpointHistory();
             onUpdateCues(cues.filter((_, i) => i !== selectedCueIndex));
             setSelectedCueIndex(null);
             return;
@@ -3321,9 +3499,11 @@ export function StudioView(props: StudioViewProps) {
           }
         }}
         onRemoveSilences={activeClip && audioEnv ? () => onRemoveDeadAir(activeClip.id) : undefined}
-        onToggleSnap={() => setSnapEnabled((s) => !s)}
-        onChangeZoom={(z) => setTimelineZoom(z)}
-      />
+            onToggleSnap={() => setSnapEnabled((s) => !s)}
+            onChangeZoom={(z) => setTimelineZoom(z)}
+          />
+        );
+      })()}
 
       <GamingCropEditorModal
         open={gamingModalOpen}

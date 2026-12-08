@@ -12,6 +12,7 @@ interface TrimBarProps {
   audioEnv: AudioEnvelopeData | null;
   heatmap?: HeatmapPoint[];
   disabled?: boolean;
+  onBeginEdit?: () => void;
   onCommit: (nextStart: number, nextEnd: number) => void;
 }
 
@@ -23,6 +24,7 @@ export function TrimBar({
   audioEnv,
   heatmap,
   disabled = false,
+  onBeginEdit,
   onCommit,
 }: TrimBarProps) {
   const { t } = useTranslation();
@@ -31,8 +33,10 @@ export function TrimBar({
   const [local, setLocal] = useState({ start, end });
 
   useEffect(() => {
-    setLocal({ start, end });
-  }, [start, end]);
+    if (!dragging) {
+      setLocal({ start, end });
+    }
+  }, [start, end, dragging]);
 
   const windowStart = Math.max(0, start - 6);
   const hardMax = maxDuration > 0 ? maxDuration : end + 6;
@@ -94,6 +98,26 @@ export function TrimBar({
   const dragRafRef = useRef<number>(0);
   const pendingClientXRef = useRef<number | null>(null);
   const dragRectRef = useRef<DOMRect | null>(null);
+  const dragRefs = useRef({
+    toTime,
+    hardMax,
+    cues,
+    audioEnv,
+    start,
+    end,
+    onBeginEdit,
+    onCommit,
+  });
+  dragRefs.current = {
+    toTime,
+    hardMax,
+    cues,
+    audioEnv,
+    start,
+    end,
+    onBeginEdit,
+    onCommit,
+  };
 
   useEffect(() => {
     if (!dragging || disabled) return;
@@ -103,11 +127,12 @@ export function TrimBar({
       const rect = dragRectRef.current || trackRef.current?.getBoundingClientRect();
       if (!rect || rect.width <= 0) return;
       const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      const tVal = toTime(frac);
+      const tVal = dragRefs.current.toTime(frac);
+      const maxLim = dragRefs.current.hardMax;
       setLocal((cur) =>
         dragging === 'start'
           ? { ...cur, start: Math.max(0, Math.min(cur.end - 2, tVal)) }
-          : { ...cur, end: Math.min(hardMax, Math.max(cur.start + 2, tVal)) }
+          : { ...cur, end: Math.min(maxLim, Math.max(cur.start + 2, tVal)) }
       );
     };
 
@@ -131,17 +156,27 @@ export function TrimBar({
         pendingClientXRef.current = null;
       }
       dragRectRef.current = null;
+      const {
+        hardMax: maxLim,
+        cues: curCues,
+        audioEnv: curEnv,
+        start: origStart,
+        end: origEnd,
+        onBeginEdit: beginEdit,
+        onCommit: commitFn,
+      } = dragRefs.current;
       setLocal((cur) => {
         const snappedStart = Math.max(
           0,
-          Math.min(cur.end - 2, snapBoundaryToCueOrGap(cur.start, 'start', cues, audioEnv))
+          Math.min(cur.end - 2, snapBoundaryToCueOrGap(cur.start, 'start', curCues, curEnv))
         );
         const snappedEnd = Math.min(
-          hardMax,
-          Math.max(snappedStart + 2, snapBoundaryToCueOrGap(cur.end, 'end', cues, audioEnv))
+          maxLim,
+          Math.max(snappedStart + 2, snapBoundaryToCueOrGap(cur.end, 'end', curCues, curEnv))
         );
-        if (Math.abs(snappedStart - start) > 0.02 || Math.abs(snappedEnd - end) > 0.02) {
-          onCommit(snappedStart, snappedEnd);
+        if (Math.abs(snappedStart - origStart) > 0.02 || Math.abs(snappedEnd - origEnd) > 0.02) {
+          beginEdit?.();
+          commitFn(snappedStart, snappedEnd);
         }
         return { start: snappedStart, end: snappedEnd };
       });
@@ -149,7 +184,8 @@ export function TrimBar({
     };
 
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp, { once: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       if (dragRafRef.current) {
         cancelAnimationFrame(dragRafRef.current);
@@ -157,8 +193,9 @@ export function TrimBar({
       }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-  }, [dragging, disabled, toTime, hardMax, cues, audioEnv, start, end, onCommit]);
+  }, [dragging, disabled]);
 
   const leftPct = toFraction(local.start) * 100;
   const rightPct = (1 - toFraction(local.end)) * 100;
@@ -167,9 +204,7 @@ export function TrimBar({
   return (
     <div className="bg-[#0c1733] border border-[#1e3159] rounded-lg p-3 space-y-2 select-none">
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="font-semibold text-[#dce6f7]">
-          {t('trim.title')}
-        </span>
+        <span className="font-semibold text-[#dce6f7]">{t('trim.title')}</span>
         <span className="font-mono tabular-nums text-[#93a7cc]">
           {formatTimeDecimal(local.start)} → {formatTimeDecimal(local.end)}{' '}
           <strong className="text-[#c7ff55] ml-1.5">{duration.toFixed(1)}s</strong>

@@ -9,13 +9,14 @@ import {
   Scissors,
   Sparkles,
   Trash2,
+  Type,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { useTranslation } from '../i18n/LanguageContext';
 import type { SubtitleCue } from '../types/clipper';
-import { formatClock } from '../utils/subtitles';
+import { formatClock, formatTimeDecimal } from '../utils/subtitles';
 
 export interface NleVideoBlock {
   id: string;
@@ -29,11 +30,22 @@ export interface NleVideoBlock {
   badgeText?: string;
 }
 
+export interface NleTitleBlock {
+  enabled: boolean;
+  text: string;
+  start: number;
+  end: number;
+  minStart?: number;
+  maxEnd?: number;
+  accentColor?: string;
+}
+
 interface NleTimelineProps {
   duration: number;
   currentTime: number;
   cues: SubtitleCue[];
   videoBlocks: NleVideoBlock[];
+  titleBlock?: NleTitleBlock;
   selectedBlockId: string | null;
   selectedCueIndex: number | null;
   audioBars: number[];
@@ -42,15 +54,20 @@ interface NleTimelineProps {
   zoom: number;
   videoTrackLabel: string;
   audioTrackLabel: string;
+  titleTrackLabel?: string;
   canSplit: boolean;
   canDelete: boolean;
   removingSilences?: boolean;
   onSeek: (seconds: number) => void;
-  onSelectBlock: (blockId: string, startSec: number) => void;
+  onBeginTrim?: () => void;
+  onSelectBlock: (blockId: string, startSec: number, shouldSeek?: boolean) => void;
   onTrimBlock: (blockId: string, nextStart: number, nextEnd: number) => void;
   onSelectCue: (cueIndex: number | null) => void;
   onUpdateCueText: (cueIndex: number, text: string) => void;
   onTrimCue: (cueIndex: number, nextStart: number, nextEnd: number) => void;
+  onChangeTitleWindow?: (nextStart: number, nextEnd: number) => void;
+  onToggleTitleEnabled?: (enabled: boolean) => void;
+  onSelectTitleTrack?: () => void;
   onSplitAtPlayhead: () => void;
   onDeleteSelected: () => void;
   onRemoveSilences?: () => void;
@@ -63,7 +80,20 @@ type DragState =
   | { kind: 'block-start'; blockId: string; origStart: number; origEnd: number }
   | { kind: 'block-end'; blockId: string; origStart: number; origEnd: number }
   | { kind: 'cue-start'; cueIndex: number; origStart: number; origEnd: number }
-  | { kind: 'cue-end'; cueIndex: number; origStart: number; origEnd: number };
+  | { kind: 'cue-end'; cueIndex: number; origStart: number; origEnd: number }
+  | {
+      kind: 'title-start' | 'title-end' | 'title-move';
+      origStart: number;
+      origEnd: number;
+      minStart: number;
+      maxEnd: number;
+      grabOffsetSec: number;
+    };
+
+type TrimPreview =
+  | { kind: 'block'; blockId: string; start: number; end: number; activeEdge: 'start' | 'end' }
+  | { kind: 'cue'; cueIndex: number; start: number; end: number; activeEdge: 'start' | 'end' }
+  | { kind: 'title'; start: number; end: number; activeEdge: 'start' | 'end' | 'move' };
 
 function pickTickStep(duration: number, pxWidth: number): number {
   const safeDur = Math.max(1, duration);
@@ -80,6 +110,7 @@ export function NleTimeline({
   currentTime,
   cues,
   videoBlocks,
+  titleBlock,
   selectedBlockId,
   selectedCueIndex,
   audioBars,
@@ -88,15 +119,20 @@ export function NleTimeline({
   zoom,
   videoTrackLabel,
   audioTrackLabel,
+  titleTrackLabel,
   canSplit,
   canDelete,
   removingSilences = false,
   onSeek,
+  onBeginTrim,
   onSelectBlock,
   onTrimBlock,
   onSelectCue,
   onUpdateCueText,
   onTrimCue,
+  onChangeTitleWindow,
+  onToggleTitleEnabled,
+  onSelectTitleTrack,
   onSplitAtPlayhead,
   onDeleteSelected,
   onRemoveSilences,
@@ -108,6 +144,7 @@ export function NleTimeline({
   const trackAreaRef = useRef<HTMLDivElement>(null);
   const [viewportW, setViewportW] = useState(800);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
   const [snapGuideSec, setSnapGuideSec] = useState<number | null>(null);
   const [cueDraft, setCueDraft] = useState('');
   const [collapsed, setCollapsed] = useState(false);
@@ -117,6 +154,7 @@ export function NleTimeline({
   const innerWidthPx = Math.max(viewportW, Math.round(viewportW * Math.max(1, Math.min(12, zoom))));
 
   useEffect(() => {
+    if (collapsed) return;
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const update = () => {
@@ -126,7 +164,7 @@ export function NleTimeline({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [collapsed]);
 
   const selectedCue =
     selectedCueIndex !== null && cues[selectedCueIndex] ? cues[selectedCueIndex] : null;
@@ -135,8 +173,12 @@ export function NleTimeline({
     setCueDraft(selectedCue?.text || '');
   }, [selectedCueIndex, selectedCue?.text]);
 
-  // Keep playhead comfortably in view when playing/zoomed
+  // Follow playhead smoothly when currentTime advances/seeks
+  const prevScrollTimeRef = useRef(clampedTime);
   useEffect(() => {
+    const prevT = prevScrollTimeRef.current;
+    prevScrollTimeRef.current = clampedTime;
+    if (Math.abs(clampedTime - prevT) < 0.002) return;
     const sc = scrollRef.current;
     if (!sc || dragState) return;
     const playheadX = (clampedTime / safeDuration) * innerWidthPx;
@@ -148,8 +190,12 @@ export function NleTimeline({
     }
   }, [clampedTime, safeDuration, innerWidthPx, dragState]);
 
-  const snapTargets = useMemo(() => {
-    const pts = new Set<number>([0, safeDuration, clampedTime]);
+  const structuralSnapTargets = useMemo(() => {
+    const pts = new Set<number>([0, safeDuration]);
+    if (titleBlock?.enabled) {
+      pts.add(titleBlock.start);
+      pts.add(titleBlock.end);
+    }
     for (const c of cues) {
       pts.add(c.start);
       pts.add(c.end);
@@ -165,22 +211,26 @@ export function NleTimeline({
       }
     }
     return Array.from(pts).filter((n) => Number.isFinite(n));
-  }, [cues, videoBlocks, silences, safeDuration, clampedTime]);
+  }, [cues, videoBlocks, silences, titleBlock, safeDuration]);
 
   const clientXToSeconds = useCallback(
     (clientX: number): number => {
       const area = trackAreaRef.current;
       if (!area) return clampedTime;
       const rect = area.getBoundingClientRect();
+      if (rect.width <= 0) return clampedTime;
       const rel = Math.max(0, Math.min(rect.width, clientX - rect.left));
-      return (rel / Math.max(1, rect.width)) * safeDuration;
+      return (rel / rect.width) * safeDuration;
     },
     [safeDuration, clampedTime]
   );
 
   const applyMagneticSnap = useCallback(
-    (rawSec: number, ignoreSec?: number, disableAlt?: boolean): { time: number; snappedTo: number | null } => {
-      if (!snapEnabled || disableAlt) {
+    (
+      rawSec: number,
+      opts?: { ignoreSec?: number; disableAlt?: boolean; includePlayhead?: boolean }
+    ): { time: number; snappedTo: number | null } => {
+      if (!snapEnabled || opts?.disableAlt) {
         return { time: rawSec, snappedTo: null };
       }
       const pxPerSec = innerWidthPx / safeDuration;
@@ -188,8 +238,11 @@ export function NleTimeline({
       let best = rawSec;
       let bestDist = toleranceSec;
       let matched: number | null = null;
-      for (const pt of snapTargets) {
-        if (ignoreSec !== undefined && Math.abs(pt - ignoreSec) < 0.01) continue;
+      const list = opts?.includePlayhead
+        ? [...structuralSnapTargets, clampedTime]
+        : structuralSnapTargets;
+      for (const pt of list) {
+        if (opts?.ignoreSec !== undefined && Math.abs(pt - opts.ignoreSec) < 0.01) continue;
         const d = Math.abs(pt - rawSec);
         if (d <= bestDist) {
           bestDist = d;
@@ -199,69 +252,280 @@ export function NleTimeline({
       }
       return { time: best, snappedTo: matched };
     },
-    [snapEnabled, innerWidthPx, safeDuration, snapTargets]
+    [snapEnabled, innerWidthPx, safeDuration, structuralSnapTargets, clampedTime]
   );
+
+  const dragRefs = useRef({
+    clientXToSeconds,
+    applyMagneticSnap,
+    safeDuration,
+    onSeek,
+    onBeginTrim,
+    onTrimBlock,
+    onTrimCue,
+    onChangeTitleWindow,
+  });
+  dragRefs.current = {
+    clientXToSeconds,
+    applyMagneticSnap,
+    safeDuration,
+    onSeek,
+    onBeginTrim,
+    onTrimBlock,
+    onTrimCue,
+    onChangeTitleWindow,
+  };
+
+  const trimPreviewRef = useRef<TrimPreview | null>(null);
+  trimPreviewRef.current = trimPreview;
 
   useEffect(() => {
     if (!dragState) return;
-    const handleMove = (ev: PointerEvent) => {
-      const raw = clientXToSeconds(ev.clientX);
-      if (dragState.kind === 'playhead') {
-        const { time, snappedTo } = applyMagneticSnap(raw, clampedTime, ev.altKey);
-        setSnapGuideSec(snappedTo);
-        onSeek(Math.max(0, Math.min(safeDuration, time)));
-        return;
-      }
-      if (dragState.kind === 'block-start') {
-        const { time, snappedTo } = applyMagneticSnap(raw, dragState.origStart, ev.altKey);
-        setSnapGuideSec(snappedTo);
-        const clampedStart = Math.max(0, Math.min(dragState.origEnd - 0.4, time));
-        onTrimBlock(dragState.blockId, Math.round(clampedStart * 100) / 100, dragState.origEnd);
-        return;
-      }
-      if (dragState.kind === 'block-end') {
-        const { time, snappedTo } = applyMagneticSnap(raw, dragState.origEnd, ev.altKey);
-        setSnapGuideSec(snappedTo);
-        const clampedEnd = Math.min(safeDuration, Math.max(dragState.origStart + 0.4, time));
-        onTrimBlock(dragState.blockId, dragState.origStart, Math.round(clampedEnd * 100) / 100);
-        return;
-      }
-      if (dragState.kind === 'cue-start') {
-        const { time, snappedTo } = applyMagneticSnap(raw, dragState.origStart, ev.altKey);
-        setSnapGuideSec(snappedTo);
-        const clampedStart = Math.max(0, Math.min(dragState.origEnd - 0.25, time));
-        onTrimCue(dragState.cueIndex, Math.round(clampedStart * 100) / 100, dragState.origEnd);
-        return;
-      }
-      if (dragState.kind === 'cue-end') {
-        const { time, snappedTo } = applyMagneticSnap(raw, dragState.origEnd, ev.altKey);
-        setSnapGuideSec(snappedTo);
-        const clampedEnd = Math.min(safeDuration, Math.max(dragState.origStart + 0.25, time));
-        onTrimCue(dragState.cueIndex, dragState.origStart, Math.round(clampedEnd * 100) / 100);
+    let seekRaf = 0;
+    let pendingSeekSec: number | null = null;
+
+    const flushSeek = () => {
+      seekRaf = 0;
+      if (pendingSeekSec !== null) {
+        const s = pendingSeekSec;
+        pendingSeekSec = null;
+        dragRefs.current.onSeek(s);
       }
     };
+
+    const handleMove = (ev: PointerEvent) => {
+      const { clientXToSeconds: toSec, applyMagneticSnap: snapFn, safeDuration: maxDur } =
+        dragRefs.current;
+      const raw = toSec(ev.clientX);
+
+      if (dragState.kind === 'playhead') {
+        const { time, snappedTo } = snapFn(raw, {
+          disableAlt: ev.altKey,
+          includePlayhead: false,
+        });
+        setSnapGuideSec(snappedTo);
+        pendingSeekSec = Math.max(0, Math.min(maxDur, time));
+        if (!seekRaf) {
+          seekRaf = window.requestAnimationFrame(flushSeek);
+        }
+        return;
+      }
+
+      if (dragState.kind === 'block-start') {
+        const { time, snappedTo } = snapFn(raw, {
+          ignoreSec: dragState.origStart,
+          disableAlt: ev.altKey,
+          includePlayhead: true,
+        });
+        setSnapGuideSec(snappedTo);
+        const clampedStart = Math.max(0, Math.min(dragState.origEnd - 0.5, time));
+        const next: TrimPreview = {
+          kind: 'block',
+          blockId: dragState.blockId,
+          start: Math.round(clampedStart * 100) / 100,
+          end: dragState.origEnd,
+          activeEdge: 'start',
+        };
+        trimPreviewRef.current = next;
+        setTrimPreview(next);
+        return;
+      }
+
+      if (dragState.kind === 'block-end') {
+        const { time, snappedTo } = snapFn(raw, {
+          ignoreSec: dragState.origEnd,
+          disableAlt: ev.altKey,
+          includePlayhead: true,
+        });
+        setSnapGuideSec(snappedTo);
+        const clampedEnd = Math.min(maxDur, Math.max(dragState.origStart + 0.5, time));
+        const next: TrimPreview = {
+          kind: 'block',
+          blockId: dragState.blockId,
+          start: dragState.origStart,
+          end: Math.round(clampedEnd * 100) / 100,
+          activeEdge: 'end',
+        };
+        trimPreviewRef.current = next;
+        setTrimPreview(next);
+        return;
+      }
+
+      if (dragState.kind === 'cue-start') {
+        const { time, snappedTo } = snapFn(raw, {
+          ignoreSec: dragState.origStart,
+          disableAlt: ev.altKey,
+          includePlayhead: true,
+        });
+        setSnapGuideSec(snappedTo);
+        const clampedStart = Math.max(0, Math.min(dragState.origEnd - 0.25, time));
+        const next: TrimPreview = {
+          kind: 'cue',
+          cueIndex: dragState.cueIndex,
+          start: Math.round(clampedStart * 100) / 100,
+          end: dragState.origEnd,
+          activeEdge: 'start',
+        };
+        trimPreviewRef.current = next;
+        setTrimPreview(next);
+        return;
+      }
+
+      if (dragState.kind === 'cue-end') {
+        const { time, snappedTo } = snapFn(raw, {
+          ignoreSec: dragState.origEnd,
+          disableAlt: ev.altKey,
+          includePlayhead: true,
+        });
+        setSnapGuideSec(snappedTo);
+        const clampedEnd = Math.min(maxDur, Math.max(dragState.origStart + 0.25, time));
+        const next: TrimPreview = {
+          kind: 'cue',
+          cueIndex: dragState.cueIndex,
+          start: dragState.origStart,
+          end: Math.round(clampedEnd * 100) / 100,
+          activeEdge: 'end',
+        };
+        trimPreviewRef.current = next;
+        setTrimPreview(next);
+        return;
+      }
+
+      if (dragState.kind === 'title-start') {
+        const { time, snappedTo } = snapFn(raw, {
+          ignoreSec: dragState.origStart,
+          disableAlt: ev.altKey,
+          includePlayhead: true,
+        });
+        setSnapGuideSec(snappedTo);
+        const clampedStart = Math.max(
+          dragState.minStart,
+          Math.min(dragState.origEnd - 0.5, time)
+        );
+        const next: TrimPreview = {
+          kind: 'title',
+          start: Math.round(clampedStart * 10) / 10,
+          end: dragState.origEnd,
+          activeEdge: 'start',
+        };
+        trimPreviewRef.current = next;
+        setTrimPreview(next);
+        return;
+      }
+
+      if (dragState.kind === 'title-end') {
+        const { time, snappedTo } = snapFn(raw, {
+          ignoreSec: dragState.origEnd,
+          disableAlt: ev.altKey,
+          includePlayhead: true,
+        });
+        setSnapGuideSec(snappedTo);
+        const clampedEnd = Math.min(
+          dragState.maxEnd,
+          Math.max(dragState.origStart + 0.5, time)
+        );
+        const next: TrimPreview = {
+          kind: 'title',
+          start: dragState.origStart,
+          end: Math.round(clampedEnd * 10) / 10,
+          activeEdge: 'end',
+        };
+        trimPreviewRef.current = next;
+        setTrimPreview(next);
+        return;
+      }
+
+      if (dragState.kind === 'title-move') {
+        const span = Math.max(0.5, dragState.origEnd - dragState.origStart);
+        const desiredStart = raw - dragState.grabOffsetSec;
+        const { time, snappedTo } = snapFn(desiredStart, {
+          ignoreSec: dragState.origStart,
+          disableAlt: ev.altKey,
+          includePlayhead: true,
+        });
+        setSnapGuideSec(snappedTo);
+        const clampedStart = Math.max(
+          dragState.minStart,
+          Math.min(Math.max(dragState.minStart, dragState.maxEnd - span), time)
+        );
+        const roundedStart = Math.round(clampedStart * 10) / 10;
+        const roundedEnd = Math.min(dragState.maxEnd, Math.round((roundedStart + span) * 10) / 10);
+        const next: TrimPreview = {
+          kind: 'title',
+          start: roundedStart,
+          end: roundedEnd,
+          activeEdge: 'move',
+        };
+        trimPreviewRef.current = next;
+        setTrimPreview(next);
+      }
+    };
+
     const handleUp = () => {
+      if (seekRaf) {
+        window.cancelAnimationFrame(seekRaf);
+        flushSeek();
+      }
+      const pendingTrim = trimPreviewRef.current;
+      if (pendingTrim) {
+        if (pendingTrim.kind === 'block' && (dragState.kind === 'block-start' || dragState.kind === 'block-end')) {
+          if (
+            Math.abs(pendingTrim.start - dragState.origStart) > 0.015 ||
+            Math.abs(pendingTrim.end - dragState.origEnd) > 0.015
+          ) {
+            dragRefs.current.onBeginTrim?.();
+            dragRefs.current.onTrimBlock(pendingTrim.blockId, pendingTrim.start, pendingTrim.end);
+          }
+        } else if (pendingTrim.kind === 'cue' && (dragState.kind === 'cue-start' || dragState.kind === 'cue-end')) {
+          if (
+            Math.abs(pendingTrim.start - dragState.origStart) > 0.015 ||
+            Math.abs(pendingTrim.end - dragState.origEnd) > 0.015
+          ) {
+            dragRefs.current.onBeginTrim?.();
+            dragRefs.current.onTrimCue(pendingTrim.cueIndex, pendingTrim.start, pendingTrim.end);
+          }
+        } else if (
+          pendingTrim.kind === 'title' &&
+          (dragState.kind === 'title-start' ||
+            dragState.kind === 'title-end' ||
+            dragState.kind === 'title-move')
+        ) {
+          if (
+            Math.abs(pendingTrim.start - dragState.origStart) > 0.015 ||
+            Math.abs(pendingTrim.end - dragState.origEnd) > 0.015
+          ) {
+            dragRefs.current.onBeginTrim?.();
+            dragRefs.current.onChangeTitleWindow?.(pendingTrim.start, pendingTrim.end);
+          } else if (dragState.kind === 'title-move') {
+            // Pure click on title block: jump playhead cleanly into the title window
+            dragRefs.current.onSeek(Math.min(dragRefs.current.safeDuration, pendingTrim.start + 0.25));
+          }
+        }
+      }
+      trimPreviewRef.current = null;
+      setTrimPreview(null);
       setDragState(null);
       setSnapGuideSec(null);
     };
+
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
     window.addEventListener('pointercancel', handleUp);
     return () => {
+      if (seekRaf) window.cancelAnimationFrame(seekRaf);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [
-    dragState,
-    clientXToSeconds,
-    applyMagneticSnap,
-    clampedTime,
-    safeDuration,
-    onSeek,
-    onTrimBlock,
-    onTrimCue,
-  ]);
+  }, [dragState]);
+
+  const startPlayheadScrub = (clientX: number) => {
+    const raw = clientXToSeconds(clientX);
+    const { time, snappedTo } = applyMagneticSnap(raw, { includePlayhead: false });
+    setSnapGuideSec(snappedTo);
+    onSeek(Math.max(0, Math.min(safeDuration, time)));
+    setDragState({ kind: 'playhead' });
+  };
 
   const tickStep = useMemo(() => pickTickStep(safeDuration, innerWidthPx), [safeDuration, innerWidthPx]);
   const ticks = useMemo(() => {
@@ -341,6 +605,12 @@ export function NleTimeline({
             <Magnet className="w-3.5 h-3.5" />
             <span>{t('nle.snapBtn')}</span>
           </button>
+
+          {trimPreview && (
+            <span className="px-2 py-1 rounded bg-[#16264d] border border-[#ff6b00]/70 font-mono tabular-nums text-[10.5px] font-bold text-[#c7ff55] whitespace-nowrap">
+              {formatTimeDecimal(trimPreview.start)} → {formatTimeDecimal(trimPreview.end)} ({(trimPreview.end - trimPreview.start).toFixed(1)}s)
+            </span>
+          )}
         </div>
 
         {/* Inline Cue Text Quick Edit when T1 cue selected */}
@@ -355,12 +625,14 @@ export function NleTimeline({
               onChange={(e) => setCueDraft(e.target.value)}
               onBlur={() => {
                 if (cueDraft.trim() && cueDraft !== selectedCue.text) {
+                  onBeginTrim?.();
                   onUpdateCueText(selectedCueIndex, cueDraft.trim());
                 }
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   if (cueDraft.trim() && cueDraft !== selectedCue.text) {
+                    onBeginTrim?.();
                     onUpdateCueText(selectedCueIndex, cueDraft.trim());
                   }
                   (e.target as HTMLInputElement).blur();
@@ -430,18 +702,19 @@ export function NleTimeline({
       </div>
 
       {collapsed ? (
-        /* Compact Mini-Scrubber Strip when collapsed so canvas gets maximum viewport */
+        /* Compact Mini-Scrubber Strip when collapsed */
         <div
           onPointerDown={(e) => {
+            e.preventDefault();
             const rect = e.currentTarget.getBoundingClientRect();
             const rel = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
             onSeek((rel / Math.max(1, rect.width)) * safeDuration);
           }}
-          className="h-3 bg-[#070b14] relative cursor-ew-resize"
+          className="h-3.5 bg-[#070b14] relative cursor-ew-resize touch-none"
         >
           <div
             style={{ width: `${playheadPct}%` }}
-            className="h-full bg-[#ff6b00]/35 border-r-2 border-white transition-[width] duration-75"
+            className="h-full bg-[#ff6b00]/35 border-r-2 border-white"
           />
         </div>
       ) : (
@@ -454,6 +727,17 @@ export function NleTimeline({
                 {formatClock(clampedTime)}
               </span>
             </div>
+            {titleBlock && (
+              <div
+                onClick={() => onSelectTitleTrack?.()}
+                className="h-8 px-2.5 border-b border-[#18243d] flex items-center gap-1.5 text-[11px] text-[#f8fafc] cursor-pointer hover:bg-[#10182b]"
+              >
+                <Type className="w-3 h-3 text-[#ff6b00] shrink-0" />
+                <span className="font-semibold truncate">
+                  {titleTrackLabel || t('nle.trackTitle')}
+                </span>
+              </div>
+            )}
             <div className="h-8 px-2.5 border-b border-[#18243d] flex items-center gap-1.5 text-[11px] text-[#94a3b8]">
               <Captions className="w-3 h-3 text-[#38bdf8] shrink-0" />
               <span className="font-semibold truncate">{t('nle.trackCaptions')}</span>
@@ -488,11 +772,10 @@ export function NleTimeline({
               {/* Time Ruler */}
               <div
                 onPointerDown={(e) => {
-                  const targetSec = clientXToSeconds(e.clientX);
-                  onSeek(Math.max(0, Math.min(safeDuration, targetSec)));
-                  setDragState({ kind: 'playhead' });
+                  e.preventDefault();
+                  startPlayheadScrub(e.clientX);
                 }}
-                className="h-6 border-b border-[#1e2d4a] bg-[#0a0f1c] relative cursor-ew-resize overflow-hidden"
+                className="h-6 border-b border-[#1e2d4a] bg-[#0a0f1c] relative cursor-ew-resize overflow-hidden touch-none"
               >
                 {ticks.map((sec) => {
                   const leftPct = (sec / safeDuration) * 100;
@@ -516,33 +799,168 @@ export function NleTimeline({
                 })}
               </div>
 
+              {/* T0 Intro Typography Title Track */}
+              {titleBlock && (
+                <div
+                  onPointerDown={(e) => {
+                    if (e.target === e.currentTarget) {
+                      e.preventDefault();
+                      startPlayheadScrub(e.clientX);
+                    }
+                  }}
+                  className="h-8 border-b border-[#18243d] relative bg-[#080d17] cursor-pointer touch-none flex items-center"
+                >
+                  {titleBlock.enabled ? (
+                    (() => {
+                      const activePreview =
+                        trimPreview?.kind === 'title' ? trimPreview : null;
+                      const rawStart = activePreview ? activePreview.start : titleBlock.start;
+                      const rawEnd = activePreview ? activePreview.end : titleBlock.end;
+                      const s = Math.max(0, Math.min(safeDuration - 0.2, rawStart));
+                      const e = Math.min(safeDuration, Math.max(s + 0.5, rawEnd));
+                      const leftPct = (s / safeDuration) * 100;
+                      const widthPct = Math.max(1.2, ((e - s) / safeDuration) * 100);
+                      const minS = titleBlock.minStart ?? 0;
+                      const maxE = titleBlock.maxEnd ?? safeDuration;
+                      const accent = titleBlock.accentColor || '#ff6b00';
+
+                      return (
+                        <div
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            borderColor: accent,
+                          }}
+                          onPointerDown={(ev) => {
+                            ev.stopPropagation();
+                            ev.preventDefault();
+                            onSelectTitleTrack?.();
+                            const cursorSec = clientXToSeconds(ev.clientX);
+                            setTrimPreview({
+                              kind: 'title',
+                              start: titleBlock.start,
+                              end: titleBlock.end,
+                              activeEdge: 'move',
+                            });
+                            setDragState({
+                              kind: 'title-move',
+                              origStart: titleBlock.start,
+                              origEnd: titleBlock.end,
+                              minStart: minS,
+                              maxEnd: maxE,
+                              grabOffsetSec: cursorSec - titleBlock.start,
+                            });
+                          }}
+                          title={`${titleBlock.text || t('nle.trackTitle')} (${formatClock(rawStart)}–${formatClock(rawEnd)})`}
+                          className="group absolute top-1 bottom-1 rounded-[4px] border-2 bg-[#1d1424] hover:bg-[#271b30] px-2 flex items-center overflow-hidden cursor-grab active:cursor-grabbing z-20 touch-none"
+                        >
+                          <div
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation();
+                              ev.preventDefault();
+                              onSelectTitleTrack?.();
+                              setTrimPreview({
+                                kind: 'title',
+                                start: titleBlock.start,
+                                end: titleBlock.end,
+                                activeEdge: 'start',
+                              });
+                              setDragState({
+                                kind: 'title-start',
+                                origStart: titleBlock.start,
+                                origEnd: titleBlock.end,
+                                minStart: minS,
+                                maxEnd: maxE,
+                                grabOffsetSec: 0,
+                              });
+                            }}
+                            style={{ backgroundColor: accent }}
+                            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center touch-none"
+                          >
+                            <span className="w-0.5 h-3 bg-[#090d16] rounded-full" />
+                          </div>
+                          <span className="text-[10px] font-bold text-white truncate px-1.5 pointer-events-none">
+                            {titleBlock.text || t('nle.trackTitle')} · {formatTimeDecimal(rawStart)}–{formatTimeDecimal(rawEnd)}
+                          </span>
+                          <div
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation();
+                              ev.preventDefault();
+                              onSelectTitleTrack?.();
+                              setTrimPreview({
+                                kind: 'title',
+                                start: titleBlock.start,
+                                end: titleBlock.end,
+                                activeEdge: 'end',
+                              });
+                              setDragState({
+                                kind: 'title-end',
+                                origStart: titleBlock.start,
+                                origEnd: titleBlock.end,
+                                minStart: minS,
+                                maxEnd: maxE,
+                                grabOffsetSec: 0,
+                              });
+                            }}
+                            style={{ backgroundColor: accent }}
+                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center touch-none"
+                          >
+                            <span className="w-0.5 h-3 bg-[#090d16] rounded-full" />
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    onToggleTitleEnabled && (
+                      <button
+                        type="button"
+                        onPointerDown={(ev) => ev.stopPropagation()}
+                        onClick={() => {
+                          onToggleTitleEnabled(true);
+                          onSelectTitleTrack?.();
+                        }}
+                        className="ml-2 px-2 py-0.5 rounded bg-[#131d33] hover:bg-[#1a2744] border border-dashed border-[#2c4066] text-[10px] font-semibold text-[#ff8224] cursor-pointer z-10"
+                      >
+                        {t('nle.titleEnableTrackBtn')}
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+
               {/* T1 Captions Track */}
               <div
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    onSelectCue(null);
-                    onSeek(clientXToSeconds(e.clientX));
-                  }
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  onSelectCue(null);
+                  startPlayheadScrub(e.clientX);
                 }}
-                className="h-8 border-b border-[#18243d] relative bg-[#080d17]"
+                className="h-8 border-b border-[#18243d] relative bg-[#080d17] cursor-pointer touch-none"
               >
                 {visibleCues.map(({ cue, index }) => {
-                  const s = Math.max(0, cue.start);
-                  const e = Math.min(safeDuration, cue.end);
+                  const activePreview =
+                    trimPreview?.kind === 'cue' && trimPreview.cueIndex === index
+                      ? trimPreview
+                      : null;
+                  const rawStart = activePreview ? activePreview.start : cue.start;
+                  const rawEnd = activePreview ? activePreview.end : cue.end;
+                  const s = Math.max(0, rawStart);
+                  const e = Math.min(safeDuration, rawEnd);
                   const leftPct = (s / safeDuration) * 100;
                   const widthPct = Math.max(0.4, ((e - s) / safeDuration) * 100);
-                  const isSel = selectedCueIndex === index;
+                  const isSel = selectedCueIndex === index || Boolean(activePreview);
                   return (
                     <div
                       key={`${index}-${cue.start}`}
                       style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                      onClick={(ev) => {
+                      onPointerDown={(ev) => {
                         ev.stopPropagation();
+                        ev.preventDefault();
                         onSelectCue(index);
-                        onSeek(cue.start);
+                        startPlayheadScrub(ev.clientX);
                       }}
-                      title={`${formatClock(cue.start)}–${formatClock(cue.end)} · ${cue.text}`}
-                      className={`group absolute top-1 bottom-1 rounded-[4px] border px-1.5 flex items-center overflow-hidden cursor-pointer transition-colors ${
+                      title={`${formatClock(rawStart)}–${formatClock(rawEnd)} · ${cue.text}`}
+                      className={`group absolute top-1 bottom-1 rounded-[4px] border px-1.5 flex items-center overflow-hidden cursor-pointer transition-colors touch-none ${
                         isSel
                           ? 'bg-[#1c2e4f] border-[#c7ff55] text-white z-20'
                           : 'bg-[#131c2e] hover:bg-[#19253d] border-[#263654] text-[#cbd5e1]'
@@ -551,7 +969,15 @@ export function NleTimeline({
                       <div
                         onPointerDown={(ev) => {
                           ev.stopPropagation();
+                          ev.preventDefault();
                           onSelectCue(index);
+                          setTrimPreview({
+                            kind: 'cue',
+                            cueIndex: index,
+                            start: cue.start,
+                            end: cue.end,
+                            activeEdge: 'start',
+                          });
                           setDragState({
                             kind: 'cue-start',
                             cueIndex: index,
@@ -559,7 +985,7 @@ export function NleTimeline({
                             origEnd: cue.end,
                           });
                         }}
-                        className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 group-hover:bg-white/35"
+                        className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize bg-white/0 group-hover:bg-white/35 touch-none"
                       />
                       <span className="text-[10px] font-medium truncate pointer-events-none">
                         {cue.text}
@@ -567,7 +993,15 @@ export function NleTimeline({
                       <div
                         onPointerDown={(ev) => {
                           ev.stopPropagation();
+                          ev.preventDefault();
                           onSelectCue(index);
+                          setTrimPreview({
+                            kind: 'cue',
+                            cueIndex: index,
+                            start: cue.start,
+                            end: cue.end,
+                            activeEdge: 'end',
+                          });
                           setDragState({
                             kind: 'cue-end',
                             cueIndex: index,
@@ -575,7 +1009,7 @@ export function NleTimeline({
                             origEnd: cue.end,
                           });
                         }}
-                        className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 group-hover:bg-white/35"
+                        className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize bg-white/0 group-hover:bg-white/35 touch-none"
                       />
                     </div>
                   );
@@ -584,30 +1018,38 @@ export function NleTimeline({
 
               {/* V1 Video / Scenes Track */}
               <div
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    onSeek(clientXToSeconds(e.clientX));
-                  }
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  startPlayheadScrub(e.clientX);
                 }}
-                className="h-10 border-b border-[#18243d] relative bg-[#090e1a]"
+                className="h-10 border-b border-[#18243d] relative bg-[#090e1a] cursor-pointer touch-none"
               >
                 {videoBlocks.map((block) => {
-                  const s = Math.max(0, block.start);
-                  const e = Math.min(safeDuration, block.end);
+                  const activePreview =
+                    trimPreview?.kind === 'block' && trimPreview.blockId === block.id
+                      ? trimPreview
+                      : null;
+                  const effStart = activePreview ? activePreview.start : block.start;
+                  const effEnd = activePreview ? activePreview.end : block.end;
+                  const s = Math.max(0, effStart);
+                  const e = Math.min(safeDuration, effEnd);
                   if (e <= s) return null;
                   const leftPct = (s / safeDuration) * 100;
                   const widthPct = Math.max(0.8, ((e - s) / safeDuration) * 100);
-                  const isSelected = block.selected || block.id === selectedBlockId;
+                  const isSelected = block.selected || block.id === selectedBlockId || Boolean(activePreview);
                   return (
                     <div
                       key={block.id}
                       style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                      onClick={(ev) => {
+                      onPointerDown={(ev) => {
                         ev.stopPropagation();
-                        onSelectBlock(block.id, block.start);
+                        ev.preventDefault();
+                        const clickSec = clientXToSeconds(ev.clientX);
+                        onSelectBlock(block.id, clickSec, false);
+                        startPlayheadScrub(ev.clientX);
                       }}
-                      title={`${block.label} (${formatClock(block.start)}–${formatClock(block.end)})`}
-                      className={`group absolute top-1 bottom-1 rounded-md flex items-center px-2 overflow-hidden cursor-pointer transition-colors ${
+                      title={`${block.label} (${formatClock(effStart)}–${formatClock(effEnd)})`}
+                      className={`group absolute top-1 bottom-1 rounded-md flex items-center px-2 overflow-hidden cursor-pointer transition-colors touch-none ${
                         isSelected
                           ? 'bg-[#1c2c4d] border-2 border-white text-white z-20'
                           : block.active
@@ -619,6 +1061,15 @@ export function NleTimeline({
                         <div
                           onPointerDown={(ev) => {
                             ev.stopPropagation();
+                            ev.preventDefault();
+                            onSelectBlock(block.id, effStart, false);
+                            setTrimPreview({
+                              kind: 'block',
+                              blockId: block.id,
+                              start: block.start,
+                              end: block.end,
+                              activeEdge: 'start',
+                            });
                             setDragState({
                               kind: 'block-start',
                               blockId: block.id,
@@ -626,7 +1077,7 @@ export function NleTimeline({
                               origEnd: block.end,
                             });
                           }}
-                          className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center ${
+                          className={`absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center touch-none ${
                             isSelected ? 'bg-white' : 'bg-white/0 group-hover:bg-white/40'
                           }`}
                         >
@@ -644,6 +1095,15 @@ export function NleTimeline({
                       <div
                         onPointerDown={(ev) => {
                           ev.stopPropagation();
+                          ev.preventDefault();
+                          onSelectBlock(block.id, effStart, false);
+                          setTrimPreview({
+                            kind: 'block',
+                            blockId: block.id,
+                            start: block.start,
+                            end: block.end,
+                            activeEdge: 'end',
+                          });
                           setDragState({
                             kind: 'block-end',
                             blockId: block.id,
@@ -651,7 +1111,7 @@ export function NleTimeline({
                             origEnd: block.end,
                           });
                         }}
-                        className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center ${
+                        className={`absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center touch-none ${
                           isSelected ? 'bg-white' : 'bg-white/0 group-hover:bg-white/40'
                         }`}
                       >
@@ -665,10 +1125,10 @@ export function NleTimeline({
               {/* A1 Audio / Dialogue Waveform Track */}
               <div
                 onPointerDown={(e) => {
-                  onSeek(clientXToSeconds(e.clientX));
-                  setDragState({ kind: 'playhead' });
+                  e.preventDefault();
+                  startPlayheadScrub(e.clientX);
                 }}
-                className="h-9 relative bg-[#070b14] cursor-pointer overflow-hidden"
+                className="h-9 relative bg-[#070b14] cursor-pointer overflow-hidden touch-none"
               >
                 {/* Silence overlays */}
                 {silences?.map((run, idx) => {
@@ -713,19 +1173,29 @@ export function NleTimeline({
                 />
               )}
 
-              {/* Full-Height Playhead Line */}
+              {/* Full-Height Playhead Line (grabbable along full height) */}
               <div
-                style={{ left: `clamp(6px, ${playheadPct}%, calc(100% - 6px))` }}
+                style={{ left: `${playheadPct}%` }}
                 className="absolute top-0 bottom-0 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center"
               >
                 <div
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    e.preventDefault();
                     setDragState({ kind: 'playhead' });
                   }}
-                  className="w-3 h-3 mt-0.5 rounded-full bg-white border-2 border-[#070b14] shadow cursor-ew-resize pointer-events-auto"
+                  className="w-3.5 h-3.5 mt-0.5 rounded-full bg-white border-2 border-[#070b14] shadow cursor-ew-resize pointer-events-auto touch-none shrink-0"
                 />
-                <div className="w-[2px] flex-1 bg-white/95" />
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setDragState({ kind: 'playhead' });
+                  }}
+                  className="w-3 flex-1 flex justify-center cursor-ew-resize pointer-events-auto touch-none"
+                >
+                  <div className="w-[2px] h-full bg-white/95" />
+                </div>
               </div>
             </div>
           </div>

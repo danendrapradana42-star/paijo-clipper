@@ -53,7 +53,7 @@ import {
 } from '../utils/desktopUpdater';
 import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
 
-export const CLIENT_APP_VERSION = '1.6.5';
+export const CLIENT_APP_VERSION = '1.7.0';
 
 interface VersionInfo {
   name: string;
@@ -148,8 +148,19 @@ export function UpdatesView({
   const changelog = useMemo(
     () => [
       {
-        version: '1.6.5',
+        version: '1.7.0',
         date: t('updates.cl.current'),
+        title: t('updates.cl.170.title'),
+        items: [
+          t('updates.cl.170.i1'),
+          t('updates.cl.170.i2'),
+          t('updates.cl.170.i3'),
+          t('updates.cl.170.i4'),
+        ],
+      },
+      {
+        version: '1.6.5',
+        date: t('updates.cl.prev'),
         title: t('updates.cl.165.title'),
         items: [
           t('updates.cl.165.i1'),
@@ -326,7 +337,7 @@ export function UpdatesView({
     }
   };
 
-  // Highest known version (client 1.6.5 vs latest Firestore release)
+  // Highest known version (client 1.7.0 vs latest Firestore release)
   const highestKnownVersion = useMemo(() => {
     const pool = [
       CLIENT_APP_VERSION,
@@ -1592,7 +1603,7 @@ export function UpdatesView({
                   type="text"
                   value={releaseVersion}
                   onChange={(e) => setReleaseVersion(e.target.value)}
-                  placeholder="1.6.6"
+                  placeholder="1.7.1"
                   className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                 />
               </div>

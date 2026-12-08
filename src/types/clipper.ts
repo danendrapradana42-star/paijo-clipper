@@ -31,10 +31,29 @@ export interface GamingSplitConfig {
   gameplay: NormalizedCropRect;
 }
 
+export type IntroTypographyPresetId =
+  | 'bold_card'
+  | 'banner'
+  | 'kinetic_impact'
+  | 'marker_highlight'
+  | 'neon_glow'
+  | 'editorial_serif'
+  | 'comic_pop'
+  | 'gradient_flare';
+
+export type IntroTypographyPosition = 'top' | 'upper_third' | 'center';
+
 export interface HookOverlaySettings {
   enabled: boolean;
+  startSec?: number;
   durationSec: number;
-  style: 'banner' | 'bold_card';
+  customTitle?: string;
+  style: IntroTypographyPresetId;
+  fontFamily?: string;
+  accentColor?: string;
+  position?: IntroTypographyPosition;
+  scalePct?: number;
+  caps?: boolean;
 }
 
 export type WatermarkPosition = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
@@ -250,8 +269,154 @@ export interface LinkImportProgressState {
   jobId?: string;
 }
 
-export type AppView = 'home' | 'aivideo' | 'studio' | 'exports' | 'apikeys' | 'download' | 'updates';
+export type AppView =
+  | 'home'
+  | 'aivideo'
+  | 'studio'
+  | 'exports'
+  | 'autopost'
+  | 'apikeys'
+  | 'download'
+  | 'updates';
 export type StudioTab = 'clips' | 'style' | 'export';
+
+export type SocialPlatformId = 'youtube' | 'facebook' | 'tiktok';
+
+export interface FacebookPageEntry {
+  id: string;
+  name: string;
+  pictureUrl?: string;
+}
+
+export interface TikTokCreatorInfo {
+  creatorNickname?: string;
+  creatorUsername?: string;
+  privacyLevelOptions: string[];
+  commentDisabled: boolean;
+  duetDisabled: boolean;
+  stitchDisabled: boolean;
+  maxVideoPostDurationSec: number;
+}
+
+export interface SocialAccountSummary {
+  platform: SocialPlatformId;
+  connected: boolean;
+  oauthAppConfigured: boolean;
+  missingEnvKeys: string[];
+  accountId?: string;
+  displayName?: string;
+  handle?: string;
+  avatarUrl?: string;
+  scopes?: string[];
+  tokenExpiresAt?: number;
+  pages?: FacebookPageEntry[];
+  selectedPageId?: string;
+  creatorInfo?: TikTokCreatorInfo;
+  connectedAt?: number;
+}
+
+export interface SocialOAuthAppStatus {
+  platform: SocialPlatformId;
+  configured: boolean;
+  source: 'env' | 'vault' | 'none';
+  maskedClientId: string;
+  callbackUrl: string;
+}
+
+export type AiCaptionTone = 'viral' | 'educational' | 'soft_sell' | 'storytelling';
+
+export interface YoutubeClipDraft {
+  title: string;
+  description: string;
+  tags: string[];
+  privacyStatus: 'public' | 'unlisted' | 'private';
+  categoryId: string;
+  includeShortsTag: boolean;
+}
+
+export interface FacebookClipDraft {
+  title: string;
+  caption: string;
+  hashtags: string[];
+  format: 'reels' | 'video';
+}
+
+export interface TikTokClipDraft {
+  title: string;
+  hashtags: string[];
+  privacyLevel: string;
+  disableComment: boolean;
+  disableDuet: boolean;
+  disableStitch: boolean;
+  mode: 'direct' | 'inbox';
+}
+
+export interface ClipPlatformDrafts {
+  youtube: YoutubeClipDraft;
+  facebook: FacebookClipDraft;
+  tiktok: TikTokClipDraft;
+}
+
+export interface BatchClipPostItem {
+  clipId: string;
+  sourceRecordId?: string;
+  label: string;
+  projectName: string;
+  filename: string;
+  ext: string;
+  durationSec: number;
+  sizeBytes: number;
+  aspectRatio?: AiAspectRatio;
+  url: string;
+  localFile?: File;
+  thumbnailDataUrl?: string;
+  hook?: string;
+  captionContext?: string;
+  platforms: Record<SocialPlatformId, boolean>;
+  drafts: ClipPlatformDrafts;
+  scheduledAtLocal?: string;
+  captionGeneratedAt?: number;
+}
+
+export type PublishJobExecutionType = 'now' | 'native_schedule' | 'local_queue';
+export type PublishJobStatus =
+  | 'queued'
+  | 'converting'
+  | 'uploading'
+  | 'scheduled'
+  | 'published'
+  | 'missed'
+  | 'failed'
+  | 'cancelled';
+
+export interface PublishJobRecord {
+  id: string;
+  batchId: string;
+  clipId: string;
+  clipLabel: string;
+  filename: string;
+  thumbnailDataUrl?: string;
+  platform: SocialPlatformId;
+  executionType: PublishJobExecutionType;
+  status: PublishJobStatus;
+  progressPct: number;
+  stageText: string;
+  scheduledForMs?: number;
+  createdAt: number;
+  updatedAt: number;
+  publishedVideoId?: string;
+  publishedUrl?: string;
+  errorMessage?: string;
+  retryCount: number;
+  draftSnapshot?: {
+    title?: string;
+    caption?: string;
+    hashtags?: string[];
+    privacy?: string;
+    mode?: string;
+    format?: string;
+  };
+}
 
 export interface PaijoUpdateDownloadProgress {
   stage: 'downloading' | 'verifying' | 'done' | 'error' | 'cancelled';

@@ -18,6 +18,7 @@ export interface PersistedAiProjectDraft {
   id: string;
   updatedAt: number;
   title: string;
+  introTitle?: string;
   prompt: string;
   durationMinutes: number;
   videoType: string;

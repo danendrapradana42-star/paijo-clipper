@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Search,
+  Send,
   Share2,
   Trash2,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ interface ExportsViewProps {
   onRemoveRecord: (id: string) => void;
   onRemoveProject: (projectId: string) => void;
   onClearAll: () => void;
+  onSendToAutoPost?: (selectedRecords: ExportedClipRecord[]) => void;
 }
 
 interface ProjectFolderGroup {
@@ -42,6 +44,7 @@ export function ExportsView({
   onRemoveRecord,
   onRemoveProject,
   onClearAll,
+  onSendToAutoPost,
 }: ExportsViewProps) {
   const { t, bcp47 } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
@@ -50,6 +53,27 @@ export function ExportsView({
   const [zipProgressPct, setZipProgressPct] = useState(0);
   const [zipStatusText, setZipStatusText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+
+  const selectedRecords = useMemo(
+    () => records.filter((r) => selectedIds[r.id]),
+    [records, selectedIds]
+  );
+
+  const toggleSelectRecord = (id: string) => {
+    setSelectedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleSelectFolder = (items: ExportedClipRecord[]) => {
+    const allSelected = items.length > 0 && items.every((it) => selectedIds[it.id]);
+    setSelectedIds((prev) => {
+      const next = { ...prev };
+      for (const it of items) {
+        next[it.id] = !allSelected;
+      }
+      return next;
+    });
+  };
 
   const projectFolders = useMemo<ProjectFolderGroup[]>(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -190,6 +214,19 @@ export function ExportsView({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {onSendToAutoPost && selectedRecords.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSendToAutoPost(selectedRecords);
+                  setSelectedIds({});
+                }}
+                className="px-3.5 py-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {t('exports.sendBatchAutoPost', { count: selectedRecords.length })}
+              </button>
+            )}
             {records.length > 0 && (
               <button
                 type="button"
@@ -344,7 +381,18 @@ export function ExportsView({
                     </div>
                   </button>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {onSendToAutoPost && (
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectFolder(folder.items)}
+                        className="min-h-[44px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                      >
+                        {folder.items.every((it) => selectedIds[it.id])
+                          ? t('exports.unselectFolder')
+                          : t('exports.selectFolder')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={Boolean(zipBusyKey)}
@@ -370,24 +418,40 @@ export function ExportsView({
                 {/* Folder Contents */}
                 {!isCollapsed && (
                   <div className="p-4 pt-3 border-t border-[#1e3159] bg-[#0c1733] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                    {folder.items.map((rec) => (
-                      <article
-                        key={rec.id}
-                        className="bg-[#101d3d] border border-[#1e3159] rounded-xl overflow-hidden flex flex-col"
-                      >
-                        <video
-                          src={rec.url}
-                          poster={rec.thumbnailDataUrl || undefined}
-                          controls
-                          playsInline
-                          preload="metadata"
-                          style={{
-                            aspectRatio: rec.aspectRatio
-                              ? getAiAspectRatioSpec(rec.aspectRatio).cssAspect
-                              : '9 / 16',
-                          }}
-                          className="w-full bg-[#040915] block"
-                        />
+                    {folder.items.map((rec) => {
+                      const isChecked = Boolean(selectedIds[rec.id]);
+                      return (
+                        <article
+                          key={rec.id}
+                          className={`bg-[#101d3d] border rounded-xl overflow-hidden flex flex-col transition-colors ${
+                            isChecked ? 'border-[#ff6b00]' : 'border-[#1e3159]'
+                          }`}
+                        >
+                          <div className="relative">
+                            {onSendToAutoPost && (
+                              <label className="absolute top-2 left-2 z-10 inline-flex items-center gap-1.5 bg-[#070e20]/85 border border-[#2a4173] rounded-md px-2 py-1 text-[11px] font-semibold text-white cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectRecord(rec.id)}
+                                />
+                                <span>{t('exports.pickClip')}</span>
+                              </label>
+                            )}
+                            <video
+                              src={rec.url}
+                              poster={rec.thumbnailDataUrl || undefined}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              style={{
+                                aspectRatio: rec.aspectRatio
+                                  ? getAiAspectRatioSpec(rec.aspectRatio).cssAspect
+                                  : '9 / 16',
+                              }}
+                              className="w-full bg-[#040915] block"
+                            />
+                          </div>
                         <div className="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
                           <div className="space-y-1 min-w-0">
                             <h3 className="text-xs font-bold text-white truncate" title={rec.label}>
@@ -426,6 +490,17 @@ export function ExportsView({
                               <Download className="w-3.5 h-3.5 text-[#c7ff55]" />
                               {t('exports.download')}
                             </a>
+                            {onSendToAutoPost && (
+                              <button
+                                type="button"
+                                onClick={() => onSendToAutoPost([rec])}
+                                title={t('exports.quickAutoPostTip')}
+                                aria-label={t('exports.quickAutoPostTip')}
+                                className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] p-2 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] inline-flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {rec.thumbnailDataUrl && (
                               <a
                                 href={rec.thumbnailDataUrl}
@@ -475,7 +550,8 @@ export function ExportsView({
                           </div>
                         </div>
                       </article>
-                    ))}
+                    );
+                  })}
                   </div>
                 )}
               </section>

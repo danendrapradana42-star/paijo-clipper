@@ -1,7 +1,7 @@
 {
   "name": "auto-clipper-studio",
   "private": true,
-  "version": "1.6.5",
+  "version": "1.7.0",
   "description": "Paijo Clip — Klip Vertikal 9:16, Batch Studio Lokal & Pembuat Video AI",
   "author": "Paijo Clip",
   "type": "module",

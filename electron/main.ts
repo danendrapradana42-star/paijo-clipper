@@ -56,7 +56,7 @@ interface OtaMetaRecord {
 }
 
 let packagedDistDir = '';
-let packagedVersion = '1.6.5';
+let packagedVersion = '1.7.0';
 let activeDistDir = '';
 let activeOtaMeta: OtaMetaRecord | null = null;
 let otaRootDir = '';
@@ -210,7 +210,7 @@ function initOtaPaths(appRoot: string): void {
   const userDataDir = app.getPath('userData');
   packagedDistDir = path.join(appRoot, 'dist');
   const pkg = readJsonSafe<{ version?: string }>(path.join(appRoot, 'package.json'));
-  packagedVersion = String(pkg?.version || '1.6.5').trim() || '1.6.5';
+  packagedVersion = String(pkg?.version || '1.7.0').trim() || '1.7.0';
 
   otaRootDir = path.join(userDataDir, 'ota-app');
   otaCurrentDir = path.join(otaRootDir, 'current');
@@ -311,13 +311,29 @@ async function startEmbeddedServer(appRoot: string): Promise<string> {
 
   localServer = http.createServer(expressApp);
 
-  await new Promise<void>((resolve, reject) => {
-    localServer!.once('error', reject);
-    localServer!.listen(0, '127.0.0.1', () => resolve());
-  });
+  const tryListen = (port: number) =>
+    new Promise<void>((resolve, reject) => {
+      const onErr = (err: NodeJS.ErrnoException) => {
+        localServer?.removeListener('listening', onOk);
+        reject(err);
+      };
+      const onOk = () => {
+        localServer?.removeListener('error', onErr);
+        resolve();
+      };
+      localServer!.once('error', onErr);
+      localServer!.once('listening', onOk);
+      localServer!.listen(port, '127.0.0.1');
+    });
+
+  try {
+    await tryListen(47832);
+  } catch {
+    await tryListen(0);
+  }
 
   const addr = localServer.address();
-  const port = typeof addr === 'object' && addr ? addr.port : 3000;
+  const port = typeof addr === 'object' && addr ? addr.port : 47832;
   localServerOrigin = `http://localhost:${port}`;
   return localServerOrigin;
 }
@@ -354,11 +370,19 @@ function configureSessionPermissions(): void {
 function isAuthPopupUrl(url: string): boolean {
   try {
     const u = new URL(url);
+    const localHost = new URL(localServerOrigin).host;
     return (
       u.hostname === 'accounts.google.com' ||
+      u.hostname === 'facebook.com' ||
+      u.hostname.endsWith('.facebook.com') ||
+      u.hostname === 'tiktok.com' ||
+      u.hostname.endsWith('.tiktok.com') ||
       u.hostname.endsWith('.firebaseapp.com') ||
       u.hostname.endsWith('.web.app') ||
-      u.pathname.includes('/__/auth/')
+      u.pathname.includes('/__/auth/') ||
+      u.host === localHost ||
+      u.hostname === 'localhost' ||
+      u.hostname === '127.0.0.1'
     );
   } catch {
     return false;
