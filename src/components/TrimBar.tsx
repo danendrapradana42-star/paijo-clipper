@@ -213,7 +213,7 @@ export function TrimBar({
 
       <div
         ref={trackRef}
-        className={`relative h-11 bg-[#070e20] border border-[#1e3159] rounded-md overflow-hidden ${
+        className={`relative h-12 sm:h-11 bg-[#070e20] border border-[#1e3159] rounded-md overflow-hidden touch-none ${
           disabled ? 'opacity-50 pointer-events-none' : ''
         }`}
       >
@@ -246,10 +246,10 @@ export function TrimBar({
             setDragging('start');
           }}
           style={{ left: `${leftPct}%` }}
-          className="absolute inset-y-0 w-3.5 -translate-x-1/2 cursor-ew-resize group z-10"
+          className="absolute inset-y-0 w-6 sm:w-3.5 -translate-x-1/2 cursor-ew-resize group z-10 touch-none"
         >
           <span className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-0.5 bg-[#ff6b00]" />
-          <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-5 rounded-sm bg-[#ff6b00] group-hover:bg-[#ff8224]" />
+          <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 sm:w-2 h-6 sm:h-5 rounded-sm bg-[#ff6b00] group-hover:bg-[#ff8224]" />
         </button>
 
         <button
@@ -260,10 +260,10 @@ export function TrimBar({
             setDragging('end');
           }}
           style={{ left: `${100 - rightPct}%` }}
-          className="absolute inset-y-0 w-3.5 -translate-x-1/2 cursor-ew-resize group z-10"
+          className="absolute inset-y-0 w-6 sm:w-3.5 -translate-x-1/2 cursor-ew-resize group z-10 touch-none"
         >
           <span className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-0.5 bg-[#c7ff55]" />
-          <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-5 rounded-sm bg-[#c7ff55] group-hover:bg-[#d8ff80]" />
+          <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 sm:w-2 h-6 sm:h-5 rounded-sm bg-[#c7ff55] group-hover:bg-[#d8ff80]" />
         </button>
       </div>
     </div>

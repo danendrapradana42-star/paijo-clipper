@@ -5,6 +5,12 @@
     color-scheme: dark;
   }
 
+  html,
+  body {
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     background-color: #070e20;
@@ -23,6 +29,24 @@
     accent-color: #ff6b00;
     height: 6px;
     border-radius: 9999px;
+    touch-action: pan-y;
+  }
+
+  @media (pointer: coarse) {
+    input[type="range"] {
+      height: 10px;
+      min-height: 28px;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      width: 20px;
+      height: 20px;
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 20px;
+      height: 20px;
+    }
   }
 
   input[type="checkbox"],

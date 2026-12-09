@@ -140,6 +140,7 @@ export function AutoPostView({
 
   // OAuth flow & Desktop vault inputs
   const [oauthLoadingPlat, setOauthLoadingPlat] = useState<SocialPlatformId | null>(null);
+  const [blockedOAuthLink, setBlockedOAuthLink] = useState<{ platform: SocialPlatformId; url: string } | null>(null);
   const [copiedCallbackPlat, setCopiedCallbackPlat] = useState<SocialPlatformId | null>(null);
   const [desktopCredDrafts, setDesktopCredDrafts] = useState<
     Record<SocialPlatformId, { clientId: string; clientSecret: string; open: boolean }>
@@ -464,6 +465,7 @@ export function AutoPostView({
   const handleConnectOAuth = async (platform: SocialPlatformId) => {
     setBannerError(null);
     setBannerInfo(null);
+    setBlockedOAuthLink(null);
     setOauthLoadingPlat(platform);
 
     try {
@@ -481,6 +483,7 @@ export function AutoPostView({
         onComplete: (result) => {
           delete cachedOAuthUrlsRef.current[platform];
           setOauthLoadingPlat(null);
+          setBlockedOAuthLink(null);
           void refreshSessionData();
           if (result.ok) {
             const msg = result.message || t('autopost.oauthConnectedOk', { platform: getPlatformName(platform) });
@@ -494,6 +497,7 @@ export function AutoPostView({
 
       if (!launched.opened) {
         setOauthLoadingPlat(null);
+        setBlockedOAuthLink({ platform, url: authUrl });
         setBannerError(t('autopost.popupBlocked'));
       }
     } catch (err) {
@@ -617,12 +621,12 @@ export function AutoPostView({
           <p className="text-xs text-[#93a7cc]">{t('autopost.subtitle')}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex bg-[#0a1329] border border-[#1e3159] rounded-lg p-1 gap-1">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <div className="inline-flex max-w-full overflow-x-auto bg-[#0a1329] border border-[#1e3159] rounded-lg p-1 gap-1">
             <button
               type="button"
               onClick={() => setSubTab('composer')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 subTab === 'composer'
                   ? 'bg-[#16264d] text-white'
                   : 'text-[#93a7cc] hover:text-white'
@@ -638,7 +642,7 @@ export function AutoPostView({
             <button
               type="button"
               onClick={() => setSubTab('queue')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 subTab === 'queue'
                   ? 'bg-[#16264d] text-white'
                   : 'text-[#93a7cc] hover:text-white'
@@ -654,7 +658,7 @@ export function AutoPostView({
             <button
               type="button"
               onClick={() => setSubTab('accounts')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 subTab === 'accounts'
                   ? 'bg-[#16264d] text-white'
                   : 'text-[#93a7cc] hover:text-white'
@@ -672,13 +676,27 @@ export function AutoPostView({
       {/* Feedback Banners */}
       {bannerError && (
         <div className="bg-red-950/50 border border-red-700/60 rounded-xl px-4 py-3 flex items-start justify-between gap-3 text-xs text-red-200">
-          <div className="flex items-start gap-2.5">
+          <div className="flex items-start gap-2.5 flex-wrap">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             <span>{bannerError}</span>
+            {blockedOAuthLink && (
+              <a
+                href={blockedOAuthLink.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded bg-[#ff6b00] text-[#070e20] font-bold inline-flex items-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3" />
+                {t('autopost.openDirectOAuthBtn')}
+              </a>
+            )}
           </div>
           <button
             type="button"
-            onClick={() => setBannerError(null)}
+            onClick={() => {
+              setBannerError(null);
+              setBlockedOAuthLink(null);
+            }}
             className="text-red-300 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -1019,7 +1037,7 @@ export function AutoPostView({
                       </div>
 
                       {/* Per-Clip Platform Tabs */}
-                      <div className="inline-flex bg-[#0a1329] border border-[#1e3159] rounded-lg p-1 gap-1">
+                      <div className="inline-flex max-w-full overflow-x-auto bg-[#0a1329] border border-[#1e3159] rounded-lg p-1 gap-1">
                         {(['youtube', 'facebook', 'tiktok'] as SocialPlatformId[]).map((plat) => {
                           const Icon = getPlatformIcon(plat);
                           const isEnabled = activeClip.platforms[plat];
@@ -1028,7 +1046,7 @@ export function AutoPostView({
                               key={plat}
                               type="button"
                               onClick={() => setEditorPlatform(plat)}
-                              className={`px-3 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              className={`min-h-[38px] sm:min-h-0 px-3 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                                 editorPlatform === plat
                                   ? 'bg-[#16264d] text-white'
                                   : 'text-[#93a7cc] hover:text-white'
@@ -2180,7 +2198,7 @@ export function AutoPostView({
       {/* Exports Picker Modal */}
       {showExportsPicker && (
         <div className="fixed inset-0 z-50 bg-[#040915]/80 flex items-center justify-center p-4">
-          <div className="bg-[#101d3d] border border-[#1e3159] rounded-xl w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden">
+          <div className="bg-[#101d3d] border border-[#1e3159] rounded-xl w-full max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-[#1e3159] flex items-center justify-between">
               <h3 className="text-sm font-bold text-white">{t('autopost.pickExportsTitle')}</h3>
               <button

@@ -88,6 +88,9 @@ export default defineConfig(() => {
           theme_color: '#070e20',
           background_color: '#070e20',
           display: 'standalone',
+          orientation: 'any',
+          prefer_related_applications: false,
+          categories: ['video', 'multimedia', 'productivity'],
           start_url: '/',
           scope: '/',
           icons: [
@@ -177,7 +180,7 @@ export default defineConfig(() => {
           const distDir = path.resolve(configDir, 'dist');
           if (!fs.existsSync(distDir)) return;
 
-          let pkgVersion = '1.6.5';
+          let pkgVersion = '1.7.0';
           try {
             const pkg = JSON.parse(
               fs.readFileSync(path.resolve(configDir, 'package.json'), 'utf8')

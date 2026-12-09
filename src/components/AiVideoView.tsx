@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Share2,
   SlidersHorizontal,
   Square,
   Subtitles,
@@ -91,6 +92,15 @@ import {
 } from './EffectPreviewCards';
 import { generateAutoSceneVisual } from '../utils/sceneArtGenerator';
 import { clearAiProjectDraft, loadAiProjectDraft, saveAiProjectDraft } from '../utils/aiProjectDb';
+import {
+  generateAndroidLocalScript,
+  getAndroidSafeWorkerConcurrency,
+  isAndroidLocalRuntime,
+  loadAndroidLocalPrefs,
+  saveAndroidLocalPrefs,
+  synthesizeAndroidLocalSpeechWav,
+} from '../utils/androidLocalAi';
+import { canNativeShareFiles, shareBlobWithNativeSheet } from '../utils/mobilePlatform';
 import { isWebCodecsRenderSupported } from '../utils/webcodecsRenderer';
 
 interface AiVideoViewProps {
@@ -366,8 +376,11 @@ export function AiVideoView({
   const [timelineZoom, setTimelineZoom] = useState(1);
   const [previewZoom, setPreviewZoom] = useState<ZoomSetting>('fit');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPreviewFsFallback, setIsPreviewFsFallback] = useState(false);
   const [isWorkspaceFullscreen, setIsWorkspaceFullscreen] = useState(false);
+  const [isWorkspaceFsFallback, setIsWorkspaceFsFallback] = useState(false);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [sharingFinalVideo, setSharingFinalVideo] = useState(false);
 
   const [prompt, setPrompt] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(5);
@@ -395,6 +408,9 @@ export function AiVideoView({
   const sceneCount = selectedDuration.sceneCount;
 
   const isRunningDesktop = isDesktopRuntime();
+  const isRunningAndroid = !isRunningDesktop && isAndroidLocalRuntime();
+  const hasLocalAiRuntime = isRunningDesktop || isRunningAndroid;
+  const initialAndroidPrefs = isRunningAndroid ? loadAndroidLocalPrefs() : null;
 
   const [voiceName, setVoiceName] = useState('ricky');
   const [voiceStyle, setVoiceStyle] = useState('Clear, engaging short-form video narrator');
@@ -403,13 +419,13 @@ export function AiVideoView({
   const voiceSampleCacheRef = useRef<Map<string, string>>(new Map());
 
   const [aiProvider, setAiProvider] = useState<ScriptEngineId>(
-    isRunningDesktop ? 'local_auto' : 'gemini'
+    hasLocalAiRuntime ? initialAndroidPrefs?.aiProvider || 'local_auto' : 'gemini'
   );
   const [voiceProvider, setVoiceProvider] = useState<VoiceEngineId>(
-    isRunningDesktop ? 'local_auto' : 'gemini'
+    hasLocalAiRuntime ? 'local_auto' : 'gemini'
   );
-  const [localModel, setLocalModel] = useState('');
-  const [localEndpoint, setLocalEndpoint] = useState('');
+  const [localModel, setLocalModel] = useState(initialAndroidPrefs?.localModel || '');
+  const [localEndpoint, setLocalEndpoint] = useState(initialAndroidPrefs?.localEndpoint || '');
   const [localStatus, setLocalStatus] = useState<LocalAiRuntimeReport | null>(null);
   const [checkingLocal, setCheckingLocal] = useState(false);
   const [webApiReady, setWebApiReady] = useState<boolean | null>(null);
@@ -424,6 +440,15 @@ export function AiVideoView({
   const localEndpointRef = useRef(localEndpoint);
   localEndpointRef.current = localEndpoint;
 
+  useEffect(() => {
+    if (!isRunningAndroid) return;
+    saveAndroidLocalPrefs({
+      localModel: localModel.trim() || undefined,
+      localEndpoint: localEndpoint.trim() || undefined,
+      aiProvider,
+    });
+  }, [isRunningAndroid, localModel, localEndpoint, aiProvider]);
+
   const probeLocalEngines = useCallback(
     async (endpointOverride?: string, forceRefresh = false) => {
       setCheckingLocal(true);
@@ -433,7 +458,7 @@ export function AiVideoView({
           forceRefresh,
         });
         setWebApiReady(Boolean(report.cloudGemini?.available));
-        if (report.isDesktop) {
+        if (report.isDesktop || report.isAndroid) {
           setLocalStatus(report);
           setVsProfiles(report.voiceStudioProfiles);
         }
@@ -1128,10 +1153,15 @@ export function AiVideoView({
     const fetchAndPlayLiveSample = async () => {
       const route = resolveVideoAiExecution({
         isRunningDesktop,
+        isRunningAndroid,
         runtime: localStatus,
         requestedScriptEngine: aiProvider,
         requestedVoiceEngine: voiceProvider,
-        hasActiveCloudKey: isRunningDesktop ? hasActiveDesktopUserKey : true,
+        hasActiveCloudKey: isRunningDesktop
+          ? hasActiveDesktopUserKey
+          : isRunningAndroid
+            ? hasActiveByokKey
+            : true,
         cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
       });
       const cacheKey = `${targetId}|${language}|${route.voiceProvider}`;
@@ -1144,6 +1174,16 @@ export function AiVideoView({
       const sampleText = translate(language, 'ai.voiceSampleGreeting', {
         name: targetOption.shortName,
       });
+
+      if (route.clientMode === 'android' && route.voiceProvider !== 'gemini') {
+        const localWav = synthesizeAndroidLocalSpeechWav({
+          text: sampleText,
+          voiceName: targetId,
+        });
+        voiceSampleCacheRef.current.set(cacheKey, localWav.audioDataUrl);
+        playAudioSource(targetId, localWav.audioDataUrl);
+        return;
+      }
 
       setLoadingSampleId(targetId);
       try {
@@ -1205,7 +1245,7 @@ export function AiVideoView({
     setProgressPct(15);
 
     let activeRuntime = localStatus;
-    if (isRunningDesktop && !activeRuntime) {
+    if (hasLocalAiRuntime && !activeRuntime) {
       try {
         activeRuntime = await detectLocalAiRuntime({
           endpoint: localEndpointRef.current.trim() || undefined,
@@ -1222,10 +1262,15 @@ export function AiVideoView({
 
     const route = resolveVideoAiExecution({
       isRunningDesktop,
+      isRunningAndroid,
       runtime: activeRuntime,
       requestedScriptEngine: aiProvider,
       requestedVoiceEngine: voiceProvider,
-      hasActiveCloudKey: isRunningDesktop ? hasActiveDesktopUserKey : true,
+      hasActiveCloudKey: isRunningDesktop
+        ? hasActiveDesktopUserKey
+        : isRunningAndroid
+          ? hasActiveByokKey
+          : true,
       cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
     });
     const effectiveProvider = route.scriptProvider;
@@ -1247,27 +1292,7 @@ export function AiVideoView({
     setProgressLabel(t('ai.scriptStageLabel', { engine: engineLabel }));
     setStatusText(t('ai.scriptContactingEngine', { engine: engineLabel }));
     try {
-      const res = await fetch('/api/ai-video/text', {
-        method: 'POST',
-        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          prompt: prompt.trim(),
-          sceneCount,
-          targetDurationMin: durationMinutes,
-          language,
-          visualTheme: theme,
-          videoType,
-          aspectRatio,
-          clientMode: route.clientMode,
-          aiProvider: effectiveProvider,
-          localModel: isRunningDesktop ? localModel.trim() || undefined : undefined,
-          localEndpoint: isRunningDesktop ? localEndpoint.trim() || undefined : undefined,
-          localTierId: isRunningDesktop ? activeRuntime?.resourcePolicy?.selectedTierId : undefined,
-          ramCapPct: isRunningDesktop ? activeRuntime?.resourcePolicy?.ramCapPct : undefined,
-        }),
-      });
-      const data = await readApiJson<{
+      let data: {
         title?: string;
         summary?: string;
         totalDurationSec?: number;
@@ -1280,7 +1305,44 @@ export function AiVideoView({
           gpuOffloadLayers?: number;
         };
         tokenUsage?: { totalTokens?: number };
-      }>(res, t('ai.scriptGenFail'));
+      };
+
+      if (route.clientMode === 'android' && effectiveProvider !== 'gemini') {
+        data = await generateAndroidLocalScript({
+          prompt: prompt.trim(),
+          sceneCount,
+          targetDurationMin: durationMinutes,
+          language,
+          visualTheme: theme,
+          videoType,
+          aspectRatio,
+          aiProvider: effectiveProvider,
+          localModel: localModel.trim() || undefined,
+          localEndpoint: localEndpoint.trim() || undefined,
+        });
+      } else {
+        const res = await fetch('/api/ai-video/text', {
+          method: 'POST',
+          headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            prompt: prompt.trim(),
+            sceneCount,
+            targetDurationMin: durationMinutes,
+            language,
+            visualTheme: theme,
+            videoType,
+            aspectRatio,
+            clientMode: route.clientMode,
+            aiProvider: effectiveProvider,
+            localModel: hasLocalAiRuntime ? localModel.trim() || undefined : undefined,
+            localEndpoint: hasLocalAiRuntime ? localEndpoint.trim() || undefined : undefined,
+            localTierId: hasLocalAiRuntime ? activeRuntime?.resourcePolicy?.selectedTierId : undefined,
+            ramCapPct: hasLocalAiRuntime ? activeRuntime?.resourcePolicy?.ramCapPct : undefined,
+          }),
+        });
+        data = await readApiJson<typeof data>(res, t('ai.scriptGenFail'));
+      }
 
       if (ctrl.signal.aborted || pipelineCancelledRef.current) {
         return null;
@@ -1341,7 +1403,7 @@ export function AiVideoView({
         setStatusText(t('ai.scriptCancelDetail'));
         return null;
       }
-      if (isRunningDesktop) {
+      if (hasLocalAiRuntime) {
         void probeLocalEngines(undefined, true);
       }
       setStatusText(err instanceof Error ? err.message : String(err));
@@ -1407,7 +1469,8 @@ export function AiVideoView({
   const resolveEffectiveImageEngineMode = (): AiImageEngineMode => {
     if (imageEngineMode !== 'auto') return imageEngineMode;
     if (isRunningDesktop && !hasActiveDesktopUserKey) return 'studio_art';
-    if (!isRunningDesktop && !hasActiveByokKey && !webApiReady) return 'studio_art';
+    if (isRunningAndroid && !hasActiveByokKey) return 'studio_art';
+    if (!isRunningDesktop && !isRunningAndroid && !hasActiveByokKey && !webApiReady) return 'studio_art';
     return 'auto';
   };
 
@@ -1501,7 +1564,11 @@ export function AiVideoView({
     let completed = 0;
     let cursor = 0;
     const effectiveMode = resolveEffectiveImageEngineMode();
-    const workerCount = effectiveMode === 'studio_art' ? 4 : 2;
+    const workerCount = isRunningAndroid
+      ? getAndroidSafeWorkerConcurrency()
+      : effectiveMode === 'studio_art'
+        ? 4
+        : 2;
 
     try {
       const runWorker = async () => {
@@ -1642,36 +1709,51 @@ export function AiVideoView({
   const synthesizeOneVoice = async (sc: AiScene, signal?: AbortSignal): Promise<AiVoiceTrack> => {
     const route = resolveVideoAiExecution({
       isRunningDesktop,
+      isRunningAndroid,
       runtime: localStatus,
       requestedScriptEngine: aiProvider,
       requestedVoiceEngine: voiceProvider,
-      hasActiveCloudKey: isRunningDesktop ? hasActiveDesktopUserKey : true,
+      hasActiveCloudKey: isRunningDesktop
+        ? hasActiveDesktopUserKey
+        : isRunningAndroid
+          ? hasActiveByokKey
+          : true,
       cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
     });
-    const res = await fetch('/api/ai-video/voice', {
-      method: 'POST',
-      headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
+    let audioDataUrl = '';
+    if (route.clientMode === 'android' && route.voiceProvider !== 'gemini') {
+      const wav = synthesizeAndroidLocalSpeechWav({
         text: sc.narration || sc.visualTitle,
         voiceName,
-        style: voiceStyle,
-        language,
-        clientMode: route.clientMode,
-        voiceProvider: route.voiceProvider,
-      }),
-      signal,
-    });
-    const data = await readApiJson<{
-      audioDataUrl?: string;
-      tokenUsage?: { totalTokens?: number };
-    }>(res, t('ai.ttsFail'));
-    if (!data.audioDataUrl) {
-      throw new Error(t('ai.ttsFail'));
+      });
+      audioDataUrl = wav.audioDataUrl;
+    } else {
+      const res = await fetch('/api/ai-video/voice', {
+        method: 'POST',
+        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          text: sc.narration || sc.visualTitle,
+          voiceName,
+          style: voiceStyle,
+          language,
+          clientMode: route.clientMode,
+          voiceProvider: route.voiceProvider,
+        }),
+        signal,
+      });
+      const data = await readApiJson<{
+        audioDataUrl?: string;
+        tokenUsage?: { totalTokens?: number };
+      }>(res, t('ai.ttsFail'));
+      if (!data.audioDataUrl) {
+        throw new Error(t('ai.ttsFail'));
+      }
+      if (isRunningDesktop && data.tokenUsage) {
+        fetchDesktopCloudConfig().then(setDesktopCloudConfig).catch(() => {});
+      }
+      audioDataUrl = data.audioDataUrl;
     }
-    if (isRunningDesktop && data.tokenUsage) {
-      fetchDesktopCloudConfig().then(setDesktopCloudConfig).catch(() => {});
-    }
-    const resp = await fetch(data.audioDataUrl, { signal });
+    const resp = await fetch(audioDataUrl, { signal });
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const durationSec = await measureAudioDuration(url, sc.durationSec);
@@ -1734,13 +1816,18 @@ export function AiVideoView({
 
       const route = resolveVideoAiExecution({
         isRunningDesktop,
+        isRunningAndroid,
         runtime: localStatus,
         requestedScriptEngine: aiProvider,
         requestedVoiceEngine: voiceProvider,
-        hasActiveCloudKey: isRunningDesktop ? hasActiveDesktopUserKey : true,
+        hasActiveCloudKey: isRunningDesktop
+          ? hasActiveDesktopUserKey
+          : isRunningAndroid
+            ? hasActiveByokKey
+            : true,
         cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
       });
-      const concurrency = route.voiceProvider === 'gemini' ? 1 : 3;
+      const concurrency = route.voiceProvider === 'gemini' ? 1 : isRunningAndroid ? 2 : 3;
       let cursor = 0;
       const runWorker = async () => {
         while (!ctrl.signal.aborted) {
@@ -1984,7 +2071,25 @@ export function AiVideoView({
     if (micSceneIdx !== null) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      const preferredAudioMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+      const supportedAudioMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? preferredAudioMimes.find((m) => {
+              try {
+                return MediaRecorder.isTypeSupported(m);
+              } catch {
+                return false;
+              }
+            })
+          : undefined;
+      let recorder: MediaRecorder;
+      try {
+        recorder = supportedAudioMime
+          ? new MediaRecorder(stream, { mimeType: supportedAudioMime })
+          : new MediaRecorder(stream);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) chunks.push(e.data);
@@ -2107,14 +2212,27 @@ export function AiVideoView({
     setStatusText(t('nle.splitDoneScene', { num: segIdx + 1 }));
   };
 
+  const effectiveFullscreen = isFullscreen || isPreviewFsFallback;
+  const effectiveWorkspaceFullscreen = isWorkspaceFullscreen || isWorkspaceFsFallback;
+
   useEffect(() => {
     const syncFullscreen = () => {
       const fsEl = document.fullscreenElement;
       setIsFullscreen(Boolean(fsEl && fsEl === previewContainerRef.current));
       setIsWorkspaceFullscreen(Boolean(fsEl && fsEl === workspaceRef.current));
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsPreviewFsFallback(false);
+        setIsWorkspaceFsFallback(false);
+      }
+    };
     document.addEventListener('fullscreenchange', syncFullscreen);
-    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   useEffect(() => {
@@ -2131,32 +2249,52 @@ export function AiVideoView({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [effectiveFullscreen, effectiveWorkspaceFullscreen]);
 
   const handleToggleFullscreen = async () => {
     const el = previewContainerRef.current;
     if (!el) return;
+    if (isPreviewFsFallback) {
+      setIsPreviewFsFallback(false);
+      return;
+    }
     try {
       if (document.fullscreenElement === el) {
         await document.exitFullscreen();
-      } else {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        if (el.requestFullscreen) await el.requestFullscreen();
+        return;
       }
-    } catch {}
+      if (document.fullscreenElement) await document.exitFullscreen();
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+        return;
+      }
+    } catch {
+      // Android WebView / iFrame fallback to CSS viewport fullscreen
+    }
+    setIsPreviewFsFallback((prev) => !prev);
   };
 
   const handleToggleWorkspaceFullscreen = async () => {
     const el = workspaceRef.current;
     if (!el) return;
+    if (isWorkspaceFsFallback) {
+      setIsWorkspaceFsFallback(false);
+      return;
+    }
     try {
       if (document.fullscreenElement === el) {
         await document.exitFullscreen();
-      } else {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        if (el.requestFullscreen) await el.requestFullscreen();
+        return;
       }
-    } catch {}
+      if (document.fullscreenElement) await document.exitFullscreen();
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+        return;
+      }
+    } catch {
+      // Android WebView / iFrame fallback to CSS viewport fullscreen
+    }
+    setIsWorkspaceFsFallback((prev) => !prev);
   };
 
   const handleLeftRailClick = (tool: AiLeftRailTool) => {
@@ -2265,8 +2403,10 @@ export function AiVideoView({
       ref={workspaceRef}
       className={
         isWorkspaceFullscreen
-          ? 'bg-[#070c17] h-screen w-screen flex flex-col overflow-hidden'
-          : 'bg-[#070c17] border border-[#1a2b52] rounded-xl overflow-hidden flex flex-col lg:flex-1 lg:min-h-0'
+          ? 'bg-[#070c17] h-dvh w-screen flex flex-col overflow-hidden'
+          : isWorkspaceFsFallback
+            ? 'fixed inset-0 z-[70] bg-[#070c17] h-dvh w-screen flex flex-col overflow-hidden'
+            : 'bg-[#070c17] border border-[#1a2b52] rounded-xl overflow-hidden flex flex-col lg:flex-1 lg:min-h-0'
       }
     >
       {/* 1. TOP NLE WORKSPACE HEADER */}
@@ -2631,13 +2771,15 @@ export function AiVideoView({
           ref={previewContainerRef}
           className={
             isFullscreen
-              ? 'bg-[#03060d] flex flex-col items-center justify-between h-screen w-screen p-3 sm:p-4 relative overflow-hidden'
-              : 'bg-[#050912] flex flex-col items-center justify-between min-h-0 p-2 relative overflow-hidden'
+              ? 'bg-[#03060d] flex flex-col items-center justify-between h-dvh w-screen p-3 sm:p-4 relative overflow-hidden'
+              : isPreviewFsFallback
+                ? 'fixed inset-0 z-[75] bg-[#03060d] flex flex-col items-center justify-between h-dvh w-screen p-3 sm:p-4 relative overflow-hidden'
+                : 'bg-[#050912] flex flex-col items-center justify-between min-h-0 p-2 relative overflow-hidden'
           }
         >
           <div
             ref={canvasStageRef}
-            className="flex-1 w-full min-h-0 flex overflow-auto p-1"
+            className="flex-1 w-full min-h-[260px] h-[42dvh] lg:h-auto lg:min-h-0 flex overflow-auto p-1"
           >
             <div className="relative m-auto shrink-0 flex items-center justify-center">
               <canvas
@@ -2678,6 +2820,30 @@ export function AiVideoView({
                 <Download className="w-3 h-3" />
                 {t('ai.downloadMb', { mb: (finalVideo.sizeBytes / (1024 * 1024)).toFixed(1) })}
               </a>
+              {canNativeShareFiles() && (
+                <button
+                  type="button"
+                  disabled={sharingFinalVideo}
+                  onClick={async () => {
+                    setSharingFinalVideo(true);
+                    try {
+                      const finalSpec = getAiAspectRatioSpec(finalVideo.aspectRatio);
+                      await shareBlobWithNativeSheet({
+                        blob: finalVideo.blob,
+                        url: finalVideo.url,
+                        filename: `video-ai-${finalSpec.fileTag}.${finalVideo.ext}`,
+                        title: title || t('nav.aiVideo'),
+                      });
+                    } finally {
+                      setSharingFinalVideo(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#ff8224] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Share2 className="w-3 h-3" />
+                  {t('ai.shareVideoBtn')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2696,7 +2862,7 @@ export function AiVideoView({
             </div>
           )}
 
-          {isFullscreen && (
+          {effectiveFullscreen && (
             <div className="w-full max-w-2xl px-3 pt-1.5 shrink-0 flex items-center gap-2.5">
               <span className="font-mono tabular-nums text-[11px] text-[#dce6f7] shrink-0">
                 {formatClock(previewSec)}
@@ -3251,11 +3417,15 @@ export function AiVideoView({
                           ? hasActiveDesktopUserKey
                             ? t('ai.engineStatusCloud', { name: activeCloudPreset.shortLabel })
                             : t('ai.engineStatusLocalOpt')
-                          : hasActiveByokKey
-                            ? t('ai.engineStatusCloud', { name: byokConfig.activePreset.shortLabel })
-                            : webApiReady
-                              ? t('ai.engineStatusDefault')
-                              : t('ai.engineStatusNeedsKey')}
+                          : isRunningAndroid
+                            ? hasActiveByokKey
+                              ? t('ai.engineStatusCloud', { name: byokConfig.activePreset.shortLabel })
+                              : t('ai.engineStatusAndroidOpt')
+                            : hasActiveByokKey
+                              ? t('ai.engineStatusCloud', { name: byokConfig.activePreset.shortLabel })
+                              : webApiReady
+                                ? t('ai.engineStatusDefault')
+                                : t('ai.engineStatusNeedsKey')}
                       </span>
                       <button
                         type="button"
@@ -3268,8 +3438,9 @@ export function AiVideoView({
 
                     {showAiEngineSettings && (
                       <div className="pt-2 border-t border-[#1e3159] space-y-2.5">
-                        {isRunningDesktop ? (
+                        {hasLocalAiRuntime ? (
                           <DesktopAiControlPanel
+                            isAndroid={isRunningAndroid}
                             localStatus={localStatus}
                             checkingLocal={checkingLocal}
                             aiProvider={aiProvider}
@@ -3302,7 +3473,7 @@ export function AiVideoView({
                           </div>
                         )}
 
-                        {isRunningDesktop && (
+                        {hasLocalAiRuntime && (
                           <HardwareMonitor
                             pipelineStage={activePipelineStage ?? (previewPlaying ? 'preview' : 'idle')}
                             pipelineStageLabel={
@@ -3316,11 +3487,14 @@ export function AiVideoView({
                             pipelineProgressPct={progressPct}
                             activeEngineLabel={(() => {
                               const resolved = resolveVideoAiExecution({
-                                isRunningDesktop: true,
+                                isRunningDesktop,
+                                isRunningAndroid,
                                 runtime: localStatus,
                                 requestedScriptEngine: aiProvider,
                                 requestedVoiceEngine: voiceProvider,
-                                hasActiveCloudKey: hasActiveDesktopUserKey,
+                                hasActiveCloudKey: isRunningDesktop
+                                  ? hasActiveDesktopUserKey
+                                  : hasActiveByokKey,
                                 cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
                               });
                               if (resolved.scriptProvider === 'gemini') {
@@ -3332,7 +3506,7 @@ export function AiVideoView({
                               return t('ai.monEngineAutoDesktop');
                             })()}
                             activeModelLabel={
-                              hasActiveDesktopUserKey && aiProvider === 'local_auto'
+                              (isRunningDesktop ? hasActiveDesktopUserKey : hasActiveByokKey) && aiProvider === 'local_auto'
                                 ? desktopCloudConfig?.model || byokConfig.prefs.model || activeCloudPreset.defaultModel
                                 : localModel || localStatus?.ollama.models[0] || ''
                             }
@@ -3342,9 +3516,9 @@ export function AiVideoView({
                             transitionStyle={transitionStyle}
                             exportFormat={exportFormat}
                             ramCapPct={localStatus?.resourcePolicy?.ramCapPct || 85}
-                            activeTierId={localStatus?.resourcePolicy?.selectedTierId || 'tier_optimal_16g_4g'}
+                            activeTierId={localStatus?.resourcePolicy?.selectedTierId || (isRunningAndroid ? 'tier_instant_builtin' : 'tier_optimal_16g_4g')}
                             aspectRatio={aspectRatio}
-                            isDesktop={true}
+                            isDesktop={hasLocalAiRuntime}
                             onOpenTierSelector={() => setDesktopTierModalTick((v) => v + 1)}
                           />
                         )}
@@ -3352,7 +3526,7 @@ export function AiVideoView({
                     )}
                   </div>
 
-                  {!isRunningDesktop && (
+                  {!hasLocalAiRuntime && (
                     <LocalAiTierModal
                       open={webTierModalOpen}
                       onClose={() => setWebTierModalOpen(false)}

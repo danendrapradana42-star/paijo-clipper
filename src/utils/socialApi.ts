@@ -1,4 +1,8 @@
-import { getByokFetchHeaders } from './byokStore';
+import { getByokFetchHeaders, getByokStateSnapshot } from './byokStore';
+import {
+  generateAndroidLocalSocialCaptions,
+  isAndroidLocalRuntime,
+} from './androidLocalAi';
 import type {
   AiCaptionTone,
   BatchClipPostItem,
@@ -245,18 +249,32 @@ export async function generateBulkSocialCaptionsApi(params: {
   engineUsed: string;
 }> {
   const clientMode = isDesktopEnv() ? 'desktop' : 'web';
-  const res = await fetch('/api/social/generate-captions', {
-    method: 'POST',
-    credentials: 'include',
-    headers: getByokFetchHeaders(
-      getSocialHeaders({ 'Content-Type': 'application/json' })
-    ),
-    body: JSON.stringify({
-      ...params,
-      clientMode,
-    }),
-  });
-  return readJsonSafe(res, 'Gagal membuat caption AI massal.');
+  const snap = getByokStateSnapshot();
+  const hasUserByok = Boolean(snap.apiKey.trim() && snap.prefs.provider !== 'server_default');
+
+  if (isAndroidLocalRuntime() && !hasUserByok) {
+    return generateAndroidLocalSocialCaptions(params);
+  }
+
+  try {
+    const res = await fetch('/api/social/generate-captions', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getByokFetchHeaders(
+        getSocialHeaders({ 'Content-Type': 'application/json' })
+      ),
+      body: JSON.stringify({
+        ...params,
+        clientMode,
+      }),
+    });
+    return await readJsonSafe(res, 'Gagal membuat caption AI massal.');
+  } catch (err) {
+    if (isAndroidLocalRuntime()) {
+      return generateAndroidLocalSocialCaptions(params);
+    }
+    throw err;
+  }
 }
 
 async function resolveClipBlob(item: BatchClipPostItem): Promise<Blob> {

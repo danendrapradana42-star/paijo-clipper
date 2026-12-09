@@ -14,6 +14,7 @@ import type {
   HookOverlaySettings,
 } from '../types/clipper';
 import { drawCaption, drawHookOverlay } from './canvasRenderer';
+import { acquireMobileWakeLock, isAndroidDevice } from './mobilePlatform';
 import { supportedExportMime } from './videoExporter';
 import type { LocalAiTierId } from './localAiEngine';
 import {
@@ -947,7 +948,17 @@ async function renderAiVideoMediaRecorder(params: {
     dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
   }
 
-  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5_000_000 });
+  let recorder: MediaRecorder;
+  const targetBps = isAndroidDevice() ? 3_800_000 : 5_000_000;
+  try {
+    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: targetBps });
+  } catch {
+    try {
+      recorder = new MediaRecorder(stream, { mimeType: mime });
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
+  }
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
@@ -955,6 +966,7 @@ async function renderAiVideoMediaRecorder(params: {
 
   const startedAt = performance.now();
   const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+  const releaseWakeLock = await acquireMobileWakeLock();
 
   return new Promise((resolve, reject) => {
     let active = true;
@@ -962,6 +974,7 @@ async function renderAiVideoMediaRecorder(params: {
 
     const cleanup = () => {
       active = false;
+      releaseWakeLock();
       clearInterval(intervalId);
       signal.removeEventListener('abort', handleAbort);
       stream.getTracks().forEach((t) => {

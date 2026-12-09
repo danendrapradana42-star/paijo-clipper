@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Settings2,
   ShieldCheck,
+  Smartphone,
   Square,
   Terminal,
 } from 'lucide-react';
@@ -24,7 +25,14 @@ import {
   type DesktopArtifactInfo,
 } from '../utils/desktopDownloader';
 import { subscribePublishedReleases, type AppReleaseDoc } from '../utils/firestoreSync';
+import {
+  getConfiguredAndroidServerOrigin,
+  isCapacitorNativePlatform,
+  setConfiguredAndroidServerOrigin,
+} from '../utils/apiBridge';
+import { isAndroidDevice } from '../utils/mobilePlatform';
 import { DesktopAddonsCard } from './DesktopAddonsCard';
+import { PWAInstallButton } from './PWAControls';
 import { CLIENT_APP_VERSION } from './UpdatesView';
 
 type DesktopArtifact = DesktopArtifactInfo & {
@@ -43,6 +51,7 @@ interface DesktopInfoResponse {
 interface CustomExeLinks {
   setupUrl: string;
   portableUrl: string;
+  apkUrl: string;
 }
 
 interface DesktopDownloadViewProps {
@@ -88,17 +97,18 @@ function loadSavedGithubRepo(): string {
 }
 
 function loadSavedCustomLinks(): CustomExeLinks {
-  if (typeof window === 'undefined') return { setupUrl: '', portableUrl: '' };
+  if (typeof window === 'undefined') return { setupUrl: '', portableUrl: '', apkUrl: '' };
   try {
     const raw = localStorage.getItem(CUSTOM_LINKS_STORAGE_KEY);
-    if (!raw) return { setupUrl: '', portableUrl: '' };
+    if (!raw) return { setupUrl: '', portableUrl: '', apkUrl: '' };
     const parsed = JSON.parse(raw) as Partial<CustomExeLinks>;
     return {
       setupUrl: typeof parsed.setupUrl === 'string' ? parsed.setupUrl.trim() : '',
       portableUrl: typeof parsed.portableUrl === 'string' ? parsed.portableUrl.trim() : '',
+      apkUrl: typeof parsed.apkUrl === 'string' ? parsed.apkUrl.trim() : '',
     };
   } catch {
-    return { setupUrl: '', portableUrl: '' };
+    return { setupUrl: '', portableUrl: '', apkUrl: '' };
   }
 }
 
@@ -106,7 +116,7 @@ function extractFilenameFromUrl(url: string, fallback: string): string {
   try {
     const u = new URL(url);
     const base = decodeURIComponent(u.pathname.split('/').pop() || '');
-    if (/\.exe$/i.test(base)) return base;
+    if (/\.(exe|apk)$/i.test(base)) return base;
   } catch {
     // fallback
   }
@@ -142,6 +152,14 @@ async function fetchGithubReleasesBrowserFallback(
         /\.exe$/i.test(a.name) &&
         !/uninstaller/i.test(a.name)
     );
+    const validApk =
+      assets.find(
+        (a) =>
+          a.name &&
+          a.browser_download_url &&
+          /\.apk$/i.test(a.name) &&
+          !/unsigned/i.test(a.name)
+      ) || assets.find((a) => a.name && a.browser_download_url && /\.apk$/i.test(a.name));
     const portable = valid.find((a) => /portable/i.test(a.name || ''));
     const setup =
       valid.find((a) => /setup/i.test(a.name || '') && !/portable/i.test(a.name || '')) ||
@@ -170,6 +188,19 @@ async function fetchGithubReleasesBrowserFallback(
         sizeBytes: Number(portable.size) || 0,
         downloadUrl: portable.browser_download_url,
         updatedAtMs: Date.parse(portable.updated_at || rel.published_at || '') || Date.now(),
+        available: true,
+      });
+    }
+    if (validApk?.name && validApk.browser_download_url) {
+      out.push({
+        id: 'android-apk',
+        kind: 'android_apk',
+        source: 'github',
+        version: ver,
+        filename: validApk.name,
+        sizeBytes: Number(validApk.size) || 0,
+        downloadUrl: validApk.browser_download_url,
+        updatedAtMs: Date.parse(validApk.updated_at || rel.published_at || '') || Date.now(),
         available: true,
       });
     }
@@ -231,11 +262,15 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
   const [portableUrlDraft, setPortableUrlDraft] = useState<string>(
     () => loadSavedCustomLinks().portableUrl
   );
+  const [apkUrlDraft, setApkUrlDraft] = useState<string>(() => loadSavedCustomLinks().apkUrl);
+  const [serverOriginDraft, setServerOriginDraft] = useState<string>(
+    () => getConfiguredAndroidServerOrigin()
+  );
   const [showLinkEditor, setShowLinkEditor] = useState(false);
   const [linkNotice, setLinkNotice] = useState('');
   const [linkWarning, setLinkWarning] = useState('');
 
-  // Verified chunked download state (prevents Cloud Run 32 MiB truncation / corrupt .exe)
+  // Verified chunked download state (prevents Cloud Run 32 MiB truncation / corrupt .exe/.apk)
   const downloadAbortRef = useRef<AbortController | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadedBytes, setDownloadedBytes] = useState(0);
@@ -246,6 +281,8 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
   const [downloadError, setDownloadError] = useState('');
 
   const isRunningDesktop = typeof window !== 'undefined' && Boolean(window.paijoDesktop?.isDesktop);
+  const isRunningNativeApk = isCapacitorNativePlatform();
+  const isMobileAndroid = isAndroidDevice();
 
   // Developer-only diagnostics & build instructions
   const [devUnlocked, setDevUnlocked] = useState<boolean>(() => {
@@ -406,20 +443,34 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
     );
   }, [cloudReleases]);
 
+  const cloudApkRelease = useMemo(() => {
+    return (
+      cloudReleases.find(
+        (rel) =>
+          rel.status === 'published' &&
+          Boolean(rel.packageUrl && /^https?:\/\//i.test(rel.packageUrl)) &&
+          /\.apk(\?|$)/i.test(rel.packageUrl)
+      ) || null
+    );
+  }, [cloudReleases]);
+
   const displayVersion = desktopInfo?.version || cloudDesktopRelease?.version || CLIENT_APP_VERSION;
 
-  // Merge server/GitHub artifacts with Firestore direct .exe & user custom URLs
-  const { setupArtifact, portableArtifact, hasLiveExe } = useMemo(() => {
+  // Merge server/GitHub artifacts with Firestore direct .exe/.apk & user custom URLs
+  const { setupArtifact, portableArtifact, apkArtifact, hasLiveExe } = useMemo(() => {
     const serverArtifacts = desktopInfo?.artifacts || [];
     let setup: DesktopArtifact | null =
       serverArtifacts.find((a) => a.kind === 'installer') || null;
     let portable: DesktopArtifact | null =
       serverArtifacts.find((a) => a.kind === 'portable') || null;
+    let apk: DesktopArtifact | null =
+      serverArtifacts.find((a) => a.kind === 'android_apk') || null;
 
     if (setup) setup = { ...setup, available: true };
     if (portable) portable = { ...portable, available: true };
+    if (apk) apk = { ...apk, available: true };
 
-    // Apply Firestore published direct .exe URL if needed
+    // Apply Firestore published direct .exe/.apk URL if needed
     const cloudUrl = cloudDesktopRelease?.packageUrl?.trim() || '';
     if (cloudUrl && /\.exe(\?|$)/i.test(cloudUrl)) {
       const isPortable = /portable/i.test(cloudUrl);
@@ -449,7 +500,22 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
       }
     }
 
-    // Apply user-saved direct .exe links from localStorage
+    const cloudApkUrl = cloudApkRelease?.packageUrl?.trim() || '';
+    if (!apk && cloudApkUrl && /\.apk(\?|$)/i.test(cloudApkUrl)) {
+      const ver = cloudApkRelease?.version || displayVersion;
+      apk = {
+        id: 'android-apk',
+        kind: 'android_apk',
+        source: 'firestore',
+        version: ver,
+        filename: extractFilenameFromUrl(cloudApkUrl, `Paijo-Clip-${ver}-Android.apk`),
+        sizeBytes: 0,
+        downloadUrl: cloudApkUrl,
+        available: true,
+      };
+    }
+
+    // Apply user-saved direct .exe/.apk links from localStorage
     if (!setup && customLinks.setupUrl && /^https?:\/\//i.test(customLinks.setupUrl)) {
       setup = {
         id: 'setup-exe',
@@ -482,9 +548,24 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
       };
     }
 
-    const anyLive = Boolean(setup?.available || portable?.available);
+    if (!apk && customLinks.apkUrl && /^https?:\/\//i.test(customLinks.apkUrl)) {
+      apk = {
+        id: 'android-apk',
+        kind: 'android_apk',
+        source: 'github',
+        version: displayVersion,
+        filename: extractFilenameFromUrl(
+          customLinks.apkUrl,
+          `Paijo-Clip-${displayVersion}-Android.apk`
+        ),
+        sizeBytes: 0,
+        downloadUrl: customLinks.apkUrl,
+        available: true,
+      };
+    }
 
-    // Always expose Setup & Portable download cards + endpoint links in Download menu
+    const anyLive = Boolean(setup?.available || portable?.available || apk?.available);
+
     const resolvedSetup: DesktopArtifact = setup || {
       id: 'setup-exe',
       kind: 'installer',
@@ -507,12 +588,24 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
       available: false,
     };
 
+    const resolvedApk: DesktopArtifact = apk || {
+      id: 'android-apk',
+      kind: 'android_apk',
+      source: 'local',
+      version: displayVersion,
+      filename: `Paijo-Clip-${displayVersion}-Android.apk`,
+      sizeBytes: 0,
+      downloadUrl: '/api/desktop/download/android-apk',
+      available: false,
+    };
+
     return {
       setupArtifact: resolvedSetup,
       portableArtifact: resolvedPortable,
+      apkArtifact: resolvedApk,
       hasLiveExe: anyLive,
     };
-  }, [desktopInfo, cloudDesktopRelease, customLinks, displayVersion]);
+  }, [desktopInfo, cloudDesktopRelease, cloudApkRelease, customLinks, displayVersion]);
 
   const primaryArtifact = setupArtifact.available
     ? setupArtifact
@@ -641,6 +734,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
 
     const nextSetupUrl = setupUrlDraft.trim();
     const nextPortableUrl = portableUrlDraft.trim();
+    const nextApkUrl = apkUrlDraft.trim();
     if (nextSetupUrl && !/^https?:\/\//i.test(nextSetupUrl)) {
       setLinkWarning(t('download.invalidSetupUrl'));
       return;
@@ -649,13 +743,21 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
       setLinkWarning(t('download.invalidPortableUrl'));
       return;
     }
+    if (nextApkUrl && !/^https?:\/\//i.test(nextApkUrl)) {
+      setLinkWarning(t('download.apkInvalidUrl'));
+      return;
+    }
 
     try {
       if (cleanRepo) localStorage.setItem(REPO_STORAGE_KEY, cleanRepo);
       else localStorage.removeItem(REPO_STORAGE_KEY);
 
-      const nextCustom: CustomExeLinks = { setupUrl: nextSetupUrl, portableUrl: nextPortableUrl };
-      if (nextSetupUrl || nextPortableUrl) {
+      const nextCustom: CustomExeLinks = {
+        setupUrl: nextSetupUrl,
+        portableUrl: nextPortableUrl,
+        apkUrl: nextApkUrl,
+      };
+      if (nextSetupUrl || nextPortableUrl || nextApkUrl) {
         localStorage.setItem(CUSTOM_LINKS_STORAGE_KEY, JSON.stringify(nextCustom));
       } else {
         localStorage.removeItem(CUSTOM_LINKS_STORAGE_KEY);
@@ -675,7 +777,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
         t('download.linksLoaded', { count: loaded.artifacts.length, version: loaded.version })
       );
       setShowLinkEditor(false);
-    } else if (nextSetupUrl || nextPortableUrl) {
+    } else if (nextSetupUrl || nextPortableUrl || nextApkUrl) {
       setLinkNotice(t('download.linksSaved'));
       setShowLinkEditor(false);
     } else if (cleanRepo) {
@@ -689,7 +791,8 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
     setRepoInput(AUTO_GITHUB_REPO);
     setSetupUrlDraft('');
     setPortableUrlDraft('');
-    setCustomLinks({ setupUrl: '', portableUrl: '' });
+    setApkUrlDraft('');
+    setCustomLinks({ setupUrl: '', portableUrl: '', apkUrl: '' });
     setLinkNotice('');
     setLinkWarning('');
     try {
@@ -701,7 +804,23 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
     setRefreshing(false);
   };
 
+  const handleSaveAndroidServerOrigin = () => {
+    const clean = setConfiguredAndroidServerOrigin(serverOriginDraft);
+    setServerOriginDraft(clean);
+    setLinkWarning('');
+    setLinkNotice(
+      clean
+        ? t('download.apkServerSaved', { origin: clean })
+        : t('download.apkServerCleared')
+    );
+  };
+
   const formatDownloadBtnLabel = (artifact: DesktopArtifact) => {
+    if (artifact.kind === 'android_apk') {
+      return artifact.available && artifact.sizeBytes > 0
+        ? t('download.apkBtnSize', { size: formatFileSize(artifact.sizeBytes) })
+        : t('download.apkDownloadBtn');
+    }
     if (!artifact.available) {
       return artifact.kind === 'installer'
         ? t('download.btnSetup')
@@ -841,6 +960,100 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
           </div>
           <DesktopAddonsCard />
         </div>
+      )}
+
+      {/* Dedicated Android Native App (.apk) & On-Device Local AI Section */}
+      {!isRunningDesktop && (
+        <section
+          className={`bg-[#101d3d] rounded-xl p-5 space-y-4 border ${
+            isMobileAndroid || isRunningNativeApk
+              ? 'border-[#c7ff55]/65'
+              : 'border-[#2a4173]'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1.5 min-w-0 flex-1">
+              <div className="inline-flex items-center gap-2 text-xs font-bold text-[#c7ff55]">
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>
+                  {isRunningNativeApk
+                    ? t('download.apkRunningBadge')
+                    : t('download.apkBadge')}
+                </span>
+              </div>
+              <h2 className="text-base sm:text-lg font-extrabold text-white">
+                {t('download.apkTitle')}
+              </h2>
+              <p className="text-xs text-[#b8c7e3] leading-relaxed">
+                {t('download.apkDesc')}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#93a7cc] pt-0.5">
+                <span className="text-[#dce6f7]">{apkArtifact.filename}</span>
+                {apkArtifact.sizeBytes > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#c7ff55] font-semibold">
+                      {formatFileSize(apkArtifact.sizeBytes)}
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>{t('download.apkStatusSpecs')}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleCopyLink('card-apk', apkArtifact.downloadUrl)}
+                className="px-3 py-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-[#e4ecfa] inline-flex items-center gap-1.5 cursor-pointer"
+                aria-label={t('download.copyLinkAria')}
+              >
+                {copiedId === 'card-apk' ? (
+                  <Check className="w-4 h-4 text-[#c7ff55]" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+              </button>
+              {renderArtifactButton(apkArtifact, isMobileAndroid || apkArtifact.available)}
+              {!isRunningNativeApk && isMobileAndroid && <PWAInstallButton compact />}
+            </div>
+          </div>
+
+          {!apkArtifact.available && (
+            <div className="bg-[#0a1329] border border-[#1e3159] rounded-lg px-3.5 py-2.5 text-[11px] text-[#93a7cc] flex flex-wrap items-center justify-between gap-2">
+              <span>{t('download.apkCiHint')}</span>
+              <code className="font-mono text-[#c7ff55]">
+                npm run android:sync &amp;&amp; ./gradlew assembleRelease
+              </code>
+            </div>
+          )}
+
+          {(isRunningNativeApk || isMobileAndroid) && (
+            <div className="bg-[#0a1329] border border-[#1e3159] rounded-lg p-3.5 space-y-2">
+              <div className="text-xs font-bold text-white">{t('download.apkServerTitle')}</div>
+              <p className="text-[11px] text-[#93a7cc] leading-relaxed">
+                {t('download.apkServerDesc')}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  value={serverOriginDraft}
+                  onChange={(e) => setServerOriginDraft(e.target.value)}
+                  placeholder="https://paijo-clip.example.com"
+                  className="flex-1 min-w-[200px] bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveAndroidServerOrigin}
+                  className="px-3.5 py-2 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-bold text-white cursor-pointer"
+                >
+                  {t('download.apkServerSaveBtn')}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {/* Link Configuration Feedback Banner */}
@@ -1165,7 +1378,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                 )}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="space-y-1">
                   <label className="block text-[11px] font-semibold text-[#b8c7e3]">
                     {t('download.ghRepoLabel')}
@@ -1175,6 +1388,18 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
                     placeholder={t('download.ghRepoPh')}
+                    className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-[#b8c7e3]">
+                    {t('download.apkUrlLabel')}
+                  </label>
+                  <input
+                    type="url"
+                    value={apkUrlDraft}
+                    onChange={(e) => setApkUrlDraft(e.target.value)}
+                    placeholder="https://github.com/.../Paijo-Clip-Android.apk"
                     className="w-full bg-[#070e20] text-white font-mono border border-[#2a4173] rounded-lg px-3 py-2 text-xs focus:border-[#ff6b00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff8224]"
                   />
                 </div>
@@ -1231,7 +1456,7 @@ export function DesktopDownloadView({ onBackHome, onOpenUpdates }: DesktopDownlo
                     <span>{t('download.buildCmdLabel')}</span>
                   </div>
                   <pre className="text-xs font-mono text-[#c7ff55] overflow-x-auto">
-                    npm install && npm run dist:win:bundled
+                    {`npm install && npm run dist:win:bundled\nnpm run dist:android:apk`}
                   </pre>
                   <p className="text-[11px] text-[#93a7cc]">
                     {desktopInfo?.githubConfigured

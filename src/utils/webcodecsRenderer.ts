@@ -14,6 +14,7 @@ import {
   renderTimelineFrame,
   type TimelineSegment,
 } from './aiPipeline';
+import { acquireMobileWakeLock, isAndroidDevice } from './mobilePlatform';
 
 export function isWebCodecsRenderSupported(): boolean {
   return (
@@ -163,6 +164,7 @@ async function pickSupportedVideoConfig(
   muxerCodec: string;
   audioCodec: 'mp4a.40.2' | 'opus';
   muxerAudioCodec: string;
+  bitrate: number;
 } | null> {
   const candidates =
     format === 'mp4'
@@ -213,13 +215,14 @@ async function pickSupportedVideoConfig(
           },
         ];
 
+  const targetBitrate = isAndroidDevice() ? 3_800_000 : 5_000_000;
   for (const cand of candidates) {
     try {
       const vSupport = await VideoEncoder.isConfigSupported({
         codec: cand.encoderCodec,
         width,
         height,
-        bitrate: 5_000_000,
+        bitrate: targetBitrate,
         framerate: fps,
       });
       if (!vSupport.supported) continue;
@@ -231,7 +234,7 @@ async function pickSupportedVideoConfig(
         bitrate: 128_000,
       });
       if (!aSupport.supported) continue;
-      return cand;
+      return { ...cand, bitrate: targetBitrate };
     } catch {
       // try next codec tuple
     }
@@ -287,7 +290,8 @@ export async function renderAiVideoWebCodecs(params: {
     throw new Error(tActive('utils.webcodecsUnsupported'));
   }
 
-  const fps = 30;
+  const isAndroid = isAndroidDevice();
+  const fps = isAndroid ? 24 : 30;
   const spec = getAiAspectRatioSpec(aspectRatio);
   const W = spec.width;
   const H = spec.height;
@@ -374,7 +378,7 @@ export async function renderAiVideoWebCodecs(params: {
     codec: codecCfg.encoderCodec,
     width: W,
     height: H,
-    bitrate: 5_000_000,
+    bitrate: isAndroid ? Math.min(codecCfg.bitrate, 3_600_000) : codecCfg.bitrate,
     framerate: fps,
   });
 
@@ -385,9 +389,11 @@ export async function renderAiVideoWebCodecs(params: {
     bitrate: 128_000,
   });
 
+  const releaseWakeLock = await acquireMobileWakeLock();
   try {
     const totalFrames = Math.max(1, Math.ceil(totalSec * fps));
     const frameDurUs = Math.round(1_000_000 / fps);
+    const maxQueueSize = isAndroid ? 4 : 8;
     let lastProgressAt = 0;
 
     for (let f = 0; f < totalFrames; f++) {
@@ -413,9 +419,9 @@ export async function renderAiVideoWebCodecs(params: {
       videoEncoder.encode(vf, { keyFrame: f % (fps * 2) === 0 });
       vf.close();
 
-      while (videoEncoder.encodeQueueSize > 8) {
+      while (videoEncoder.encodeQueueSize > maxQueueSize) {
         if (signal.aborted) throw new Error(tActive('utils.pipeRenderCancelled'));
-        await new Promise((r) => setTimeout(r, 1));
+        await new Promise((r) => setTimeout(r, isAndroid ? 2 : 1));
       }
 
       const now = performance.now();
@@ -456,6 +462,7 @@ export async function renderAiVideoWebCodecs(params: {
       engineUsed: 'webcodecs_turbo',
     };
   } finally {
+    releaseWakeLock();
     try {
       if (videoEncoder.state !== 'closed') videoEncoder.close();
     } catch {}

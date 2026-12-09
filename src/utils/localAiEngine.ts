@@ -2,6 +2,11 @@ import { readApiJson } from './safeApiJson';
 import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
 import { tActive } from '../i18n/translations';
 import type { CloudAiProviderId } from '../types/clipper';
+import {
+  buildAndroidLocalRuntimeReport,
+  isAndroidLocalRuntime,
+  loadAndroidLocalPrefs,
+} from './androidLocalAi';
 
 export type ScriptEngineId =
   | 'local_auto'
@@ -243,6 +248,8 @@ export type LocalStatusPayload = {
 
 export type LocalAiRuntimeReport = LocalStatusPayload & {
   isDesktop: boolean;
+  isAndroid?: boolean;
+  runtimeKind?: 'desktop' | 'android' | 'web';
   executionMode: 'local' | 'cloud';
   checkedAt: number;
   binaries: LocalSystemBinaries;
@@ -253,7 +260,7 @@ export type LocalAiRuntimeReport = LocalStatusPayload & {
 };
 
 export interface VideoAiExecutionDecision {
-  clientMode: 'desktop' | 'web';
+  clientMode: 'desktop' | 'android' | 'web';
   useLocalProcess: boolean;
   scriptProvider: ScriptEngineId;
   voiceProvider: VoiceEngineId;
@@ -366,13 +373,15 @@ export async function detectLocalAiRuntime(options?: {
   cacheTtlMs?: number;
 }): Promise<LocalAiRuntimeReport> {
   const isDesktop = isDesktopRuntime();
+  const isAndroid = !isDesktop && isAndroidLocalRuntime();
   const savedPrefs = loadLocalBinaryPrefs();
-  const endpoint = String(options?.endpoint || '').trim();
+  const androidPrefs = isAndroid ? loadAndroidLocalPrefs() : null;
+  const endpoint = String(options?.endpoint || androidPrefs?.localEndpoint || '').trim();
   const ffmpegPath = String(options?.ffmpegPath ?? savedPrefs.ffmpegPath ?? '').trim();
   const whisperPath = String(options?.whisperPath ?? savedPrefs.whisperPath ?? '').trim();
   const forceRefresh = Boolean(options?.forceRefresh);
   const ttlMs = Math.max(2_000, options?.cacheTtlMs ?? 20_000);
-  const cacheKey = `${isDesktop ? 'desktop' : 'web'}|${endpoint}|${ffmpegPath}|${whisperPath}`;
+  const cacheKey = `${isDesktop ? 'desktop' : isAndroid ? 'android' : 'web'}|${endpoint}|${ffmpegPath}|${whisperPath}`;
 
   if (!forceRefresh && runtimeCache && runtimeCache.key === cacheKey && runtimeCache.expiresAt > Date.now()) {
     return runtimeCache.report;
@@ -381,16 +390,27 @@ export async function detectLocalAiRuntime(options?: {
   if (!isDesktop) {
     let cloudAvailable = false;
     try {
-      const res = await fetch('/api/health');
-      const health = await readApiJson<{ aiConfigured?: boolean }>(
-        res,
-        tActive('utils.localErrHealth')
-      );
-      cloudAvailable = Boolean(health.aiConfigured);
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 1800);
+      try {
+        const res = await fetch('/api/health', { signal: ctrl.signal });
+        const health = await readApiJson<{ aiConfigured?: boolean }>(
+          res,
+          tActive('utils.localErrHealth')
+        );
+        cloudAvailable = Boolean(health.aiConfigured);
+      } finally {
+        window.clearTimeout(timer);
+      }
     } catch {
       cloudAvailable = false;
     }
-    const report = buildCloudOnlyReport(cloudAvailable);
+    const report = isAndroid
+      ? await buildAndroidLocalRuntimeReport({
+          endpoint: endpoint || undefined,
+          cloudGeminiAvailable: cloudAvailable,
+        })
+      : buildCloudOnlyReport(cloudAvailable);
     runtimeCache = { key: cacheKey, expiresAt: Date.now() + ttlMs, report };
     return report;
   }
@@ -485,6 +505,7 @@ function emitDesktopCloudUpdated(summary: DesktopCloudConfigSummary): void {
  */
 export function resolveVideoAiExecution(params: {
   isRunningDesktop?: boolean;
+  isRunningAndroid?: boolean;
   runtime?: LocalAiRuntimeReport | null;
   requestedScriptEngine?: ScriptEngineId;
   requestedVoiceEngine?: VoiceEngineId;
@@ -492,7 +513,8 @@ export function resolveVideoAiExecution(params: {
   cloudProviderSupportsTts?: boolean;
 }): VideoAiExecutionDecision {
   const desktop = params.isRunningDesktop ?? isDesktopRuntime();
-  if (!desktop) {
+  const android = !desktop && (params.isRunningAndroid ?? isAndroidLocalRuntime());
+  if (!desktop && !android) {
     return {
       clientMode: 'web',
       useLocalProcess: false,
@@ -507,12 +529,14 @@ export function resolveVideoAiExecution(params: {
   const hasKey = Boolean(params.hasActiveCloudKey);
   const ttsSupported = params.cloudProviderSupportsTts !== false;
 
-  const recommendedLocalScript: ScriptEngineId = runtime?.recommendedScriptEngine || 'local_auto';
-  const recommendedLocalVoice: VoiceEngineId = runtime?.recommendedVoiceEngine || 'local_auto';
+  const recommendedLocalScript: ScriptEngineId =
+    runtime?.recommendedScriptEngine || (android ? 'local_builtin' : 'local_auto');
+  const recommendedLocalVoice: VoiceEngineId =
+    runtime?.recommendedVoiceEngine || (android ? 'local_cadence' : 'local_auto');
 
   let scriptProvider: ScriptEngineId = reqScript;
   if (!hasKey) {
-    // No API key set on Desktop: keep script on optimal local AI even if previously left on 'gemini'
+    // No API key set on Desktop or Android: keep script on optimal local AI even if previously left on 'gemini'
     if (reqScript === 'local_auto' || reqScript === 'gemini') {
       scriptProvider = recommendedLocalScript;
     }
@@ -525,7 +549,7 @@ export function resolveVideoAiExecution(params: {
 
   let voiceProvider: VoiceEngineId = reqVoice;
   if (!hasKey) {
-    // No API key set on Desktop: keep voice on optimal local speech engine
+    // No API key set on Desktop or Android: keep voice on optimal local speech engine
     if (reqVoice === 'local_auto' || reqVoice === 'gemini') {
       voiceProvider = recommendedLocalVoice;
     }
@@ -537,7 +561,7 @@ export function resolveVideoAiExecution(params: {
   }
 
   return {
-    clientMode: 'desktop',
+    clientMode: desktop ? 'desktop' : 'android',
     useLocalProcess: scriptProvider !== 'gemini' || voiceProvider !== 'gemini',
     scriptProvider,
     voiceProvider,

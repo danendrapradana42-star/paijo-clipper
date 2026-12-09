@@ -12,7 +12,7 @@ import type {
   SubtitleCue,
   WatermarkSettings,
 } from '../types/clipper';
-import { getExportDimensions } from './aiPipeline';
+import { acquireMobileWakeLock, getMobileSafeExportDimensions } from './mobilePlatform';
 import { createMotionState, drawVideoFrame, updateMotionFocus } from './canvasRenderer';
 import { resolveClipTimelineSegments, totalTimelineDuration } from './clipTimeline';
 import { formatClock } from './subtitles';
@@ -256,7 +256,7 @@ export async function exportSingleClip(params: {
 
   if (signal.aborted) throw new Error(tActive('utils.exportAborted'));
 
-  const dims = getExportDimensions(aspectRatio, exportResolution);
+  const dims = getMobileSafeExportDimensions(aspectRatio, exportResolution);
   const exportCanvas = document.createElement('canvas');
   exportCanvas.width = dims.width;
   exportCanvas.height = dims.height;
@@ -338,11 +338,22 @@ export async function exportSingleClip(params: {
     }
   }
 
+  const releaseWakeLock = await acquireMobileWakeLock();
+
   const chunks: BlobPart[] = [];
-  const recorder = new MediaRecorder(stream, {
-    mimeType: mime,
-    videoBitsPerSecond: dims.bitrate,
-  });
+  let recorder: MediaRecorder;
+  try {
+    recorder = new MediaRecorder(stream, {
+      mimeType: mime,
+      videoBitsPerSecond: dims.bitrate,
+    });
+  } catch {
+    try {
+      recorder = new MediaRecorder(stream, { mimeType: mime });
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
+  }
 
   return new Promise<ExportSingleClipResult>((resolve, reject) => {
     let active = true;
@@ -356,6 +367,7 @@ export async function exportSingleClip(params: {
 
     const cleanup = () => {
       active = false;
+      releaseWakeLock();
       cancelAnimationFrame(rafId);
       clearInterval(intervalId);
       clearTimeout(watchdogTimer);

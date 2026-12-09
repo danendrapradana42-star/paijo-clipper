@@ -114,6 +114,12 @@ import {
   fetchDesktopCloudConfig,
   type DesktopCloudConfigSummary,
 } from './utils/localAiEngine';
+import {
+  findAndroidLocalHighlights,
+  isAndroidLocalRuntime,
+  rewriteAndroidLocalHook,
+  translateAndroidLocalSubtitles,
+} from './utils/androidLocalAi';
 
 const PREFS_KEY = 'autoclipper.studio.prefs.v2';
 
@@ -190,6 +196,8 @@ export default function App() {
   const activeLinkJobIdRef = useRef<string | null>(null);
 
   const isRunningDesktop = typeof window !== 'undefined' && Boolean(window.paijoDesktop?.isDesktop);
+  const isRunningAndroid = !isRunningDesktop && isAndroidLocalRuntime();
+  const hasLocalAiRuntime = isRunningDesktop || isRunningAndroid;
 
   const [view, setView] = useState<AppView>('home');
   const [studioTab, setStudioTab] = useState<StudioTab>('clips');
@@ -1715,28 +1723,65 @@ export default function App() {
     );
     try {
       const audioSignals = buildAudioBurstSignals(cues, audioEnv);
-      const res = await fetch('/api/clips/highlights', {
-        method: 'POST',
-        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
+      let rawClips: unknown[] = [];
+
+      if (isRunningAndroid && !hasActiveUserApiKey) {
+        const localRes = await findAndroidLocalHighlights({
           cues,
           minDur,
           maxDur,
           limit: clipLimit,
           uiLocale: locale,
-          outputLanguage: highlightOutputLang,
-          clientMode: isRunningDesktop ? 'desktop' : 'web',
           focusPrompt: focusPrompt.trim() || undefined,
           compilationMode,
           heatmap: videoHeatmap.length > 0 ? videoHeatmap : undefined,
           audioSignals: audioSignals.length > 0 ? audioSignals : undefined,
-        }),
-      });
-      const data = await readApiJson<{ clips?: unknown[] }>(
-        res,
-        t('app.aiHighlightsFailed')
-      );
-      const rawClips = Array.isArray(data.clips) ? data.clips : [];
+        });
+        rawClips = Array.isArray(localRes.clips) ? localRes.clips : [];
+      } else {
+        try {
+          const res = await fetch('/api/clips/highlights', {
+            method: 'POST',
+            headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              cues,
+              minDur,
+              maxDur,
+              limit: clipLimit,
+              uiLocale: locale,
+              outputLanguage: highlightOutputLang,
+              clientMode: isRunningDesktop ? 'desktop' : 'web',
+              focusPrompt: focusPrompt.trim() || undefined,
+              compilationMode,
+              heatmap: videoHeatmap.length > 0 ? videoHeatmap : undefined,
+              audioSignals: audioSignals.length > 0 ? audioSignals : undefined,
+            }),
+          });
+          const data = await readApiJson<{ clips?: unknown[] }>(
+            res,
+            t('app.aiHighlightsFailed')
+          );
+          rawClips = Array.isArray(data.clips) ? data.clips : [];
+        } catch (fetchErr) {
+          if (isRunningAndroid) {
+            const localRes = await findAndroidLocalHighlights({
+              cues,
+              minDur,
+              maxDur,
+              limit: clipLimit,
+              uiLocale: locale,
+              focusPrompt: focusPrompt.trim() || undefined,
+              compilationMode,
+              heatmap: videoHeatmap.length > 0 ? videoHeatmap : undefined,
+              audioSignals: audioSignals.length > 0 ? audioSignals : undefined,
+            });
+            rawClips = Array.isArray(localRes.clips) ? localRes.clips : [];
+          } else {
+            throw fetchErr;
+          }
+        }
+      }
+
       if (!rawClips.length) {
         setStatusMessage(t('app.aiNoViralSegments'));
         return;
@@ -1920,22 +1965,45 @@ export default function App() {
 
     setStatusMessage(t('app.aiHookRewriting'));
     try {
-      const res = await fetch('/api/clips/rewrite-hook', {
-        method: 'POST',
-        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
+      let data: { title?: string; hook?: string } = {};
+      if (isRunningAndroid && !hasActiveUserApiKey) {
+        data = rewriteAndroidLocalHook({
           transcriptText,
           currentTitle: target.title,
-          focusPrompt: focusPrompt.trim() || undefined,
           uiLocale: locale,
-          clientMode: isRunningDesktop ? 'desktop' : 'web',
           variationIndex: nextVar,
-        }),
-      });
-      const data = await readApiJson<{ title?: string; hook?: string }>(
-        res,
-        t('app.aiHookFailed')
-      );
+        });
+      } else {
+        try {
+          const res = await fetch('/api/clips/rewrite-hook', {
+            method: 'POST',
+            headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              transcriptText,
+              currentTitle: target.title,
+              focusPrompt: focusPrompt.trim() || undefined,
+              uiLocale: locale,
+              clientMode: isRunningDesktop ? 'desktop' : 'web',
+              variationIndex: nextVar,
+            }),
+          });
+          data = await readApiJson<{ title?: string; hook?: string }>(
+            res,
+            t('app.aiHookFailed')
+          );
+        } catch (fetchErr) {
+          if (isRunningAndroid) {
+            data = rewriteAndroidLocalHook({
+              transcriptText,
+              currentTitle: target.title,
+              uiLocale: locale,
+              variationIndex: nextVar,
+            });
+          } else {
+            throw fetchErr;
+          }
+        }
+      }
       if (data.title) {
         pushHistoryCheckpoint();
         setClips((prev) =>
@@ -2119,20 +2187,41 @@ export default function App() {
     setTranslatingSubtitles(true);
     setStatusMessage(t('app.translatingSubs', { count: cues.length, lang: targetLanguage }));
     try {
-      const res = await fetch('/api/clips/translate-subtitles', {
-        method: 'POST',
-        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
+      let data: { cues?: SubtitleCue[] } = {};
+      if (isRunningAndroid && !hasActiveUserApiKey) {
+        data = translateAndroidLocalSubtitles({
           cues,
           targetLanguage,
           glossary: glossaryText,
-          clientMode: isRunningDesktop ? 'desktop' : 'web',
-        }),
-      });
-      const data = await readApiJson<{ cues?: SubtitleCue[] }>(
-        res,
-        t('app.translateSubsFailed')
-      );
+        });
+      } else {
+        try {
+          const res = await fetch('/api/clips/translate-subtitles', {
+            method: 'POST',
+            headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              cues,
+              targetLanguage,
+              glossary: glossaryText,
+              clientMode: isRunningDesktop ? 'desktop' : 'web',
+            }),
+          });
+          data = await readApiJson<{ cues?: SubtitleCue[] }>(
+            res,
+            t('app.translateSubsFailed')
+          );
+        } catch (fetchErr) {
+          if (isRunningAndroid) {
+            data = translateAndroidLocalSubtitles({
+              cues,
+              targetLanguage,
+              glossary: glossaryText,
+            });
+          } else {
+            throw fetchErr;
+          }
+        }
+      }
       const nextCues = Array.isArray(data.cues)
         ? cleanCues(
             data.cues.map((c) => ({
@@ -2790,7 +2879,7 @@ export default function App() {
     autopost: [t('nav.autoPost'), t('crumb.autoPostSub')],
     apikeys: [
       t('nav.apiKeys'),
-      isRunningDesktop
+      hasLocalAiRuntime
         ? hasActiveUserApiKey
           ? t('app.apiHeaderPlatform', { provider: activeApiProviderLabel })
           : t('app.apiHeaderLocalOptimal')
@@ -2807,8 +2896,8 @@ export default function App() {
   return (
     <ErrorBoundary>
       <div
-        className={`min-h-screen bg-[#070e20] text-[#f1f5fc] grid grid-cols-1 lg:grid-cols-[236px_minmax(0,1fr)] ${
-          isNleView ? 'lg:h-screen lg:overflow-hidden' : ''
+        className={`min-h-dvh bg-[#070e20] text-[#f1f5fc] grid grid-cols-1 lg:grid-cols-[236px_minmax(0,1fr)] ${
+          isNleView ? 'lg:h-dvh lg:overflow-hidden' : ''
         }`}
       >
         {/* Hidden shared media element for preview & export */}
@@ -2829,7 +2918,7 @@ export default function App() {
 
         {/* Sidebar Navigation */}
         <aside
-          className={`fixed lg:sticky top-0 left-0 h-screen w-[236px] bg-[#0a1329] border-r border-[#1e3159] flex flex-col p-3.5 z-50 transition-transform duration-200 ${
+          className={`fixed lg:sticky top-0 left-0 h-dvh w-[236px] bg-[#0a1329] border-r border-[#1e3159] flex flex-col p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] z-50 transition-transform duration-200 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           }`}
         >
@@ -2970,7 +3059,7 @@ export default function App() {
                 >
                   {hasActiveUserApiKey
                     ? activeApiProviderLabel
-                    : isRunningDesktop
+                    : hasLocalAiRuntime
                       ? t('app.localTag')
                       : t('app.optionalTag')}
                 </span>
@@ -2991,7 +3080,9 @@ export default function App() {
                 >
                   <MonitorDown className={`w-4 h-4 shrink-0 ${view === 'download' ? 'text-[#ff6b00]' : ''}`} />
                   <span className="truncate">{t('nav.downloadApp')}</span>
-                  <span className="ml-auto font-mono text-[11px] text-[#ff8224]">.exe</span>
+                  <span className="ml-auto font-mono text-[11px] text-[#ff8224]">
+                    {isRunningAndroid ? '.apk' : '.apk / .exe'}
+                  </span>
                 </button>
               )}
 
@@ -3041,7 +3132,7 @@ export default function App() {
         {/* Main Workspace */}
         <div className={`min-w-0 flex flex-col ${isNleView ? 'lg:min-h-0 lg:overflow-hidden' : ''}`}>
           {/* Streamlined Mobile Header (never crowds on 375px; Language & PWA live inside drawer) */}
-          <div className="lg:hidden flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-30">
+          <div className="lg:hidden flex items-center justify-between gap-2 px-3.5 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 border-b border-[#1e3159] bg-[#0a1329]/95 sticky top-0 z-30">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -3082,7 +3173,7 @@ export default function App() {
                 <span className="hidden sm:inline max-w-[78px] truncate">
                   {hasActiveUserApiKey
                     ? activeApiProviderLabel
-                    : isRunningDesktop
+                    : hasLocalAiRuntime
                       ? t('app.localAiShort')
                       : t('app.apiShort')}
                 </span>
@@ -3112,7 +3203,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  if (isRunningDesktop) {
+                  if (hasLocalAiRuntime) {
                     setView('apikeys');
                   } else {
                     setApiKeyModalOpen(true);
@@ -3127,7 +3218,7 @@ export default function App() {
                 <KeyRound className="w-3.5 h-3.5 text-[#ff8224]" />
                 {hasActiveUserApiKey
                   ? t('app.apiHeaderBadge', { provider: activeApiProviderLabel })
-                  : isRunningDesktop
+                  : hasLocalAiRuntime
                     ? t('app.localAiOptimalShort')
                     : t('app.apiKeyAiShort')}
               </button>

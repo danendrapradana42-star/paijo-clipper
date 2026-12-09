@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { useTranslation } from '../i18n/LanguageContext';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { isCapacitorNativePlatform } from '../utils/apiBridge';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
@@ -10,7 +11,8 @@ interface PWAInstallButtonProps {
 export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
   const { t } = useTranslation();
   const isRunningDesktop = typeof window !== 'undefined' && Boolean(window.paijoDesktop?.isDesktop);
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const isRunningNativeApk = isCapacitorNativePlatform();
+  const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
   useEffect(() => {
@@ -22,7 +24,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [showGuide]);
 
-  if (isRunningDesktop || isInstalled) {
+  if (isRunningDesktop || isRunningNativeApk || isInstalled) {
     return null;
   }
 
@@ -43,7 +45,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
     );
   }
 
-  if (isIOS) {
+  if (isIOS || isAndroid) {
     return (
       <>
         <button
@@ -56,14 +58,14 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
           }
         >
           <Smartphone className="w-3.5 h-3.5 text-[#ff8224] shrink-0" />
-          <span>{t('pwa.installIos')}</span>
+          <span>{isAndroid ? t('pwa.installAndroid') : t('pwa.installIos')}</span>
         </button>
 
         {showGuide && (
           <div
             role="dialog"
             aria-modal="true"
-            aria-labelledby="pwa-ios-title"
+            aria-labelledby="pwa-mobile-title"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
             onClick={() => setShowGuide(false)}
           >
@@ -72,8 +74,8 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-2">
-                <h3 id="pwa-ios-title" className="text-sm font-bold text-[#f1f5fc]">
-                  {t('pwa.iosTitle')}
+                <h3 id="pwa-mobile-title" className="text-sm font-bold text-[#f1f5fc]">
+                  {isAndroid ? t('pwa.androidTitle') : t('pwa.iosTitle')}
                 </h3>
                 <button
                   type="button"
@@ -84,22 +86,30 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <ol className="space-y-2 text-xs text-[#dce6f7] leading-relaxed list-decimal list-inside">
-                <li>
-                  {t('pwa.iosStep1Pre')}{' '}
-                  <strong className="text-[#c7ff55] inline-flex items-center gap-1">
-                    <Share className="w-3 h-3" /> {t('pwa.iosStep1Bold')}
-                  </strong>{' '}
-                  {t('pwa.iosStep1Post')}
-                </li>
-                <li>
-                  {t('pwa.iosStep2Pre')} <strong className="text-white">{t('pwa.iosStep2Bold')}</strong>.
-                </li>
-                <li>
-                  {t('pwa.iosStep3Pre')} <strong className="text-[#ff8224]">{t('pwa.iosStep3Bold')}</strong>{' '}
-                  {t('pwa.iosStep3Post')}
-                </li>
-              </ol>
+              {isAndroid ? (
+                <ol className="space-y-2 text-xs text-[#dce6f7] leading-relaxed list-decimal list-inside">
+                  <li>{t('pwa.androidStep1')}</li>
+                  <li>{t('pwa.androidStep2')}</li>
+                  <li>{t('pwa.androidStep3')}</li>
+                </ol>
+              ) : (
+                <ol className="space-y-2 text-xs text-[#dce6f7] leading-relaxed list-decimal list-inside">
+                  <li>
+                    {t('pwa.iosStep1Pre')}{' '}
+                    <strong className="text-[#c7ff55] inline-flex items-center gap-1">
+                      <Share className="w-3 h-3" /> {t('pwa.iosStep1Bold')}
+                    </strong>{' '}
+                    {t('pwa.iosStep1Post')}
+                  </li>
+                  <li>
+                    {t('pwa.iosStep2Pre')} <strong className="text-white">{t('pwa.iosStep2Bold')}</strong>.
+                  </li>
+                  <li>
+                    {t('pwa.iosStep3Pre')} <strong className="text-[#ff8224]">{t('pwa.iosStep3Bold')}</strong>{' '}
+                    {t('pwa.iosStep3Post')}
+                  </li>
+                </ol>
+              )}
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}

@@ -1,0 +1,24 @@
+{
+  "appId": "com.paijoclip.studio",
+  "appName": "Paijo Clip",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true,
+    "allowNavigation": [
+      "127.0.0.1",
+      "localhost",
+      "*.run.app",
+      "*.vercel.app",
+      "github.com",
+      "*.githubusercontent.com"
+    ]
+  },
+  "android": {
+    "backgroundColor": "#070e20",
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

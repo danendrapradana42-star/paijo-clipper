@@ -21,6 +21,7 @@ import {
   type DesktopCloudConfigSummary,
   type LocalAiRuntimeReport,
 } from '../utils/localAiEngine';
+import { isAndroidLocalRuntime } from '../utils/androidLocalAi';
 import { AiApiKeyBox } from './AiApiKeyBox';
 import { DesktopAddonsCard } from './DesktopAddonsCard';
 
@@ -41,6 +42,8 @@ export function ApiKeysView({
 }: ApiKeysViewProps) {
   const { t, bcp47 } = useTranslation();
   const isDesktop = isDesktopRuntime();
+  const isAndroid = !isDesktop && isAndroidLocalRuntime();
+  const hasLocalAi = isDesktop || isAndroid;
   const byokConfig = useByokAiConfig();
   const [localStatus, setLocalStatus] = useState<LocalAiRuntimeReport | null>(null);
   const [cloudConfig, setCloudConfig] = useState<DesktopCloudConfigSummary | null>(null);
@@ -49,22 +52,22 @@ export function ApiKeysView({
 
   const loadDesktopData = useCallback(
     async (forceRefresh = false) => {
-      if (!isDesktop) return;
+      if (!hasLocalAi) return;
       setRefreshing(true);
       try {
         const [rt, cfg] = await Promise.all([
           detectLocalAiRuntime({ forceRefresh }),
-          fetchDesktopCloudConfig(),
+          isDesktop ? fetchDesktopCloudConfig() : Promise.resolve(null),
         ]);
         setLocalStatus(rt);
-        setCloudConfig(cfg);
+        if (cfg) setCloudConfig(cfg);
       } catch {
         // Non-fatal
       } finally {
         setRefreshing(false);
       }
     },
-    [isDesktop]
+    [hasLocalAi, isDesktop]
   );
 
   useEffect(() => {
@@ -147,7 +150,7 @@ export function ApiKeysView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isDesktop && (
+          {hasLocalAi && (
             <button
               type="button"
               disabled={refreshing}
@@ -190,7 +193,7 @@ export function ApiKeysView({
               <div className="text-sm font-bold text-white">
                 {hasActiveUserKey
                   ? t('apikeys.modeActiveKey', { label: activePresetLabel })
-                  : isDesktop
+                  : hasLocalAi
                     ? t('apikeys.modeActiveLocal')
                     : t('apikeys.modeActiveServer')}
               </div>
@@ -201,7 +204,7 @@ export function ApiKeysView({
                       tts: activePreset.capabilities.tts ? `, ${t('byok.capTts')}` : '',
                       provider: activePresetShortLabel,
                     })
-                  : isDesktop
+                  : hasLocalAi
                     ? t('apikeys.descActiveLocal', { summary: optimalLocalSummary })
                     : t('apikeys.descActiveServer')}
               </div>
@@ -215,7 +218,7 @@ export function ApiKeysView({
           >
             {hasActiveUserKey
               ? t('apikeys.badgeActiveKey', { provider: activePresetShortLabel })
-              : isDesktop
+              : hasLocalAi
                 ? t('apikeys.badgeLocalOptimal')
                 : t('apikeys.badgeNotSet')}
           </div>
@@ -228,7 +231,7 @@ export function ApiKeysView({
             <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey
                 ? activePresetShortLabel
-                : isDesktop
+                : hasLocalAi
                   ? localStatus?.openaiLocal.available && localStatus.openaiLocal.models[0]
                     ? `${t('ai.localStandaloneLabel')} (${localStatus.openaiLocal.models[0]})`
                     : localStatus?.ollama.available && localStatus.ollama.models.length > 0
@@ -256,7 +259,7 @@ export function ApiKeysView({
             <div className="text-xs font-bold text-white truncate">
               {hasActiveUserKey && activePreset.capabilities.tts
                 ? `${activePresetShortLabel} Cloud TTS`
-                : isDesktop
+                : hasLocalAi
                   ? localStatus?.localTts.voiceStudioAvailable
                     ? t('apikeys.voiceStudioLocal')
                     : localStatus?.localTts.osSpeechAvailable

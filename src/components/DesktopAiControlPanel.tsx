@@ -16,6 +16,7 @@ import { useTranslation } from '../i18n/LanguageContext';
 import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
 import { DesktopAddonsCard } from './DesktopAddonsCard';
 import { LocalAiTierModal } from './LocalAiTierModal';
+import { saveAndroidLocalPrefs } from '../utils/androidLocalAi';
 import {
   cancelQwen3bDirectDownload,
   clearLocalAiRuntimeCache,
@@ -54,6 +55,7 @@ interface DesktopAiControlPanelProps {
   externalCloudConfig?: DesktopCloudConfigSummary | null;
   externalOpenTierTick?: number;
   onOpenApiKeyMenu?: () => void;
+  isAndroid?: boolean;
 }
 
 const RAM_CAP_OPTIONS: RamCapPercent[] = [80, 85, 90, 100];
@@ -87,6 +89,7 @@ export function DesktopAiControlPanel({
   externalCloudConfig,
   externalOpenTierTick,
   onOpenApiKeyMenu,
+  isAndroid = false,
 }: DesktopAiControlPanelProps) {
   const { t, locale } = useTranslation();
 
@@ -135,6 +138,10 @@ export function DesktopAiControlPanel({
   }, [externalOpenTierTick]);
 
   useEffect(() => {
+    if (isAndroid) {
+      setQwenStatus(null);
+      return;
+    }
     let active = true;
     getQwen3bManagementStatus()
       .then((st) => {
@@ -144,7 +151,7 @@ export function DesktopAiControlPanel({
     return () => {
       active = false;
     };
-  }, [localStatus?.checkedAt]);
+  }, [isAndroid, localStatus?.checkedAt]);
 
   const localizeGpuOptNotice = (report: HardwareOptimizationReport) => {
     const threads = report.maxSafeThreads || budget?.maxSafeThreads || 4;
@@ -283,11 +290,20 @@ export function DesktopAiControlPanel({
     setRamCapPct(nextCap);
     setSavingPolicy(true);
     try {
-      await updateDesktopAiPolicy({
-        ramCapPct: nextCap,
-        selectedTierId,
-        localModel,
-      });
+      if (isAndroid) {
+        saveAndroidLocalPrefs({
+          ramCapPct: nextCap,
+          selectedTierId,
+          localModel,
+          localEndpoint,
+        });
+      } else {
+        await updateDesktopAiPolicy({
+          ramCapPct: nextCap,
+          selectedTierId,
+          localModel,
+        });
+      }
       await onRefreshRuntime(true);
     } catch (err) {
       onStatusMessage(err instanceof Error ? err.message : String(err));
@@ -311,17 +327,26 @@ export function DesktopAiControlPanel({
       } else if (localStatus?.ollama.available && localStatus.ollama.models.length > 0) {
         onChangeAiProvider('local_ollama');
       } else {
-        onChangeAiProvider('local_auto');
+        onChangeAiProvider(isAndroid ? 'local_ollama' : 'local_auto');
       }
     }
 
     setSavingPolicy(true);
     try {
-      await updateDesktopAiPolicy({
-        ramCapPct,
-        selectedTierId: tier.id,
-        localModel: resolvedModel,
-      });
+      if (isAndroid) {
+        saveAndroidLocalPrefs({
+          ramCapPct,
+          selectedTierId: tier.id,
+          localModel: resolvedModel,
+          localEndpoint,
+        });
+      } else {
+        await updateDesktopAiPolicy({
+          ramCapPct,
+          selectedTierId: tier.id,
+          localModel: resolvedModel,
+        });
+      }
       await onRefreshRuntime(true);
       onStatusMessage(
         t('desktopAi.tierChangedMsg', { name: localizedTierName, model: resolvedModel })
@@ -424,15 +449,17 @@ export function DesktopAiControlPanel({
                   : t('desktopAi.verdictCloud')}
             </span>
           )}
-          <button
-            type="button"
-            disabled={optimizingGpu || checkingLocal}
-            onClick={() => void handleOptimizeGpu()}
-            className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <Zap className={`w-3 h-3 ${optimizingGpu ? 'animate-pulse' : ''}`} />
-            {optimizingGpu ? t('desktopAi.optimizingGpu') : t('desktopAi.optimizeGpu')}
-          </button>
+          {!isAndroid && (
+            <button
+              type="button"
+              disabled={optimizingGpu || checkingLocal}
+              onClick={() => void handleOptimizeGpu()}
+              className="px-2.5 py-1.5 rounded-md bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#c7ff55] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Zap className={`w-3 h-3 ${optimizingGpu ? 'animate-pulse' : ''}`} />
+              {optimizingGpu ? t('desktopAi.optimizingGpu') : t('desktopAi.optimizeGpu')}
+            </button>
+          )}
           <button
             type="button"
             disabled={checkingLocal}
@@ -711,7 +738,7 @@ export function DesktopAiControlPanel({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-white truncate">
-                      {t(`tier.${slug}.name`)}
+                      {isAndroid ? tier.name : t(`tier.${slug}.name`)}
                     </span>
                     <span
                       className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${badgeClass}`}
@@ -720,7 +747,7 @@ export function DesktopAiControlPanel({
                     </span>
                   </div>
                   <p className="text-[11px] text-[#93a7cc] leading-snug">
-                    {t(`tier.${slug}.summary`)}
+                    {isAndroid ? tier.summary : t(`tier.${slug}.summary`)}
                   </p>
                   <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 text-[10.5px] font-mono tabular-nums text-[#dce6f7]">
                     <span>
@@ -781,21 +808,23 @@ export function DesktopAiControlPanel({
               : t('ai.statusOpenAiReady')
             : t('ai.statusOpenAiOff')}
         </span>
-        <span
-          className={`px-2 py-0.5 rounded border inline-flex items-center gap-1 ${
-            localStatus?.localTts.voiceStudioAvailable
-              ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-              : 'border-[#2a4173] bg-[#070e20] text-[#93a7cc]'
-          }`}
-        >
-          <CheckCircle2 className="w-3 h-3 opacity-80" />
-          {localStatus?.localTts.voiceStudioAvailable
-            ? t('ai.statusVoiceStudioReady', {
-                count: localStatus.localTts.voiceStudioProfilesCount || 0,
-              })
-            : t('ai.statusVoiceStudioOff')}
-        </span>
-        {localStatus?.binaries && (
+        {!isAndroid && (
+          <span
+            className={`px-2 py-0.5 rounded border inline-flex items-center gap-1 ${
+              localStatus?.localTts.voiceStudioAvailable
+                ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
+                : 'border-[#2a4173] bg-[#070e20] text-[#93a7cc]'
+            }`}
+          >
+            <CheckCircle2 className="w-3 h-3 opacity-80" />
+            {localStatus?.localTts.voiceStudioAvailable
+              ? t('ai.statusVoiceStudioReady', {
+                  count: localStatus.localTts.voiceStudioProfilesCount || 0,
+                })
+              : t('ai.statusVoiceStudioOff')}
+          </span>
+        )}
+        {!isAndroid && localStatus?.binaries && (
           <>
             <span
               className={`px-2 py-0.5 rounded border ${
@@ -828,8 +857,8 @@ export function DesktopAiControlPanel({
         )}
       </div>
 
-      {/* Direct Standalone Qwen2.5:3B GGUF Manager (Independent of Ollama) */}
-      {qwenStatus && (
+      {/* Direct Standalone Qwen2.5:3B GGUF Manager (Desktop Only) */}
+      {!isAndroid && qwenStatus && (
         <div className="bg-[#070e20] border border-[#1e3159] rounded-lg p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
@@ -938,23 +967,25 @@ export function DesktopAiControlPanel({
         </div>
       )}
 
-      {/* Unified Tier-Scaled Desktop Addons Installer */}
-      <DesktopAddonsCard
-        compact
-        activeTierId={selectedTierId}
-        onSelectTier={async (tierId) => {
-          const found = tiers.find((x) => x.id === tierId);
-          if (found) {
-            await handleSelectTier(found);
-          } else {
-            setSelectedTierId(tierId);
-            await updateDesktopAiPolicy({ ramCapPct, selectedTierId: tierId, localModel });
-            await onRefreshRuntime(true);
-          }
-        }}
-        onInstalled={() => void onRefreshRuntime(true)}
-        onStatusMessage={onStatusMessage}
-      />
+      {/* Unified Tier-Scaled Desktop Addons Installer (Desktop Only) */}
+      {!isAndroid && (
+        <DesktopAddonsCard
+          compact
+          activeTierId={selectedTierId}
+          onSelectTier={async (tierId) => {
+            const found = tiers.find((x) => x.id === tierId);
+            if (found) {
+              await handleSelectTier(found);
+            } else {
+              setSelectedTierId(tierId);
+              await updateDesktopAiPolicy({ ramCapPct, selectedTierId: tierId, localModel });
+              await onRefreshRuntime(true);
+            }
+          }}
+          onInstalled={() => void onRefreshRuntime(true)}
+          onStatusMessage={onStatusMessage}
+        />
+      )}
 
       {/* Engine Selectors */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -970,7 +1001,7 @@ export function DesktopAiControlPanel({
             <option value="local_auto">{t('ai.engineLocalAuto')}</option>
             <option value="local_builtin">{t('ai.engineLocalBuiltin')}</option>
             <option value="local_ollama">{t('ai.engineLocalOllama')}</option>
-            <option value="local_openai">{t('ai.engineLocalOpenAi')}</option>
+            {!isAndroid && <option value="local_openai">{t('ai.engineLocalOpenAi')}</option>}
             <option value="gemini">{t('ai.engineGeminiCloud')}</option>
           </select>
         </div>
@@ -984,8 +1015,8 @@ export function DesktopAiControlPanel({
             className="w-full bg-[#070e20] text-[#f1f5fc] border border-[#2a4173] rounded-lg px-2.5 py-2 text-xs"
           >
             <option value="local_auto">{t('ai.voiceLocalAuto')}</option>
-            <option value="local_voicestudio">{t('ai.voiceLocalVoiceStudio')}</option>
-            <option value="local_tts">{t('ai.voiceLocalTts')}</option>
+            {!isAndroid && <option value="local_voicestudio">{t('ai.voiceLocalVoiceStudio')}</option>}
+            {!isAndroid && <option value="local_tts">{t('ai.voiceLocalTts')}</option>}
             <option value="local_cadence">{t('ai.voiceLocalCadence')}</option>
             <option value="gemini">{t('ai.voiceGeminiCloud')}</option>
           </select>

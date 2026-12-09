@@ -1,9 +1,10 @@
 # Dependencies
 node_modules/
 
-# Environment & secrets (do not push .env or .env.example)
+# Environment & secrets (never push any .env files)
 .env
 .env.*
+*.env
 **/.env
 **/.env.*
 
@@ -18,17 +19,46 @@ coverage/
 .turbo/
 .vercel/
 *.tsbuildinfo
-server.js
 
-# Runtime caches, cookies & downloaded desktop binaries
+# Generated Android build outputs, synced web assets & keystores
+*.apk
+*.aab
+*.jks
+*.keystore
+android/.gradle/
+android/app/build/
+android/local.properties
+android/release-keystore.jks
+android/capacitor-cordova-android-plugins/
+android/app/src/main/assets/
+android/app/src/main/res/xml/config.xml
+
+# Non-APK server, desktop & deployment folders (kept minimal for GitHub APK build)
+server/
+server.ts
+api/
+electron/
+electron-builder.yml
+vercel.json
+.vercelignore
+firestore.rules
+metadata.json
+eslint.config.js
+scripts/prepare-desktop-addons.mjs
+scripts/test-local-ai-video.ts
+.github/workflows/build-windows-exe.yml
+.github/workflows/sync-to-main.yml
+
+# Unused leftover media & runtime caches
+public/assets/aistudio/image_ae354199.png
+public/assets/aistudio/image_64403c9e.png
+public/assets/aistudio/Screenshot_20261201_132325_4ad203e0.jpg
 desktop-addons/
 cookies.txt
 *.cookies.txt
 **/youtube-cookies.txt
-electron/resources/bin/*
-!electron/resources/bin/.gitkeep
 
-# Workspace-only docs, agent skills, lockfile & launcher clutter
+# Workspace-only docs, agent skills & lockfile clutter
 .agents/
 .aistudio/
 AGENTS.md

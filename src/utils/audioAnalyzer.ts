@@ -1,5 +1,6 @@
 import { tActive } from '../i18n/translations';
 import type { AudioBurstSignal, AudioEnvelopeData, SubtitleCue } from '../types/clipper';
+import { getSafeDecodeAudioBytesLimit, getSafeTranscribeBytesLimit } from './mobilePlatform';
 
 export function buildEnvelope(samples: Float32Array, sampleRate = 16000): AudioEnvelopeData {
   const hop = Math.max(1, Math.round(sampleRate * 0.02)); // 20ms hop
@@ -157,7 +158,7 @@ export function buildAudioBurstSignals(
 
 export async function decodeVideoAudioEnvelope(
   file: File,
-  maxBytes = 180 * 1024 * 1024
+  maxBytes = getSafeDecodeAudioBytesLimit()
 ): Promise<AudioEnvelopeData | null> {
   if (!file || file.size > maxBytes) return null;
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -228,6 +229,9 @@ export async function extractWavChunksForTranscription(
 ): Promise<{ totalDurationSec: number; chunks: AudioTranscribeChunk[] }> {
   if (signal?.aborted) {
     throw new DOMException(tActive('utils.audioAborted'), 'AbortError');
+  }
+  if (file.size > getSafeTranscribeBytesLimit()) {
+    throw new Error(tActive('utils.audioMobileTooLarge'));
   }
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;

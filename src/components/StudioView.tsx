@@ -17,6 +17,7 @@ import {
   Maximize2,
   Minimize2,
   Pause,
+  Pencil,
   Play,
   Plus,
   Redo2,
@@ -26,6 +27,7 @@ import {
   Scissors,
   Search,
   Settings2,
+  Share2,
   ShieldAlert,
   Sparkles,
   SplitSquareVertical,
@@ -72,9 +74,13 @@ import {
   AI_ASPECT_RATIOS,
   EXPORT_RESOLUTIONS,
   getAiAspectRatioSpec,
-  getExportDimensions,
 } from '../utils/aiPipeline';
 import { silentRuns } from '../utils/audioAnalyzer';
+import {
+  canNativeShareFiles,
+  getMobileSafeExportDimensions,
+  shareBlobWithNativeSheet,
+} from '../utils/mobilePlatform';
 import {
   createMotionState,
   drawHookOverlay,
@@ -369,8 +375,11 @@ export function StudioView(props: StudioViewProps) {
   const [clipSearch, setClipSearch] = useState('');
   const [previewZoom, setPreviewZoom] = useState<ZoomSetting>('fit');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPreviewFsFallback, setIsPreviewFsFallback] = useState(false);
   const [isWorkspaceFullscreen, setIsWorkspaceFullscreen] = useState(false);
+  const [isWorkspaceFsFallback, setIsWorkspaceFsFallback] = useState(false);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [sharingClipUrl, setSharingClipUrl] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -945,14 +954,27 @@ export function StudioView(props: StudioViewProps) {
     scheduleVideoSeek(base + delta);
   };
 
+  const effectiveFullscreen = isFullscreen || isPreviewFsFallback;
+  const effectiveWorkspaceFullscreen = isWorkspaceFullscreen || isWorkspaceFsFallback;
+
   useEffect(() => {
     const syncFullscreen = () => {
       const fsEl = document.fullscreenElement;
       setIsFullscreen(Boolean(fsEl && fsEl === previewContainerRef.current));
       setIsWorkspaceFullscreen(Boolean(fsEl && fsEl === workspaceRef.current));
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsPreviewFsFallback(false);
+        setIsWorkspaceFsFallback(false);
+      }
+    };
     document.addEventListener('fullscreenchange', syncFullscreen);
-    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   useEffect(() => {
@@ -969,32 +991,52 @@ export function StudioView(props: StudioViewProps) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [effectiveFullscreen, effectiveWorkspaceFullscreen]);
 
   const handleToggleFullscreen = async () => {
     const el = previewContainerRef.current;
     if (!el) return;
+    if (isPreviewFsFallback) {
+      setIsPreviewFsFallback(false);
+      return;
+    }
     try {
       if (document.fullscreenElement === el) {
         await document.exitFullscreen();
-      } else {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        if (el.requestFullscreen) await el.requestFullscreen();
+        return;
       }
-    } catch {}
+      if (document.fullscreenElement) await document.exitFullscreen();
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+        return;
+      }
+    } catch {
+      // Android WebView / iFrame fallback to CSS viewport fullscreen
+    }
+    setIsPreviewFsFallback((prev) => !prev);
   };
 
   const handleToggleWorkspaceFullscreen = async () => {
     const el = workspaceRef.current;
     if (!el) return;
+    if (isWorkspaceFsFallback) {
+      setIsWorkspaceFsFallback(false);
+      return;
+    }
     try {
       if (document.fullscreenElement === el) {
         await document.exitFullscreen();
-      } else {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        if (el.requestFullscreen) await el.requestFullscreen();
+        return;
       }
-    } catch {}
+      if (document.fullscreenElement) await document.exitFullscreen();
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+        return;
+      }
+    } catch {
+      // Android WebView / iFrame fallback to CSS viewport fullscreen
+    }
+    setIsWorkspaceFsFallback((prev) => !prev);
   };
 
   const handleSwitchRightTab = (next: RightInspectorTab) => {
@@ -1096,7 +1138,7 @@ export function StudioView(props: StudioViewProps) {
   const selectedCount = clips.filter((c) => c.selected).length;
   const resolvedMime = supportedExportMime(exportFormat);
   const studioSpec = getAiAspectRatioSpec(studioAspectRatio);
-  const exportDims = getExportDimensions(studioAspectRatio, exportResolution);
+  const exportDims = getMobileSafeExportDimensions(studioAspectRatio, exportResolution);
 
   const zoomScale = previewZoom === 'fit' ? 1 : Number(previewZoom);
   const stageFitScale =
@@ -1122,8 +1164,10 @@ export function StudioView(props: StudioViewProps) {
       ref={workspaceRef}
       className={
         isWorkspaceFullscreen
-          ? 'bg-[#070c17] h-screen w-screen flex flex-col overflow-hidden'
-          : 'bg-[#070c17] border border-[#1a2b52] rounded-xl overflow-hidden flex flex-col lg:flex-1 lg:min-h-0'
+          ? 'bg-[#070c17] h-dvh w-screen flex flex-col overflow-hidden'
+          : isWorkspaceFsFallback
+            ? 'fixed inset-0 z-[70] bg-[#070c17] h-dvh w-screen flex flex-col overflow-hidden'
+            : 'bg-[#070c17] border border-[#1a2b52] rounded-xl overflow-hidden flex flex-col lg:flex-1 lg:min-h-0'
       }
     >
       {/* 1. TOP NLE WORKSPACE HEADER */}
@@ -1247,11 +1291,11 @@ export function StudioView(props: StudioViewProps) {
           <button
             type="button"
             onClick={() => void handleToggleWorkspaceFullscreen()}
-            title={isWorkspaceFullscreen ? t('nle.exitFullscreenTip') : t('nle.workspaceFullscreenTip')}
-            aria-label={isWorkspaceFullscreen ? t('nle.exitFullscreenTip') : t('nle.workspaceFullscreenTip')}
+            title={effectiveWorkspaceFullscreen ? t('nle.exitFullscreenTip') : t('nle.workspaceFullscreenTip')}
+            aria-label={effectiveWorkspaceFullscreen ? t('nle.exitFullscreenTip') : t('nle.workspaceFullscreenTip')}
             className="p-1.5 rounded-lg bg-[#101d3d] hover:bg-[#16264d] border border-[#24396b] text-[#dce6f7] cursor-pointer shrink-0 transition-colors"
           >
-            {isWorkspaceFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {effectiveWorkspaceFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
         </div>
       </header>
@@ -1521,10 +1565,20 @@ export function StudioView(props: StudioViewProps) {
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
+                              disabled={exporting}
+                              onClick={() => setEditingTitleClipId(clip.id)}
+                              title={t('studio.renameClipTip')}
+                              aria-label={t('studio.renameClipTip')}
+                              className="p-1.5 sm:p-1 rounded bg-[#16264d] hover:bg-[#1e3363] text-[#dce6f7] cursor-pointer disabled:opacity-40"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
                               disabled={rewritingClipHookId === clip.id || exporting}
                               onClick={() => onRewriteClipHook(clip.id)}
                               title={t('studio.aiHookRewriteTip')}
-                              className="p-1 rounded bg-[#16264d] hover:bg-[#1e3363] text-[#ff8224] cursor-pointer disabled:opacity-40"
+                              className="p-1.5 sm:p-1 rounded bg-[#16264d] hover:bg-[#1e3363] text-[#ff8224] cursor-pointer disabled:opacity-40"
                             >
                               <RefreshCw
                                 className={`w-3 h-3 ${
@@ -1537,7 +1591,7 @@ export function StudioView(props: StudioViewProps) {
                               disabled={exporting || clips.length <= 1}
                               onClick={() => onDeleteClip(clip.id)}
                               title={t('nle.deleteBtn')}
-                              className="p-1 rounded bg-[#16264d] hover:bg-red-950/60 text-[#93a7cc] hover:text-red-300 cursor-pointer disabled:opacity-35"
+                              className="p-1.5 sm:p-1 rounded bg-[#16264d] hover:bg-red-950/60 text-[#93a7cc] hover:text-red-300 cursor-pointer disabled:opacity-35"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -1557,14 +1611,16 @@ export function StudioView(props: StudioViewProps) {
           ref={previewContainerRef}
           className={
             isFullscreen
-              ? 'bg-[#03060d] flex flex-col items-center justify-between h-screen w-screen p-3 sm:p-4 relative overflow-hidden'
-              : 'bg-[#050912] flex flex-col items-center justify-between min-h-0 p-2 relative overflow-hidden'
+              ? 'bg-[#03060d] flex flex-col items-center justify-between h-dvh w-screen p-3 sm:p-4 relative overflow-hidden'
+              : isPreviewFsFallback
+                ? 'fixed inset-0 z-[75] bg-[#03060d] flex flex-col items-center justify-between h-dvh w-screen p-3 sm:p-4 relative overflow-hidden'
+                : 'bg-[#050912] flex flex-col items-center justify-between min-h-0 p-2 relative overflow-hidden'
           }
         >
           {/* Canvas Viewport */}
           <div
             ref={canvasStageRef}
-            className="flex-1 w-full min-h-0 flex overflow-auto p-1"
+            className="flex-1 w-full min-h-[260px] h-[42dvh] lg:h-auto lg:min-h-0 flex overflow-auto p-1"
           >
             <div className="relative m-auto shrink-0 flex items-center justify-center">
               <canvas
@@ -1617,7 +1673,7 @@ export function StudioView(props: StudioViewProps) {
             </div>
           </div>
 
-          {isFullscreen && (
+          {effectiveFullscreen && (
             <div className="w-full max-w-2xl px-3 pt-1.5 shrink-0 flex items-center gap-2.5">
               <span className="font-mono tabular-nums text-[11px] text-[#dce6f7] shrink-0">
                 {formatClock(currentTime)}
@@ -1722,11 +1778,11 @@ export function StudioView(props: StudioViewProps) {
             <button
               type="button"
               onClick={handleToggleFullscreen}
-              title={isFullscreen ? t('nle.exitFullscreenTip') : t('nle.fullscreenTip')}
-              aria-label={isFullscreen ? t('nle.exitFullscreenTip') : t('nle.fullscreenTip')}
-              className="p-1 rounded hover:bg-[#16264d] text-[#dce6f7] cursor-pointer"
+              title={effectiveFullscreen ? t('nle.exitFullscreenTip') : t('nle.fullscreenTip')}
+              aria-label={effectiveFullscreen ? t('nle.exitFullscreenTip') : t('nle.fullscreenTip')}
+              className="p-1.5 sm:p-1 rounded hover:bg-[#16264d] text-[#dce6f7] cursor-pointer"
             >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              {effectiveFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
           </div>
         </section>
@@ -2978,6 +3034,11 @@ export function StudioView(props: StudioViewProps) {
                       );
                     })}
                   </div>
+                  {exportDims.clampedForMobile && (
+                    <div className="text-[10.5px] text-amber-300 bg-amber-950/35 border border-amber-500/35 rounded-lg px-2.5 py-1.5">
+                      {t('nle.resMobileSafeNote', { label: exportDims.label })}
+                    </div>
+                  )}
 
                   <div className="space-y-1.5">
                     {(
@@ -3255,6 +3316,29 @@ export function StudioView(props: StudioViewProps) {
                                 >
                                   .JPG
                                 </a>
+                              )}
+                              {canNativeShareFiles() && (
+                                <button
+                                  type="button"
+                                  disabled={sharingClipUrl === dl.url}
+                                  onClick={async () => {
+                                    setSharingClipUrl(dl.url);
+                                    try {
+                                      await shareBlobWithNativeSheet({
+                                        url: dl.url,
+                                        filename: dl.filename,
+                                        title: dl.filename,
+                                      });
+                                    } finally {
+                                      setSharingClipUrl(null);
+                                    }
+                                  }}
+                                  title={t('studio.shareClipBtn')}
+                                  aria-label={t('studio.shareClipBtn')}
+                                  className="px-2 py-1 rounded bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[#ff8224] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Share2 className="w-3 h-3" />
+                                </button>
                               )}
                               <a
                                 href={dl.url}

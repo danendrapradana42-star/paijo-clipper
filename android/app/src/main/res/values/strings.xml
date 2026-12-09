@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Paijo Clip</string>
+    <string name="title_activity_main">Paijo Clip</string>
+    <string name="package_name">com.paijoclip.studio</string>
+    <string name="custom_url_scheme">com.paijoclip.studio</string>
+</resources>

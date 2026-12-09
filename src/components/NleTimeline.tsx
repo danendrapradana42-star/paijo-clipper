@@ -762,7 +762,7 @@ export function NleTimeline({
                 onChangeZoom(Math.max(1, Math.min(8, Math.round((zoom + delta) * 10) / 10)));
               }
             }}
-            className="flex-1 overflow-x-auto overflow-y-hidden bg-[#070b14] relative"
+            className="flex-1 overflow-x-auto overflow-y-hidden bg-[#070b14] relative touch-pan-x"
           >
             <div
               ref={trackAreaRef}
@@ -875,11 +875,11 @@ export function NleTimeline({
                               });
                             }}
                             style={{ backgroundColor: accent }}
-                            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center touch-none"
+                            className="absolute left-0 top-0 bottom-0 w-4 sm:w-2.5 cursor-ew-resize flex items-center justify-center touch-none"
                           >
-                            <span className="w-0.5 h-3 bg-[#090d16] rounded-full" />
+                            <span className="w-0.5 h-3.5 bg-[#090d16] rounded-full" />
                           </div>
-                          <span className="text-[10px] font-bold text-white truncate px-1.5 pointer-events-none">
+                          <span className="text-[10px] font-bold text-white truncate px-2 sm:px-1.5 pointer-events-none">
                             {titleBlock.text || t('nle.trackTitle')} · {formatTimeDecimal(rawStart)}–{formatTimeDecimal(rawEnd)}
                           </span>
                           <div
@@ -903,9 +903,9 @@ export function NleTimeline({
                               });
                             }}
                             style={{ backgroundColor: accent }}
-                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center touch-none"
+                            className="absolute right-0 top-0 bottom-0 w-4 sm:w-2.5 cursor-ew-resize flex items-center justify-center touch-none"
                           >
-                            <span className="w-0.5 h-3 bg-[#090d16] rounded-full" />
+                            <span className="w-0.5 h-3.5 bg-[#090d16] rounded-full" />
                           </div>
                         </div>
                       );
@@ -985,7 +985,7 @@ export function NleTimeline({
                             origEnd: cue.end,
                           });
                         }}
-                        className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize bg-white/0 group-hover:bg-white/35 touch-none"
+                        className="absolute left-0 top-0 bottom-0 w-3.5 sm:w-2 cursor-ew-resize bg-white/20 sm:bg-white/0 sm:group-hover:bg-white/35 touch-none"
                       />
                       <span className="text-[10px] font-medium truncate pointer-events-none">
                         {cue.text}
@@ -1009,7 +1009,7 @@ export function NleTimeline({
                             origEnd: cue.end,
                           });
                         }}
-                        className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize bg-white/0 group-hover:bg-white/35 touch-none"
+                        className="absolute right-0 top-0 bottom-0 w-3.5 sm:w-2 cursor-ew-resize bg-white/20 sm:bg-white/0 sm:group-hover:bg-white/35 touch-none"
                       />
                     </div>
                   );
@@ -1077,14 +1077,14 @@ export function NleTimeline({
                               origEnd: block.end,
                             });
                           }}
-                          className={`absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center touch-none ${
-                            isSelected ? 'bg-white' : 'bg-white/0 group-hover:bg-white/40'
+                          className={`absolute left-0 top-0 bottom-0 w-4 sm:w-2.5 cursor-ew-resize flex items-center justify-center touch-none ${
+                            isSelected ? 'bg-white' : 'bg-white/25 sm:bg-white/0 sm:group-hover:bg-white/40'
                           }`}
                         >
                           {isSelected && <span className="w-0.5 h-3 bg-[#090d16] rounded-full" />}
                         </div>
                       )}
-                      <div className="min-w-0 flex items-center gap-1.5 px-1 pointer-events-none">
+                      <div className="min-w-0 flex items-center gap-1.5 px-1.5 sm:px-1 pointer-events-none">
                         {block.badgeText && (
                           <span className="px-1 py-0.5 rounded bg-[#ff6b00] text-[#070e20] text-[9px] font-bold shrink-0">
                             {block.badgeText}
@@ -1111,8 +1111,8 @@ export function NleTimeline({
                             origEnd: block.end,
                           });
                         }}
-                        className={`absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center touch-none ${
-                          isSelected ? 'bg-white' : 'bg-white/0 group-hover:bg-white/40'
+                        className={`absolute right-0 top-0 bottom-0 w-4 sm:w-2.5 cursor-ew-resize flex items-center justify-center touch-none ${
+                          isSelected ? 'bg-white' : 'bg-white/25 sm:bg-white/0 sm:group-hover:bg-white/40'
                         }`}
                       >
                         {isSelected && <span className="w-0.5 h-3 bg-[#090d16] rounded-full" />}

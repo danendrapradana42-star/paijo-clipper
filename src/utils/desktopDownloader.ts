@@ -1,8 +1,8 @@
 import { tActive } from '../i18n/translations';
 
 export interface DesktopArtifactInfo {
-  id: 'setup-exe' | 'portable-exe' | string;
-  kind: 'installer' | 'portable';
+  id: 'setup-exe' | 'portable-exe' | 'android-apk' | string;
+  kind: 'installer' | 'portable' | 'android_apk';
   source?: 'local' | 'github' | 'firestore';
   version?: string;
   filename: string;
@@ -144,8 +144,11 @@ export async function downloadVerifiedChunkedExe(
   );
 
   callbacks.onProgress(totalSize, totalSize, 'verifying');
+  const mimeType = artifact.filename.toLowerCase().endsWith('.apk')
+    ? 'application/vnd.android.package-archive'
+    : 'application/vnd.microsoft.portable-executable';
   const finalBlob = new Blob(parts, {
-    type: 'application/vnd.microsoft.portable-executable',
+    type: mimeType,
   });
   parts.length = 0;
 
