@@ -44,7 +44,7 @@ if (!fs.existsSync(path.join(cwd, 'package.json'))) {
 }
 
 const pkg = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
-const commitMsg = customMsg || `chore(release): prepare Paijo Clip v${pkg.version || '1.7.0'} for GitHub & Android APK`;
+const commitMsg = customMsg || `chore(release): prepare Paijo Clip v${pkg.version || '1.7.0'} for GitHub (APK & EXE)`;
 
 if (!fs.existsSync(path.join(cwd, '.git'))) {
   console.log('Initializing local git repository (branch: main)...');
@@ -70,7 +70,7 @@ if (existingOrigin.status === 0) {
   runGit(['remote', 'add', 'origin', remoteUrl]);
 }
 
-console.log('Staging minimal APK codebase (respecting .gitignore, excluding .env)...');
+console.log('Staging minimal codebase (respecting .gitignore, excluding .env)...');
 runGit(['add', '-A']);
 
 const stagedList = runGit(['diff', '--cached', '--name-only'], { capture: true, ignoreError: true });
@@ -107,7 +107,7 @@ try {
     .replace(/\.git$/i, '');
   if (cleanWeb.startsWith('https://github.com/')) {
     console.log('');
-    console.log('Push berhasil! Cek proses build APK otomatis di:');
+    console.log('Push berhasil! Cek workflow build APK & EXE di:');
     console.log(`  ${cleanWeb}/actions`);
     console.log('Dan unduh hasilnya setelah selesai di:');
     console.log(`  ${cleanWeb}/releases`);
