@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('paijoDesktop', {
     ipcRenderer.invoke('paijo:open-downloaded-update', filePath),
   launchInstallerAndQuit: (filePath: string) =>
     ipcRenderer.invoke('paijo:launch-installer-and-quit', filePath),
+  installUpdateSilently: (filePath: string) =>
+    ipcRenderer.invoke('paijo:install-update-silently', filePath),
   showItemInFolder: (filePath: string) =>
     ipcRenderer.invoke('paijo:show-item-in-folder', filePath),
   getInstallVariant: () => ipcRenderer.invoke('paijo:get-install-variant'),
@@ -43,4 +45,5 @@ contextBridge.exposeInMainWorld('paijoDesktop', {
   },
   rollbackDirectAppUpdate: () => ipcRenderer.invoke('paijo:ota-rollback'),
   reloadApp: () => ipcRenderer.invoke('paijo:reload-app'),
+  relaunchApp: () => ipcRenderer.invoke('paijo:relaunch-app'),
 });

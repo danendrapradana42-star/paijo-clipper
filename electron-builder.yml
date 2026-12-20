@@ -37,8 +37,12 @@ win:
 
 nsis:
   artifactName: "${productName}-${version}-Setup-${arch}.${ext}"
-  oneClick: false
-  allowToChangeInstallationDirectory: true
+  oneClick: true
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Paijo Clip

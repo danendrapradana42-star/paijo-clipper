@@ -39,7 +39,9 @@ export interface VoiceStudioAssetProfile {
     | 'Enceladus'
     | 'Vindemiatrix'
     | 'Achird'
-    | 'Autonoe';
+    | 'Autonoe'
+    | 'Algieba'
+    | 'Sulafat';
   personaStyle: string;
   sapiRateOffset: number;
   sapiPitch: string;
@@ -55,10 +57,10 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     publicUrl: '/assets/aistudio/voice_preview_ricky_-_soft___authentic_indonesian_e1eddf78.mp3',
     language: 'id-ID',
     gender: 'Male',
-    baseVoice: 'Enceladus',
+    baseVoice: 'Algieba',
     personaStyle:
-      'Soft, breathy, gentle, warm, authentic Indonesian male narrator with calm storytelling cadence, unhurried phrasing, and sincere conversational intimacy',
-    sapiRateOffset: -1,
+      'Soft, gentle, warm, calm, authentic young-adult Indonesian male narrator with intimate soothing baritone (~120 Hz), relaxed natural conversational pacing (not slow or booming), and clear sincere diction',
+    sapiRateOffset: 0,
     sapiPitch: '-2%',
   },
   {
@@ -70,11 +72,11 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     publicUrl: '/assets/aistudio/voice_preview_sikedewo_-_tender__calm_and_clear_67f5636e.mp3',
     language: 'id-ID',
     gender: 'Female',
-    baseVoice: 'Vindemiatrix',
+    baseVoice: 'Sulafat',
     personaStyle:
-      'Tender, calm, serene, crystal-clear Indonesian female storyteller with gentle emotional warmth, poised pacing, and soothing narration',
-    sapiRateOffset: -1,
-    sapiPitch: '+2%',
+      'Tender, calm, serene, crystal-clear Indonesian female storyteller with bright-warm mid register (~202 Hz), gentle emotional warmth, smooth unhurried poise, and soothing clarity',
+    sapiRateOffset: 0,
+    sapiPitch: '+4%',
   },
   {
     id: 'todd',
@@ -85,11 +87,11 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     publicUrl: '/assets/aistudio/voice_preview_todd_-_clear__engaging_and_educational_1be6d861.mp3',
     language: 'en-US',
     gender: 'Male',
-    baseVoice: 'Achird',
+    baseVoice: 'Orus',
     personaStyle:
-      'Clear, engaging, articulate, educational male host with curious warmth, crisp American pronunciation, and friendly explainer delivery',
+      'Clear, engaging, articulate, friendly educational American male host (~151 Hz) with crisp pronunciation, curious conversational energy, subtle smile, and lively explainer pacing',
     sapiRateOffset: 0,
-    sapiPitch: '0%',
+    sapiPitch: '+2%',
   },
   {
     id: 'nichalia',
@@ -102,9 +104,9 @@ export const VOICE_STUDIO_ASSETS: VoiceStudioAssetProfile[] = [
     gender: 'Female',
     baseVoice: 'Autonoe',
     personaStyle:
-      'Smart, confident, bright, friendly young adult female narrator with warm enthusiasm, crisp modern American delivery, and inviting energy',
-    sapiRateOffset: 0,
-    sapiPitch: '+4%',
+      'Smart, confident, bright, friendly young adult American female narrator (~232 Hz) with upbeat warmth, crisp modern diction, smiling enthusiasm, and inviting energetic delivery',
+    sapiRateOffset: 1,
+    sapiPitch: '+6%',
   },
   {
     id: 'bima',

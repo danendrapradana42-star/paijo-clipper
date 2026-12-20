@@ -52,6 +52,7 @@ import {
   sanitizeExternalHttpUrl,
 } from '../utils/desktopUpdater';
 import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
+import { UpdateRestartPopup } from './UpdateRestartPopup';
 
 export const CLIENT_APP_VERSION = '1.7.0';
 
@@ -225,6 +226,12 @@ export function UpdatesView({
   const [dlFilename, setDlFilename] = useState('');
   const [dlFilePath, setDlFilePath] = useState('');
   const [dlError, setDlError] = useState('');
+  const [restartPopup, setRestartPopup] = useState<{
+    open: boolean;
+    mode: 'installer' | 'ota';
+    version?: string;
+    filename?: string;
+  }>({ open: false, mode: 'installer' });
 
   // Desktop Direct In-App OTA Update State (no GitHub / no installer)
   const [otaState, setOtaState] = useState<PaijoOtaState | null>(null);
@@ -387,7 +394,14 @@ export function UpdatesView({
         setDlStage('done');
         setDlSpeedBps(0);
         setDownloadingArtId(null);
-        if (prog.filePath) setDlFilePath(prog.filePath);
+        if (prog.filePath) {
+          setDlFilePath(prog.filePath);
+          setRestartPopup({
+            open: true,
+            mode: 'installer',
+            filename: prog.filename || undefined,
+          });
+        }
       } else if (prog.stage === 'cancelled') {
         setDlStage('idle');
         setDlSpeedBps(0);
@@ -550,9 +564,11 @@ export function UpdatesView({
       if (nextState) setOtaState(nextState);
       setOtaRunning(false);
       setOtaDoneMsg(t('updates.otaAppliedMsg', { ver: res.newVersion || '' }));
-      window.setTimeout(() => {
-        window.paijoDesktop?.reloadApp?.();
-      }, 750);
+      setRestartPopup({
+        open: true,
+        mode: 'ota',
+        version: res.newVersion || otaCheckResult?.latestVersion || undefined,
+      });
     } catch (err) {
       setOtaError(err instanceof Error ? err.message : String(err));
       setOtaRunning(false);
@@ -665,7 +681,15 @@ export function UpdatesView({
         setDownloadingArtId(null);
       } else {
         setDlStage('done');
-        if (res.filePath) setDlFilePath(res.filePath);
+        if (res.filePath) {
+          setDlFilePath(res.filePath);
+          setRestartPopup({
+            open: true,
+            mode: 'installer',
+            version: checkResult?.latestVersion || undefined,
+            filename: artifact.filename,
+          });
+        }
         setDownloadingArtId(null);
       }
       return;
@@ -1173,23 +1197,18 @@ export function UpdatesView({
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        if (window.paijoDesktop?.launchInstallerAndQuit) {
-                          const res = await window.paijoDesktop.launchInstallerAndQuit(dlFilePath);
-                          if (!res.ok && res.error) {
-                            setDlStage('error');
-                            setDlError(localizeServerMessage(res.error, locale));
-                          }
-                        } else {
-                          await window.paijoDesktop?.openDownloadedUpdate?.(dlFilePath);
-                        }
+                      onClick={() => {
+                        setRestartPopup({
+                          open: true,
+                          mode: 'installer',
+                          version: checkResult?.latestVersion || undefined,
+                          filename: dlFilename || undefined,
+                        });
                       }}
                       className="px-3.5 py-1.5 rounded-md bg-[#ff6b00] hover:bg-[#ff8224] text-xs font-bold text-[#070e20] inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      {window.paijoDesktop?.launchInstallerAndQuit
-                        ? t('updates.runAndCloseBtn')
-                        : t('updates.runInstallerBtn')}
+                      {locale === 'id' ? 'Restart & Pasang Otomatis' : 'Restart & Install Now'}
                     </button>
                   </div>
                 )}
@@ -1918,6 +1937,51 @@ export function UpdatesView({
           </div>
         </section>
       )}
+
+      <UpdateRestartPopup
+        open={restartPopup.open}
+        mode={restartPopup.mode}
+        version={restartPopup.version || checkResult?.latestVersion || otaCheckResult?.latestVersion}
+        filename={restartPopup.filename || dlFilename}
+        onDismiss={() => setRestartPopup((prev) => ({ ...prev, open: false }))}
+        onConfirmRestart={async () => {
+          if (restartPopup.mode === 'ota') {
+            if (window.paijoDesktop?.relaunchApp) {
+              return await window.paijoDesktop.relaunchApp();
+            }
+            window.paijoDesktop?.reloadApp?.();
+            return { ok: true };
+          }
+          if (!dlFilePath) {
+            return { ok: false, error: 'File update belum ditemukan.' };
+          }
+          if (window.paijoDesktop?.installUpdateSilently) {
+            const res = await window.paijoDesktop.installUpdateSilently(dlFilePath);
+            if (!res.ok && res.error) {
+              const msg = localizeServerMessage(res.error, locale);
+              setDlStage('error');
+              setDlError(msg);
+              return { ok: false, error: msg };
+            }
+            return res;
+          }
+          if (window.paijoDesktop?.launchInstallerAndQuit) {
+            const res = await window.paijoDesktop.launchInstallerAndQuit(dlFilePath);
+            if (!res.ok && res.error) {
+              const msg = localizeServerMessage(res.error, locale);
+              setDlStage('error');
+              setDlError(msg);
+              return { ok: false, error: msg };
+            }
+            return res;
+          }
+          const openErr = await window.paijoDesktop?.openDownloadedUpdate?.(dlFilePath);
+          if (openErr) {
+            return { ok: false, error: localizeServerMessage(openErr, locale) };
+          }
+          return { ok: true };
+        }}
+      />
     </div>
   );
 }

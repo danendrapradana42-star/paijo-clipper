@@ -806,7 +806,7 @@ export async function generateAndroidLocalScript(params: {
         captionText: nar,
         imagePrompt:
           String(item.imagePrompt || '').trim() ||
-          `Ilustrasi ${params.aspectRatio} bertema ${params.visualTheme} untuk adegan ${idx + 1}`,
+          `Visual ${params.aspectRatio} bertema ${params.visualTheme} untuk "${String(item.visualTitle || `Adegan ${idx + 1}`).trim()}": ${nar.split(/[.!?]/)[0]?.slice(0, 90) || ''}`,
         durationSec: dur,
         timestampLabel: `${formatClock(startSec)}-${formatClock(endSec)}`,
       };
@@ -837,8 +837,9 @@ export async function generateAndroidLocalScript(params: {
       if (availModels.length > 0) {
         const llmPrompt = `Buat naskah video ${params.aspectRatio} durasi ${params.targetDurationMin} menit (${targetScenes} adegan) dalam bahasa ${params.language} bergaya ${params.videoType} & visual ${params.visualTheme}.
 Topik: "${cleanPrompt}"
+Aturan wajib: imagePrompt setiap adegan harus menggambarkan objek/grafik/perbandingan literal sesuai isi narasi adegan tersebut (tanpa teks umum).
 Jawab HANYA JSON valid:
-{"title":"judul singkat","scenes":[{"visualTitle":"judul adegan","narration":"2-3 kalimat padat","imagePrompt":"deskripsi visual"}]}`;
+{"title":"judul singkat","scenes":[{"visualTitle":"judul adegan 3-5 kata","narration":"2-3 kalimat padat natural","imagePrompt":"deskripsi visual konkret sesuai narasi"}]}`;
 
         const data = await fetchJsonFast<{ message?: { content?: string }; response?: string }>(
           `${ep}/api/chat`,
@@ -849,14 +850,16 @@ Jawab HANYA JSON valid:
               model: pickedModel,
               stream: false,
               format: 'json',
+              keep_alive: '90s',
               options: {
                 num_ctx: budget.recommendedNumCtx,
                 num_thread: budget.maxSafeThreads,
                 num_predict: budget.recommendedMaxOutputTokens,
-                temperature: 0.55,
+                temperature: 0.48,
+                repeat_penalty: 1.12,
               },
               messages: [
-                { role: 'system', content: 'Output strictly valid JSON matching the scenes schema.' },
+                { role: 'system', content: 'Output strictly valid JSON matching the scenes schema. Ground every imagePrompt literally in its narration.' },
                 { role: 'user', content: llmPrompt },
               ],
             }),
@@ -942,6 +945,7 @@ const FEMALE_VOICE_IDS = new Set([
   'aoede',
   'zephyr',
   'leda',
+  'sulafat',
 ]);
 
 function encodeInt16MonoWavToDataUrl(samples: Int16Array, sampleRate: number): string {
@@ -983,7 +987,13 @@ function encodeInt16MonoWavToDataUrl(samples: Int16Array, sampleRate: number): s
 export function synthesizeAndroidLocalSpeechWav(params: {
   text: string;
   voiceName?: string;
-}): { audioDataUrl: string; engineUsed: string; durationSec: number } {
+}): {
+  audioDataUrl: string;
+  engineUsed: string;
+  durationSec: number;
+  engineQuality: 'fallback_tone';
+  isFallbackTone: true;
+} {
   const cleanText = String(params.text || '').trim();
   const words = cleanText.split(/\s+/).filter(Boolean);
   const wordCount = Math.max(4, words.length);
@@ -994,7 +1004,18 @@ export function synthesizeAndroidLocalSpeechWav(params: {
 
   const voiceKey = String(params.voiceName || 'ricky').toLowerCase();
   const isFemale = FEMALE_VOICE_IDS.has(voiceKey);
-  const baseFreq = isFemale ? 215 : 142;
+  const baseFreq =
+    voiceKey === 'ricky'
+      ? 120
+      : voiceKey === 'sikedewo'
+        ? 202
+        : voiceKey === 'todd'
+          ? 151
+          : voiceKey === 'nichalia'
+            ? 232
+            : isFemale
+              ? 212
+              : 142;
   const formant2 = isFemale ? 540 : 390;
 
   // Compute deterministic syllable cadence gates across words
@@ -1010,14 +1031,14 @@ export function synthesizeAndroidLocalSpeechWav(params: {
     const pitchDrop = 1 - 0.04 * (i / totalSamples) + 0.025 * Math.sin(2 * Math.PI * 1.4 * t);
 
     const fund = Math.sin(2 * Math.PI * baseFreq * pitchDrop * t);
-    const overtone = 0.38 * Math.sin(2 * Math.PI * formant2 * pitchDrop * t);
-    const warmth = 0.22 * Math.sin(2 * Math.PI * (baseFreq * 1.5) * t);
+    const overtone = 0.28 * Math.sin(2 * Math.PI * formant2 * pitchDrop * t);
+    const warmth = 0.16 * Math.sin(2 * Math.PI * (baseFreq * 1.5) * t);
 
-    const fadeIn = Math.min(1, i / (sampleRate * 0.08));
-    const fadeOut = Math.min(1, (totalSamples - 1 - i) / (sampleRate * 0.12));
+    const fadeIn = Math.min(1, i / (sampleRate * 0.1));
+    const fadeOut = Math.min(1, (totalSamples - 1 - i) / (sampleRate * 0.15));
     const env = Math.max(0, syllablePulse) * wordLenBias * fadeIn * fadeOut;
 
-    const val = (fund + overtone + warmth) * 0.14 * env;
+    const val = (fund + overtone + warmth) * 0.09 * env;
     pcm[i] = Math.max(-32767, Math.min(32767, Math.round(val * 32767)));
   }
 
@@ -1025,6 +1046,8 @@ export function synthesizeAndroidLocalSpeechWav(params: {
     audioDataUrl: encodeInt16MonoWavToDataUrl(pcm, sampleRate),
     engineUsed: `android-cadence-wav:${params.voiceName || 'ricky'}`,
     durationSec: Math.round(durationSec * 100) / 100,
+    engineQuality: 'fallback_tone',
+    isFallbackTone: true,
   };
 }
 

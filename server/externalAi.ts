@@ -4,6 +4,7 @@ import type express from 'express';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { CloudAiProviderId } from '../src/types/clipper';
 import { getActiveDesktopCloudCreds } from './desktopVault';
+import { normalizeTextForNaturalSpeech } from './localTts';
 
 export interface ResolvedCloudCredentials {
   provider: Exclude<CloudAiProviderId, 'server_default'>;
@@ -434,10 +435,55 @@ export async function callExternalChatText(params: {
   }
 }
 
+function sanitizeAndValidateSvg(rawText: string, width: number, height: number): {
+  svg: string | null;
+  reason?: string;
+} {
+  const svgMatch = /<svg[\s\S]*<\/svg>/i.exec(rawText);
+  if (!svgMatch?.[0]) {
+    return { svg: null, reason: 'missing_svg_tag' };
+  }
+  const sanitized = svgMatch[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '')
+    .trim();
+
+  if (sanitized.length < 650) {
+    return { svg: null, reason: 'svg_too_simple' };
+  }
+  const primitiveCount = (
+    sanitized.match(/<(path|rect|circle|ellipse|polygon|polyline|line|g|text)\b/gi) || []
+  ).length;
+  if (primitiveCount < 8) {
+    return { svg: null, reason: 'too_few_elements' };
+  }
+  const hasDefs = /<(linearGradient|radialGradient)\b/i.test(sanitized);
+  if (!hasDefs) {
+    return { svg: null, reason: 'missing_gradients' };
+  }
+
+  // Ensure exact viewBox matches requested dimensions
+  const withViewBox = /viewBox\s*=/i.test(sanitized)
+    ? sanitized
+    : sanitized.replace(/<svg/i, `<svg viewBox="0 0 ${width} ${height}"`);
+
+  return { svg: withViewBox };
+}
+
 export async function generateExternalSceneVisual(params: {
   creds: ResolvedCloudCredentials;
   visualTitle: string;
   imagePrompt: string;
+  narration?: string;
+  timestampLabel?: string;
+  durationSec?: number;
+  sceneIndex?: number;
+  totalScenes?: number;
+  videoTitle?: string;
+  prevVisualTitle?: string;
+  nextVisualTitle?: string;
   width: number;
   height: number;
   aspectRatio: string;
@@ -445,8 +491,42 @@ export async function generateExternalSceneVisual(params: {
   preferRaster?: boolean;
   allowLocalDesktop?: boolean;
 }): Promise<{ imageDataUrl: string; source: 'ai_raster' | 'ai_vector'; model: string }> {
-  const { creds, visualTitle, imagePrompt, width, height, aspectRatio, theme } = params;
+  const {
+    creds,
+    visualTitle,
+    imagePrompt,
+    narration = '',
+    timestampLabel = '',
+    durationSec,
+    sceneIndex,
+    totalScenes,
+    videoTitle = '',
+    prevVisualTitle = '',
+    nextVisualTitle = '',
+    width,
+    height,
+    aspectRatio,
+    theme,
+  } = params;
   const allowLocalDesktop = Boolean(params.allowLocalDesktop) && !process.env.VERCEL;
+
+  const scenePositionHint =
+    typeof sceneIndex === 'number' && typeof totalScenes === 'number' && totalScenes > 0
+      ? `Scene ${sceneIndex + 1} of ${totalScenes}`
+      : '';
+  const tsHint = timestampLabel ? `at timestamp ${timestampLabel}` : '';
+  const durHint = durationSec ? `(~${Math.round(durationSec)}s)` : '';
+  const groundedRasterPrompt = [
+    videoTitle ? `Video topic: "${videoTitle.slice(0, 120)}".` : '',
+    scenePositionHint || tsHint ? `${scenePositionHint} ${tsHint} ${durHint}.`.trim() : '',
+    visualTitle ? `Scene headline: "${visualTitle.slice(0, 100)}".` : '',
+    narration ? `Exact spoken narration for this moment: "${narration.slice(0, 380)}".` : '',
+    `Concrete visual direction: ${imagePrompt.slice(0, 420)}.`,
+    prevVisualTitle ? `Visual continuity after: "${prevVisualTitle.slice(0, 60)}".` : '',
+    `Style: ${theme}, framing ${aspectRatio}, crisp editorial documentary composition directly illustrating every key subject in the narration, dramatic lighting, no random filler, no watermarks, no garbled text overlays.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   // Raster Image API path for OpenAI / xAI (or Custom if explicit imageModel set)
   const supportsRasterImage =
@@ -480,7 +560,7 @@ export async function generateExternalSceneVisual(params: {
       try {
         const reqBody: Record<string, unknown> = {
           model: modelId,
-          prompt: `${imagePrompt}. Visual style: ${theme}. Framing ${aspectRatio}, cohesive cinematic composition, no text overlays, no watermarks.`,
+          prompt: groundedRasterPrompt,
           n: 1,
         };
         if (creds.provider !== 'xai') {
@@ -540,36 +620,55 @@ export async function generateExternalSceneVisual(params: {
     }
   }
 
-  // Fallback or direct Vector SVG generation via active LLM provider
-  const svgRes = await callExternalChatText({
+  // Fallback or direct Vector SVG generation via active LLM provider (script + timestamp grounded)
+  const buildSvgPrompt = (retryHint?: string) => `You are an elite documentary art director & vector illustrator.
+Create a rich, story-accurate, layered SVG illustration that EXACTLY visualizes the narration spoken at this timestamp — NO generic backgrounds, NO random abstract circles.
+
+Video Title: "${videoTitle.slice(0, 120) || visualTitle.slice(0, 80)}"
+${scenePositionHint || tsHint ? `Timeline Position: ${scenePositionHint} ${tsHint} ${durHint}`.trim() : ''}
+Scene Headline: "${visualTitle.slice(0, 90)}"
+Spoken Narration (MUST illustrate what is literally happening/mentioned here): "${narration.slice(0, 460) || imagePrompt.slice(0, 320)}"
+Concrete Art Direction: "${imagePrompt.slice(0, 360)}"
+${prevVisualTitle ? `Previous Scene: "${prevVisualTitle.slice(0, 60)}"` : ''}
+${nextVisualTitle ? `Next Scene: "${nextVisualTitle.slice(0, 60)}"` : ''}
+Aspect Ratio: ${aspectRatio}, exact viewBox="0 0 ${width} ${height}".
+Theme Mood: ${theme} (cohesive cinematic palette anchored on #070e20, #101d3d, #ff6b00 warm highlight, #38bdf8 cool accent, #c7ff55 data/success accents — adjust tones naturally to fit the subject mood).
+${retryHint ? `\nFix previous issue: ${retryHint}. Make the illustration far richer with 18+ layered shapes, concrete focal objects, gradients, depth shadows, and visual storytelling.` : ''}
+
+Strict rules:
+- Output ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">...</svg>.
+- Include <defs> with at least 3 linearGradient/radialGradient definitions (sky/backdrop, focal glow, material shading).
+- Draw recognizable concrete silhouettes & objects directly tied to the narration (e.g., coins/wallet/receipts/leak pipes for money leaks; shield/umbrella/vault for emergency fund; checklist board/cards/steps for action items; charts/bars/arrows for metrics; people/workspace/clock/location for daily habits).
+- Keep any SVG text minimal and crisp (only key short numbers/data labels explicitly present in the narration, never long paragraphs or titles — UI overlays handle captions).
+- Keep visual composition balanced inside the ${aspectRatio} safe area (leave bottom 24% cleaner for subtitles).
+- Do NOT include <script>, <foreignObject>, inline event handlers, or external URLs.`;
+
+  let svgRes = await callExternalChatText({
     creds,
     allowLocalDesktop,
     systemInstruction:
-      'You are a vector visual artist. Output ONLY valid standalone <svg>...</svg> markup with zero markdown fences and zero commentary.',
-    userPrompt: `Create a rich layered vector illustration in pure SVG for a video scene.
-Aspect Ratio: ${aspectRatio}, exact viewBox="0 0 ${width} ${height}".
-Theme mood: ${theme} (dark moody cinema palette #070e20, #101d3d, #ff6b00 warm accent, #38bdf8 sky, #c7ff55 highlights).
-Scene Title: "${visualTitle.slice(0, 80)}"
-Visual Scene Prompt: "${imagePrompt.slice(0, 320)}"
-
-Strict rules:
-- Return ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">...</svg>.
-- Use rich <defs> linearGradient/radialGradient backgrounds, silhouettes, architecture/landscapes/objects matching the scene prompt, and glowing foreground elements.
-- Do NOT include <script>, <foreignObject>, external image links, or large text labels inside the illustration.`,
-    maxTokens: 2500,
+      'You are an expert editorial vector illustrator. Output ONLY valid standalone <svg>...</svg> markup with zero markdown fences and zero commentary.',
+    userPrompt: buildSvgPrompt(),
+    maxTokens: 3200,
   });
 
-  const svgMatch = /<svg[\s\S]*<\/svg>/i.exec(svgRes.rawText);
-  if (!svgMatch?.[0]) {
-    throw new Error('Model tidak menghasilkan markup SVG yang valid.');
+  let check = sanitizeAndValidateSvg(svgRes.rawText, width, height);
+  if (!check.svg) {
+    svgRes = await callExternalChatText({
+      creds,
+      allowLocalDesktop,
+      systemInstruction:
+        'You are an expert editorial vector illustrator. Output ONLY valid standalone <svg>...</svg> markup with zero markdown fences and zero commentary.',
+      userPrompt: buildSvgPrompt(check.reason || 'incomplete_svg'),
+      maxTokens: 3500,
+    });
+    check = sanitizeAndValidateSvg(svgRes.rawText, width, height);
   }
-  const sanitizedSvg = svgMatch[0]
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
-    .replace(/https?:\/\/[^\s"'<>]+/gi, '');
+  if (!check.svg) {
+    throw new Error('Model tidak menghasilkan ilustrasi SVG yang cukup detail dan valid.');
+  }
 
-  const b64Svg = Buffer.from(sanitizedSvg, 'utf8').toString('base64');
+  const b64Svg = Buffer.from(check.svg, 'utf8').toString('base64');
   return {
     imageDataUrl: `data:image/svg+xml;base64,${b64Svg}`,
     source: 'ai_vector',
@@ -594,9 +693,13 @@ function mapVoiceToOpenAi(voiceName: string, overrideVoice?: string): string {
   if (OPENAI_TTS_VOICES.has(cleanOverride)) return cleanOverride;
   const key = String(voiceName || '').trim().toLowerCase();
   if (OPENAI_TTS_VOICES.has(key)) return key;
-  if (/(kore|aoede|zephyr|leda|despina|erinome|risa|maya|nina)/i.test(key)) return 'nova';
-  if (/(puck|orus|fenrir|alnilam|gacrux|bima)/i.test(key)) return 'echo';
-  if (/(charon|umbriel|iapetus|rasalgethi|ricky|dimas|arya)/i.test(key)) return 'onyx';
+  if (/(ricky)/.test(key)) return 'ash';
+  if (/(sikedewo)/.test(key)) return 'sage';
+  if (/(nichalia)/.test(key)) return 'nova';
+  if (/(todd)/.test(key)) return 'echo';
+  if (/(kore|aoede|zephyr|leda|despina|erinome|risa|maya|nina|sari|nadia)/i.test(key)) return 'nova';
+  if (/(puck|orus|fenrir|alnilam|gacrux|bima|arjun)/i.test(key)) return 'echo';
+  if (/(charon|umbriel|iapetus|rasalgethi|dimas|arya)/i.test(key)) return 'onyx';
   if (/(sulafat|laomedeia|callirrhoe)/i.test(key)) return 'shimmer';
   return 'alloy';
 }
@@ -605,9 +708,15 @@ export async function generateExternalSpeech(params: {
   creds: ResolvedCloudCredentials;
   text: string;
   voiceName: string;
+  language?: string;
   allowLocalDesktop?: boolean;
-}): Promise<{ audioDataUrl: string; engineUsed: string }> {
-  const { creds, text, voiceName } = params;
+}): Promise<{
+  audioDataUrl: string;
+  engineUsed: string;
+  engineQuality: 'studio_neural';
+  isFallbackTone: false;
+}> {
+  const { creds, text, voiceName, language = 'id' } = params;
   const allowLocalDesktop = Boolean(params.allowLocalDesktop) && !process.env.VERCEL;
   if (creds.provider !== 'openai' && creds.provider !== 'custom') {
     throw new Error(
@@ -617,6 +726,7 @@ export async function generateExternalSpeech(params: {
   const baseUrl = await resolveProviderEndpoint(creds, allowLocalDesktop);
   const model = creds.ttsModel || 'tts-1';
   const voice = mapVoiceToOpenAi(voiceName, creds.ttsVoice);
+  const normalizedInput = normalizeTextForNaturalSpeech(text, language).slice(0, 4000);
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 45_000);
@@ -630,7 +740,7 @@ export async function generateExternalSpeech(params: {
       body: JSON.stringify({
         model,
         voice,
-        input: text.slice(0, 4000),
+        input: normalizedInput,
         response_format: 'wav',
       }),
       signal: ctrl.signal,
@@ -643,6 +753,8 @@ export async function generateExternalSpeech(params: {
     return {
       audioDataUrl: `data:audio/wav;base64,${buf.toString('base64')}`,
       engineUsed: `${creds.provider}:${model}:${voice}`,
+      engineQuality: 'studio_neural',
+      isFallbackTone: false,
     };
   } finally {
     clearTimeout(timer);

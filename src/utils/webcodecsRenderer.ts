@@ -7,14 +7,18 @@ import type {
   AiVisualEffect,
   CaptionSettings,
   ExportFormat,
+  ExportResolution,
   HookOverlaySettings,
 } from '../types/clipper';
 import {
-  getAiAspectRatioSpec,
   renderTimelineFrame,
   type TimelineSegment,
 } from './aiPipeline';
-import { acquireMobileWakeLock, isAndroidDevice } from './mobilePlatform';
+import {
+  acquireMobileWakeLock,
+  getMobileSafeExportDimensions,
+  isAndroidDevice,
+} from './mobilePlatform';
 
 export function isWebCodecsRenderSupported(): boolean {
   return (
@@ -45,12 +49,49 @@ export async function mixTimelineAudioOffline(params: {
   const masterGain = offline.createGain();
   masterGain.gain.value = Math.max(0.3, Math.min(2, params.audioGain));
 
+  let inputNode: AudioNode = masterGain;
+
   if (params.enhanceAudio) {
+    const highpass = offline.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 80;
+    highpass.Q.value = 0.7;
+
+    const warmth = offline.createBiquadFilter();
+    warmth.type = 'lowshelf';
+    warmth.frequency.value = 180;
+    warmth.gain.value = 1.1;
+
+    const presence = offline.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 3000;
+    presence.Q.value = 1.1;
+    presence.gain.value = 2.4;
+
     const comp = offline.createDynamicsCompressor();
-    comp.threshold.value = -18;
-    comp.ratio.value = 4;
-    masterGain.connect(comp);
-    comp.connect(offline.destination);
+    comp.threshold.value = -20;
+    comp.knee.value = 12;
+    comp.ratio.value = 3.2;
+    comp.attack.value = 0.008;
+    comp.release.value = 0.16;
+
+    const makeup = offline.createGain();
+    makeup.gain.value = 1.14;
+
+    const limiter = offline.createDynamicsCompressor();
+    limiter.threshold.value = -1.5;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.06;
+
+    masterGain.connect(highpass);
+    highpass.connect(warmth);
+    warmth.connect(presence);
+    presence.connect(comp);
+    comp.connect(makeup);
+    makeup.connect(limiter);
+    limiter.connect(offline.destination);
   } else {
     masterGain.connect(offline.destination);
   }
@@ -63,8 +104,20 @@ export async function mixTimelineAudioOffline(params: {
       const decoded = await offline.decodeAudioData(raw);
       const src = offline.createBufferSource();
       src.buffer = decoded;
-      src.connect(masterGain);
-      src.start(seg.startSec);
+
+      // Micro fade-in/out (15ms) to eliminate clicks/pops at scene boundaries
+      const clipGain = offline.createGain();
+      const t0 = Math.max(0, seg.startSec);
+      const dur = Math.max(0.05, decoded.duration);
+      const fade = Math.min(0.018, dur * 0.2);
+      clipGain.gain.setValueAtTime(0.0001, t0);
+      clipGain.gain.linearRampToValueAtTime(1, t0 + fade);
+      clipGain.gain.setValueAtTime(1, Math.max(t0 + fade, t0 + dur - fade));
+      clipGain.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+
+      src.connect(clipGain);
+      clipGain.connect(inputNode);
+      src.start(t0);
     } catch {
       // Skip unreadable track cleanly
     }
@@ -157,7 +210,8 @@ async function pickSupportedVideoConfig(
   format: ExportFormat,
   width: number,
   height: number,
-  fps: number
+  fps: number,
+  preferredBitrate?: number
 ): Promise<{
   container: 'mp4' | 'webm';
   encoderCodec: string;
@@ -166,9 +220,57 @@ async function pickSupportedVideoConfig(
   muxerAudioCodec: string;
   bitrate: number;
 } | null> {
-  const candidates =
-    format === 'mp4'
+  const isHighRes = Math.max(width, height) > 1280;
+  const isUltraRes = Math.max(width, height) > 2048;
+  const mp4Candidates = isUltraRes
+    ? [
+        {
+          container: 'mp4' as const,
+          encoderCodec: 'avc1.640033',
+          muxerCodec: 'avc',
+          audioCodec: 'mp4a.40.2' as const,
+          muxerAudioCodec: 'aac',
+        },
+        {
+          container: 'mp4' as const,
+          encoderCodec: 'avc1.4d4032',
+          muxerCodec: 'avc',
+          audioCodec: 'mp4a.40.2' as const,
+          muxerAudioCodec: 'aac',
+        },
+        {
+          container: 'mp4' as const,
+          encoderCodec: 'avc1.4d4028',
+          muxerCodec: 'avc',
+          audioCodec: 'mp4a.40.2' as const,
+          muxerAudioCodec: 'aac',
+        },
+      ]
+    : isHighRes
       ? [
+          {
+            container: 'mp4' as const,
+            encoderCodec: 'avc1.4d4028',
+            muxerCodec: 'avc',
+            audioCodec: 'mp4a.40.2' as const,
+            muxerAudioCodec: 'aac',
+          },
+          {
+            container: 'mp4' as const,
+            encoderCodec: 'avc1.640028',
+            muxerCodec: 'avc',
+            audioCodec: 'mp4a.40.2' as const,
+            muxerAudioCodec: 'aac',
+          },
+          {
+            container: 'mp4' as const,
+            encoderCodec: 'avc1.4d401f',
+            muxerCodec: 'avc',
+            audioCodec: 'mp4a.40.2' as const,
+            muxerAudioCodec: 'aac',
+          },
+        ]
+      : [
           {
             container: 'mp4' as const,
             encoderCodec: 'avc1.42001f',
@@ -183,6 +285,12 @@ async function pickSupportedVideoConfig(
             audioCodec: 'mp4a.40.2' as const,
             muxerAudioCodec: 'aac',
           },
+        ];
+
+  const candidates =
+    format === 'mp4'
+      ? [
+          ...mp4Candidates,
           {
             container: 'webm' as const,
             encoderCodec: 'vp8',
@@ -206,16 +314,11 @@ async function pickSupportedVideoConfig(
             audioCodec: 'opus' as const,
             muxerAudioCodec: 'A_OPUS',
           },
-          {
-            container: 'mp4' as const,
-            encoderCodec: 'avc1.42001f',
-            muxerCodec: 'avc',
-            audioCodec: 'mp4a.40.2' as const,
-            muxerAudioCodec: 'aac',
-          },
+          ...mp4Candidates,
         ];
 
-  const targetBitrate = isAndroidDevice() ? 3_800_000 : 5_000_000;
+  const baseBitrate = preferredBitrate || 5_000_000;
+  const targetBitrate = isAndroidDevice() ? Math.min(baseBitrate, 5_500_000) : baseBitrate;
   for (const cand of candidates) {
     try {
       const vSupport = await VideoEncoder.isConfigSupported({
@@ -254,6 +357,7 @@ export async function renderAiVideoWebCodecs(params: {
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
+  exportResolution?: ExportResolution;
   signal: AbortSignal;
   onProgress: (pct: number, sec: number, totalSec: number, speedFactor?: number) => void;
 }): Promise<{
@@ -278,6 +382,7 @@ export async function renderAiVideoWebCodecs(params: {
     audioGain,
     enhanceAudio,
     exportFormat,
+    exportResolution = '1080p',
     signal,
     onProgress,
   } = params;
@@ -292,10 +397,10 @@ export async function renderAiVideoWebCodecs(params: {
 
   const isAndroid = isAndroidDevice();
   const fps = isAndroid ? 24 : 30;
-  const spec = getAiAspectRatioSpec(aspectRatio);
-  const W = spec.width;
-  const H = spec.height;
-  const codecCfg = await pickSupportedVideoConfig(exportFormat, W, H, fps);
+  const dims = getMobileSafeExportDimensions(aspectRatio, exportResolution);
+  const W = dims.width;
+  const H = dims.height;
+  const codecCfg = await pickSupportedVideoConfig(exportFormat, W, H, fps, dims.bitrate);
   if (!codecCfg) {
     throw new Error(tActive('utils.webcodecsUnavailable'));
   }

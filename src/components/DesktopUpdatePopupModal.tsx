@@ -22,6 +22,7 @@ import {
 } from '../utils/desktopUpdater';
 import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
 import type { DesktopInstallVariant } from '../types/clipper';
+import { UpdateRestartPopup } from './UpdateRestartPopup';
 
 interface DesktopUpdatePopupModalProps {
   open: boolean;
@@ -61,6 +62,7 @@ export function DesktopUpdatePopupModal({
   const [dlFilename, setDlFilename] = useState('');
   const [dlFilePath, setDlFilePath] = useState('');
   const [dlError, setDlError] = useState('');
+  const [restartPopupDismissed, setRestartPopupDismissed] = useState(false);
 
   const artifacts = useMemo(() => githubCheck?.artifacts || [], [githubCheck]);
   const activeArtifact: DesktopArtifactInfo | null = useMemo(
@@ -111,6 +113,7 @@ export function DesktopUpdatePopupModal({
     setReceivedBytes(0);
     setTotalBytes(0);
     setSpeedBps(0);
+    setRestartPopupDismissed(false);
   }, [latestVersion]);
 
   if (!open) return null;
@@ -142,6 +145,7 @@ export function DesktopUpdatePopupModal({
     setTotalBytes(artifact.sizeBytes || 0);
     setSpeedBps(0);
     setDlStage('downloading');
+    setRestartPopupDismissed(false);
 
     if (window.paijoDesktop?.downloadUpdate) {
       const res = await window.paijoDesktop.downloadUpdate({
@@ -169,17 +173,33 @@ export function DesktopUpdatePopupModal({
     setDlStage('idle');
   };
 
-  const handleRunAndQuit = async () => {
-    if (!dlFilePath) return;
+  const handleRunAndQuit = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!dlFilePath) return { ok: false, error: 'File update belum ditemukan.' };
+    if (window.paijoDesktop?.installUpdateSilently) {
+      const res = await window.paijoDesktop.installUpdateSilently(dlFilePath);
+      if (!res.ok && res.error) {
+        const msg = localizeServerMessage(res.error, locale);
+        setDlStage('error');
+        setDlError(msg);
+        return { ok: false, error: msg };
+      }
+      return res;
+    }
     if (window.paijoDesktop?.launchInstallerAndQuit) {
       const res = await window.paijoDesktop.launchInstallerAndQuit(dlFilePath);
       if (!res.ok && res.error) {
+        const msg = localizeServerMessage(res.error, locale);
         setDlStage('error');
-        setDlError(localizeServerMessage(res.error, locale));
+        setDlError(msg);
+        return { ok: false, error: msg };
       }
-      return;
+      return res;
     }
-    await window.paijoDesktop?.openDownloadedUpdate?.(dlFilePath);
+    const openErr = await window.paijoDesktop?.openDownloadedUpdate?.(dlFilePath);
+    if (openErr) {
+      return { ok: false, error: localizeServerMessage(openErr, locale) };
+    }
+    return { ok: true };
   };
 
   return (
@@ -442,6 +462,14 @@ export function DesktopUpdatePopupModal({
           </div>
         </div>
       </div>
+      <UpdateRestartPopup
+        open={dlStage === 'done' && Boolean(dlFilePath) && !restartPopupDismissed}
+        mode="installer"
+        version={latestVersion}
+        filename={dlFilename || activeArtifact?.filename}
+        onConfirmRestart={handleRunAndQuit}
+        onDismiss={() => setRestartPopupDismissed(true)}
+      />
     </div>
   );
 }

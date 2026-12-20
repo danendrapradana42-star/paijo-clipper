@@ -71,9 +71,11 @@ import {
   transcribeExternalAudio,
 } from './externalAi';
 import {
+  normalizeTextForNaturalSpeech,
   probeLocalTtsCapability,
   synthesizeLocalSpeechWav,
   type LocalVoiceProvider,
+  type TtsEngineQuality,
 } from './localTts';
 import {
   VOICE_STUDIO_ASSETS,
@@ -2190,13 +2192,16 @@ export function createApiApp(): express.Express {
       }
 
       const scriptSystemInstruction =
-        'You are an experienced documentary and short/long-form video director and scriptwriter. Write substantive, concrete, natural spoken scenes that meet the exact target duration (minimum 5 minutes). Never use em dashes or empty AI clichés like "unlock", "seamless", "elevate", "testament", or "in today\'s fast-paced world". Output strictly valid JSON matching the requested schema.';
+        'You are an experienced documentary and short/long-form video director, art director, and scriptwriter. Write substantive, concrete, natural spoken scenes that meet the exact target duration (minimum 5 minutes). Every scene imagePrompt MUST specifically describe the concrete objects, setting, action, mood, and any numeric data mentioned in that scene narration and timestamp — never vague placeholders. Never use em dashes or empty AI clichés like "unlock", "seamless", "elevate", "testament", or "in today\'s fast-paced world". Output strictly valid JSON matching the requested schema.';
       const scriptUserPrompt = `Create a ${framingLabel} long-form explainer/storytelling video script about: "${cleanPrompt}".
 Language for title, summary, visualTitle, and narration: ${langLabel}.
 Style/type: ${videoType}, visual mood: ${visualTheme}, aspect ratio: ${safeRatio}.
 Minimum total duration: ${safeMinutes} minutes (${targetTotalSec} seconds).
 Generate exactly ${targetScenes} sequential scenes structured clearly from Hook -> Context -> Deep Dive Sections -> Real Examples -> Conclusion & Call-to-Action.
-Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with rich, non-repetitive spoken narration (~30-46 words per scene), a concise visualTitle (3-6 words), and a detailed visual scene description in imagePrompt.
+Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with:
+- rich, natural, non-repetitive spoken narration (~30-46 words per scene, properly punctuated for crisp voice-over pacing),
+- a concise visualTitle (3-6 words),
+- a concrete, literal imagePrompt (20-38 words in English or ${langLabel}) describing EXACTLY what must appear on screen for that narration & timestamp: foreground focal subject/object, specific setting/environment, visible action/metaphor, lighting/color mood, and any exact numbers/metrics mentioned in the narration (e.g. "Rp 500 ribu", "20%", "3 langkah").
 Return valid JSON object with fields:
 {
   "title": string,
@@ -2324,12 +2329,21 @@ Return valid JSON object with fields:
     }
   });
 
-  // Automated Scene Image Generation (Local SD/OpenAI Image Endpoint OR Free Gemini 4 Vector Art SVG)
+  // Automated Scene Image Generation (Local SD/OpenAI Image Endpoint OR Script & Timestamp-Grounded AI Vector SVG)
   app.post('/api/ai-video/scene-image', async (req, res) => {
     try {
       const {
         visualTitle = '',
         imagePrompt = '',
+        narration = '',
+        timestampLabel = '',
+        durationSec = 0,
+        sceneIndex = -1,
+        totalScenes = 0,
+        videoTitle = '',
+        prevVisualTitle = '',
+        nextVisualTitle = '',
+        videoType = 'general',
         aspectRatio = '9:16',
         width = 720,
         height = 1280,
@@ -2339,15 +2353,64 @@ Return valid JSON object with fields:
         clientMode = 'web',
       } = req.body ?? {};
 
-      const cleanPrompt = String(imagePrompt || visualTitle || '').trim();
-      if (!cleanPrompt) {
-        res.status(400).json({ error: 'Prompt gambar adegan kosong.' });
+      const cleanNarration = String(narration || '').trim();
+      const cleanVisualTitle = String(visualTitle || '').trim();
+      const cleanPrompt = String(imagePrompt || cleanNarration || cleanVisualTitle || '').trim();
+      if (!cleanPrompt && !cleanNarration) {
+        res.status(400).json({ error: 'Prompt dan narasi adegan kosong.' });
         return;
       }
+
+      const cleanTimestamp = String(timestampLabel || '').trim();
+      const cleanVideoTitle = String(videoTitle || '').trim();
+      const cleanPrevTitle = String(prevVisualTitle || '').trim();
+      const cleanNextTitle = String(nextVisualTitle || '').trim();
+      const cleanDur = Number(durationSec) > 0 ? Number(durationSec) : undefined;
+      const cleanIdx = Number.isInteger(Number(sceneIndex)) && Number(sceneIndex) >= 0 ? Number(sceneIndex) : undefined;
+      const cleanTotal = Number.isInteger(Number(totalScenes)) && Number(totalScenes) > 0 ? Number(totalScenes) : undefined;
+
+      // Extract concrete numbers/keywords to surface alignment metadata
+      const combinedText = `${cleanVisualTitle} ${cleanNarration} ${cleanPrompt}`;
+      const matchedKeywords = Array.from(
+        new Set(
+          (
+            combinedText.match(
+              /\b(?:Rp\.?\s?\d[\d.,]*(?:\s?(?:jt|juta|rb|ribu|miliar))?|\d+(?:[.,]\d+)?\s?%|\d+\s?(?:hari|bulan|tahun|langkah|menit|detik|tips|cara|aturan|persen|steps?|days?|months?|years?)|[A-Za-zÀ-ÿ]{5,})\b/gi
+            ) || []
+          )
+            .map((w) => w.trim())
+            .filter(
+              (w) =>
+                !/^(adalah|untuk|dengan|dalam|tidak|yang|bukan|seperti|karena|sudah|bisa|akan|sangat|lebih|harus|kalau|tetapi|namun|hanya|semua|setiap|sebuah|orang|video|adegan|visual|scene|frame|image|prompt|about|which|their|there|these|would|could|should)$/i.test(
+                  w
+                )
+            )
+        )
+      ).slice(0, 6);
+
+      const groundedVisualSummary = [
+        cleanIdx !== undefined && cleanTotal ? `Scene ${cleanIdx + 1}/${cleanTotal}` : '',
+        cleanTimestamp ? `@ ${cleanTimestamp}` : '',
+        cleanVisualTitle,
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
       const w = Math.max(360, Math.min(1280, Math.round(Number(width) || 720)));
       const h = Math.max(360, Math.min(1280, Math.round(Number(height) || 1280)));
       const isDesktop = !process.env.VERCEL && String(clientMode) === 'desktop';
+
+      const groundedRasterPrompt = [
+        cleanVideoTitle ? `Video topic: "${cleanVideoTitle.slice(0, 120)}".` : '',
+        cleanIdx !== undefined && cleanTotal ? `Scene ${cleanIdx + 1} of ${cleanTotal}` : '',
+        cleanTimestamp ? `timestamp ${cleanTimestamp}` : '',
+        cleanVisualTitle ? `headline "${cleanVisualTitle.slice(0, 90)}"` : '',
+        cleanNarration ? `illustrating narration: "${cleanNarration.slice(0, 320)}"` : '',
+        `visual direction: ${cleanPrompt.slice(0, 360)}`,
+        `${theme} style, crisp documentary composition, no watermarks, no garbled text.`,
+      ]
+        .filter(Boolean)
+        .join(', ');
 
       // Path 1: Local Stable Diffusion / OpenAI-compatible Image Generation Endpoint (Desktop)
       if (isDesktop && (engineMode === 'local_image' || (engineMode === 'auto' && localImageEndpoint))) {
@@ -2364,7 +2427,7 @@ Return valid JSON object with fields:
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                prompt: `${cleanPrompt}, ${theme} visual style, rich atmosphere, no text`,
+                prompt: groundedRasterPrompt,
                 size: w > h ? '1024x768' : h > w ? '768x1024' : '1024x1024',
                 response_format: 'b64_json',
               }),
@@ -2378,6 +2441,9 @@ Return valid JSON object with fields:
                 res.json({
                   imageDataUrl: `data:image/png;base64,${b64}`,
                   source: 'local_image',
+                  visualSummary: groundedVisualSummary,
+                  matchedKeywords,
+                  timestampLabel: cleanTimestamp,
                 });
                 return;
               }
@@ -2392,9 +2458,9 @@ Return valid JSON object with fields:
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                prompt: `${cleanPrompt}, ${theme} mood, cinematic lighting, high detail, no watermark, no text`,
-                negative_prompt: 'text, watermark, blurry, lowres, deformed',
-                steps: 18,
+                prompt: groundedRasterPrompt,
+                negative_prompt: 'text, watermark, blurry, lowres, deformed, random unrelated object',
+                steps: 20,
                 width: sdW,
                 height: sdH,
               }),
@@ -2406,6 +2472,9 @@ Return valid JSON object with fields:
                 res.json({
                   imageDataUrl: `data:image/png;base64,${b64}`,
                   source: 'local_image',
+                  visualSummary: groundedVisualSummary,
+                  matchedKeywords,
+                  timestampLabel: cleanTimestamp,
                 });
                 return;
               }
@@ -2429,8 +2498,16 @@ Return valid JSON object with fields:
         if (cloudCreds.provider !== 'gemini') {
           const generated = await generateExternalSceneVisual({
             creds: cloudCreds,
-            visualTitle: String(visualTitle || ''),
+            visualTitle: cleanVisualTitle,
             imagePrompt: cleanPrompt,
+            narration: cleanNarration,
+            timestampLabel: cleanTimestamp,
+            durationSec: cleanDur,
+            sceneIndex: cleanIdx,
+            totalScenes: cleanTotal,
+            videoTitle: cleanVideoTitle,
+            prevVisualTitle: cleanPrevTitle,
+            nextVisualTitle: cleanNextTitle,
             width: w,
             height: h,
             aspectRatio: String(aspectRatio || '9:16'),
@@ -2446,51 +2523,141 @@ Return valid JSON object with fields:
           res.json({
             imageDataUrl: generated.imageDataUrl,
             source: generated.source,
+            visualSummary: groundedVisualSummary,
+            matchedKeywords,
+            timestampLabel: cleanTimestamp,
           });
           return;
         }
 
         const ai = createGeminiClient(cloudCreds.apiKey, 'v1beta');
-        const svgPrompt = `Create a standalone rich layered vector illustration in pure SVG for a video scene.
-Aspect Ratio: ${aspectRatio}, exact viewBox="0 0 ${w} ${h}".
-Theme mood: ${theme} (dark moody cinema palette #070e20, #101d3d, #ff6b00 warm accent, #38bdf8 sky, #c7ff55 highlights).
-Scene Title: "${String(visualTitle).slice(0, 80)}"
-Visual Scene Prompt: "${cleanPrompt.slice(0, 320)}"
-
-Strict rules:
-- Return ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">...</svg> without markdown fences.
-- Use rich <defs> linearGradient/radialGradient backgrounds, silhouettes, geometric architecture/landscapes/objects matching the scene prompt, soft glow shapes, and layered foreground elements.
-- Do NOT include <script>, <foreignObject>, external image links, or large text labels inside the illustration.`;
-
-        const aiRes = await withRetry(() =>
-          ai.models.generateContent({
-            model: cloudCreds.model || 'gemini-4-hydrogen',
-            contents: svgPrompt,
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          })
+        const svgModelCandidates = Array.from(
+          new Set(
+            [
+              cloudCreds.model || '',
+              'gemini-3.5-flash-lite',
+              'gemini-3-flash-preview',
+              'gemini-3.5-flash',
+            ].filter(Boolean)
+          )
         );
 
-        const rawText = (aiRes.text || '').trim();
-        const svgMatch = /<svg[\s\S]*<\/svg>/i.exec(rawText);
-        if (svgMatch?.[0]) {
-          const sanitizedSvg = svgMatch[0]
+        const validateAndSanitizeGeminiSvg = (raw: string): { svg: string | null; reason?: string } => {
+          const m = /<svg[\s\S]*<\/svg>/i.exec(raw);
+          if (!m?.[0]) return { svg: null, reason: 'missing <svg>...</svg> root tag' };
+          const cleaned = m[0]
             .replace(/<script[\s\S]*?<\/script>/gi, '')
             .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
             .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
-            .replace(/https?:\/\/[^\s"'<>]+/gi, '');
+            .replace(/https?:\/\/[^\s"'<>]+/gi, '')
+            .trim();
+          if (cleaned.length < 750) return { svg: null, reason: 'SVG markup is too sparse/short (<750 chars)' };
+          const primCount = (
+            cleaned.match(/<(path|rect|circle|ellipse|polygon|polyline|line|g)\b/gi) || []
+          ).length;
+          if (primCount < 10) return { svg: null, reason: `only ${primCount} shapes found; need at least 12 layered shapes` };
+          if (!/<(linearGradient|radialGradient)\b/i.test(cleaned)) {
+            return { svg: null, reason: 'missing <linearGradient> or <radialGradient> inside <defs>' };
+          }
+          const withViewBox = /viewBox\s*=/i.test(cleaned)
+            ? cleaned
+            : cleaned.replace(/<svg/i, `<svg viewBox="0 0 ${w} ${h}"`);
+          return { svg: withViewBox };
+        };
 
+        const buildGeminiSvgPrompt = (retryReason?: string) => `You are an elite editorial documentary art director & vector illustrator.
+Design a crisp, story-accurate, layered SVG illustration (25 to 45 clean shapes) that LITERALLY depicts the spoken narration at this exact video timestamp. NO generic abstract circles, NO unrelated filler backgrounds.
+
+Video Topic: "${cleanVideoTitle.slice(0, 120) || cleanVisualTitle.slice(0, 80)}"
+Video Category: ${String(videoType || 'general')}
+${cleanIdx !== undefined && cleanTotal ? `Scene Position: Scene ${cleanIdx + 1} of ${cleanTotal}` : ''}
+${cleanTimestamp ? `Timestamp on Timeline: ${cleanTimestamp}${cleanDur ? ` (~${Math.round(cleanDur)}s)` : ''}` : ''}
+Scene Headline: "${cleanVisualTitle.slice(0, 90)}"
+Exact Spoken Narration (ILLUSTRATE THIS LITERALLY): "${cleanNarration.slice(0, 480) || cleanPrompt.slice(0, 360)}"
+Concrete Visual Direction: "${cleanPrompt.slice(0, 380)}"
+Key Terms/Metrics to Represent Visually: ${matchedKeywords.length ? matchedKeywords.join(', ') : 'follow narration'}
+${cleanPrevTitle ? `Previous Scene Context: "${cleanPrevTitle.slice(0, 70)}"` : ''}
+${cleanNextTitle ? `Next Scene Context: "${cleanNextTitle.slice(0, 70)}"` : ''}
+Canvas: aspect ratio ${aspectRatio}, EXACT viewBox="0 0 ${w} ${h}" width="${w}" height="${h}".
+Theme Mood: ${theme} (deep cinematic palette rooted in #070e20, #101d3d, #ff6b00 warm accent, #38bdf8 cool accent, #c7ff55 highlight — harmonize with the scene's emotional tone).
+${retryReason ? `\nCRITICAL FIX FROM PREVIOUS ATTEMPT (${retryReason}): Output a complete, valid SVG with 22-40 crisp layered shapes, proper <defs> gradients, unmistakable focal objects matching "${cleanVisualTitle}", and balanced composition.` : ''}
+
+Strict rules:
+- Output ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">...</svg> with zero markdown fences and zero commentary.
+- Define 3 to 5 gradients inside <defs> (atmospheric background, focal object shading, radial spotlight/glow).
+- Target 25 to 45 crisp layered shapes (do NOT over-detail above 55 shapes so output stays fast & complete).
+- Compose 3 depth layers: (1) atmospheric environment/setting matching narration, (2) unmistakable hero focal illustration/infographic/objects tied directly to the spoken script (e.g., leaking wallet/coins/receipts for spending leaks; glowing shield/umbrella/vault/bar chart for emergency savings; numbered clipboard/checkbox steps for action plan; timeline arrows for schedules; device/screen/network for tech), (3) crisp foreground accents/rim light.
+- Keep bottom 24% visually calmer and darker so subtitle overlays remain legible.
+- You may include 1 to 3 ultra-short crisp numeric callouts (like exact percentages, Rupiah values, or day counts from the narration) — NO full sentences or paragraphs.
+- Never include <script>, <foreignObject>, inline event handlers, or external URLs.`;
+
+        const runSvgWithFallback = async (retryReason?: string) => {
+          let lastErr: unknown;
+          for (const candidateModel of svgModelCandidates) {
+            try {
+              const interaction = await ai.interactions.create({
+                model: candidateModel,
+                input: buildGeminiSvgPrompt(retryReason),
+                generation_config: {
+                  thinking_level: 'low',
+                  max_output_tokens: 3800,
+                },
+                store: false,
+              } as never);
+              const outText = String(interaction.output_text || '').trim();
+              if (outText) {
+                const rawUsage = (
+                  interaction as {
+                    usage?: {
+                      total_input_tokens?: number;
+                      total_output_tokens?: number;
+                      total_tokens?: number;
+                    };
+                  }
+                ).usage;
+                const usageMeta = rawUsage
+                  ? {
+                      promptTokenCount: Number(rawUsage.total_input_tokens) || 0,
+                      candidatesTokenCount: Number(rawUsage.total_output_tokens) || 0,
+                      totalTokenCount: Number(rawUsage.total_tokens) || 0,
+                    }
+                  : undefined;
+                return {
+                  outText,
+                  modelUsed: candidateModel,
+                  usage: usageMeta,
+                };
+              }
+            } catch (err: unknown) {
+              lastErr = err;
+            }
+          }
+          if (lastErr) throw lastErr;
+          return { outText: '', modelUsed: svgModelCandidates[0], usage: undefined };
+        };
+
+        let attempt = await runSvgWithFallback();
+        let validated = validateAndSanitizeGeminiSvg(attempt.outText);
+        if (!validated.svg) {
+          attempt = await runSvgWithFallback(validated.reason);
+          validated = validateAndSanitizeGeminiSvg(attempt.outText);
+        }
+
+        if (validated.svg) {
           recordCloudTokenUsage({
             feature: 'script',
-            model: cloudCreds.model || 'gemini-4-hydrogen',
-            usageMetadata: (aiRes as { usageMetadata?: unknown }).usageMetadata,
+            model: attempt.modelUsed,
+            usageMetadata: attempt.usage,
           });
 
-          const b64Svg = Buffer.from(sanitizedSvg, 'utf8').toString('base64');
+          const b64Svg = Buffer.from(validated.svg, 'utf8').toString('base64');
           res.json({
             imageDataUrl: `data:image/svg+xml;base64,${b64Svg}`,
             source: 'ai_vector',
+            modelUsed: attempt.modelUsed,
+            visualSummary: groundedVisualSummary,
+            matchedKeywords,
+            timestampLabel: cleanTimestamp,
           });
           return;
         }
@@ -2509,8 +2676,15 @@ Strict rules:
   });
 
   // Bounded in-memory TTS cache to avoid redundant API calls on retries/re-renders
-  const ttsAudioCache = new Map<string, { audioDataUrl: string; engineUsed: string }>();
-  const setCachedTts = (key: string, val: { audioDataUrl: string; engineUsed: string }) => {
+  type CachedTtsPayload = {
+    audioDataUrl: string;
+    engineUsed: string;
+    engineQuality: TtsEngineQuality;
+    isFallbackTone?: boolean;
+    tokenUsage?: unknown;
+  };
+  const ttsAudioCache = new Map<string, CachedTtsPayload>();
+  const setCachedTts = (key: string, val: CachedTtsPayload) => {
     if (ttsAudioCache.size >= 80) {
       const firstKey = ttsAudioCache.keys().next().value;
       if (firstKey) ttsAudioCache.delete(firstKey);
@@ -2518,25 +2692,45 @@ Strict rules:
     ttsAudioCache.set(key, val);
   };
 
+  const BCP47_TTS_LANG_MAP: Record<string, string> = {
+    id: 'id-ID',
+    en: 'en-US',
+    es: 'es-ES',
+    pt: 'pt-BR',
+    fr: 'fr-FR',
+    de: 'de-DE',
+    ja: 'ja-JP',
+    ko: 'ko-KR',
+    zh: 'zh-CN',
+    ar: 'ar-SA',
+    hi: 'hi-IN',
+  };
+
   app.post('/api/ai-video/voice', async (req, res) => {
     try {
       const {
         text,
         voiceName = 'ricky',
-        style = 'Clear, engaging short-form video narrator',
+        style = 'Clear, warm, natural documentary narrator with crisp Indonesian pacing',
         voiceProvider = 'local_auto',
         language = 'id',
         clientMode = 'web',
       } = req.body ?? {};
-      const cleanText = String(text || '').trim();
-      if (!cleanText) {
+      const rawText = String(text || '').trim();
+      if (!rawText) {
+        res.status(400).json({ error: 'Teks narasi kosong.' });
+        return;
+      }
+
+      const langCode = String(language || 'id').toLowerCase().slice(0, 2);
+      const normalizedText = normalizeTextForNaturalSpeech(rawText, langCode);
+      if (!normalizedText) {
         res.status(400).json({ error: 'Teks narasi kosong.' });
         return;
       }
 
       const requestedVoice = String(voiceName || 'ricky');
-      const requestedStyle = String(style || 'Clear, engaging short-form video narrator').trim();
-      const langCode = String(language || 'id').toLowerCase();
+      const requestedStyle = String(style || 'Clear, warm, natural documentary narrator').trim();
       const isWebMode = Boolean(process.env.VERCEL) || String(clientMode) !== 'desktop';
       const desktopUserCloudCreds = !isWebMode
         ? resolveRequestCloudAi(req, { allowDesktopVault: true, allowServerEnvFallback: false })
@@ -2549,7 +2743,7 @@ Strict rules:
         vProvider = 'local_auto';
       }
 
-      const cacheKey = `${vProvider}|${requestedVoice}|${requestedStyle}|${langCode}|${cleanText}`;
+      const cacheKey = `v3|${vProvider}|${requestedVoice}|${requestedStyle}|${langCode}|${normalizedText}`;
       const cached = ttsAudioCache.get(cacheKey);
       if (cached) {
         res.json(cached);
@@ -2558,16 +2752,13 @@ Strict rules:
 
       if (vProvider !== 'gemini') {
         const localRes = await synthesizeLocalSpeechWav({
-          text: cleanText,
+          text: normalizedText,
           voiceName: requestedVoice,
           style: requestedStyle,
           language: langCode,
           provider: vProvider,
         });
-        if (
-          vProvider !== 'local_auto' ||
-          (localRes.engineUsed !== 'builtin-cadence-offline' && localRes.engineUsed !== 'local-cadence')
-        ) {
+        if (!localRes.isFallbackTone) {
           setCachedTts(cacheKey, localRes);
         }
         res.json(localRes);
@@ -2594,8 +2785,9 @@ Strict rules:
         if (cloudCreds.provider === 'openai' || cloudCreds.provider === 'custom') {
           const speechRes = await generateExternalSpeech({
             creds: cloudCreds,
-            text: cleanText,
+            text: normalizedText,
             voiceName: requestedVoice,
+            language: langCode,
             allowLocalDesktop: !isWebMode,
           });
           setCachedTts(providerCacheKey, speechRes);
@@ -2604,13 +2796,15 @@ Strict rules:
         }
         if (!isWebMode) {
           const localRes = await synthesizeLocalSpeechWav({
-            text: cleanText,
+            text: normalizedText,
             voiceName: requestedVoice,
             style: requestedStyle,
             language: langCode,
             provider: 'local_auto',
           });
-          setCachedTts(providerCacheKey, localRes);
+          if (!localRes.isFallbackTone) {
+            setCachedTts(providerCacheKey, localRes);
+          }
           res.json(localRes);
           return;
         }
@@ -2658,138 +2852,119 @@ Strict rules:
           ? requestedVoice
           : 'Kore';
 
+      const bcp47Lang = BCP47_TTS_LANG_MAP[langCode] || 'id-ID';
       const langLabel = LANGUAGE_NAME_MAP[langCode] || 'Indonesian (Bahasa Indonesia)';
+      const isGenericDefaultStyle = /^clear,\s*engaging short-form video narrator$/i.test(requestedStyle);
       const combinedStyle = customProfile
-        ? `${customProfile.personaStyle}. Spoken language: ${langLabel}. Delivery direction: ${requestedStyle}`
-        : `Spoken language: ${langLabel}. Delivery direction: ${requestedStyle}`;
+        ? `${customProfile.personaStyle}. Natural ${langLabel} pronunciation, clear diction, authentic human breathing pauses, zero robotic cadence.${
+            requestedStyle && !isGenericDefaultStyle ? ` Direction: ${requestedStyle}` : ''
+          }`
+        : `Natural ${langLabel} pronunciation, warm human intonation, clear diction, steady breathing pauses. Direction: ${requestedStyle}`;
 
-      const ai = createGeminiClient(cloudCreds.apiKey, 'v1beta');
+      const audioAi = createGeminiClient(cloudCreds.apiKey, 'v1beta');
 
-      const tryGenerateTts = async (opts: {
-        model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
-        useSpeechConfig: boolean;
-        useSpeechMetadata: boolean;
-      }) => {
-        const part: Record<string, unknown> = opts.useSpeechMetadata
-          ? {
-              text: cleanText,
-              speechMetadata: {
-                style: `${baseVoice} voice (${customProfile?.gender || 'Natural'}): ${combinedStyle}`,
-              },
-            }
-          : {
-              text: `Read aloud ONLY the following script in ${langLabel} (${baseVoice} voice, ${combinedStyle}). Do not read these instructions:\n\n${cleanText}`,
-            };
-
-        const config: Record<string, unknown> = {
-          responseModalities: ['AUDIO'],
-        };
-        if (opts.useSpeechConfig) {
-          config.speechConfig = {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: baseVoice },
-            },
-          };
-        }
-
-        return withRetry(() =>
-          ai.models.generateContent({
-            model: opts.model,
-            contents: [
+      const invokeModernGeminiTts = async (
+        model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'
+      ) => {
+        const interaction = await withRetry(() =>
+          audioAi.interactions.create({
+            model,
+            input: [
               {
-                role: 'user',
-                parts: [part as { text: string }],
+                type: 'text',
+                text: normalizedText,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style: combinedStyle,
+                  },
+                ],
               },
             ],
-            config: config as {
-              responseModalities: string[];
-              speechConfig?: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } };
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language: bcp47Lang,
+                  voice: baseVoice,
+                },
+              ],
             },
-          })
+            store: false,
+          } as never)
         );
-      };
-
-      const callTtsModel = async (model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts') => {
-        try {
-          return await tryGenerateTts({
-            model,
-            useSpeechConfig: true,
-            useSpeechMetadata: true,
-          });
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const rejectSpeechConfig = /speechConfig/i.test(msg) && /Unknown name|INVALID_ARGUMENT/i.test(msg);
-          const rejectSpeechMeta = /speechMetadata/i.test(msg) && /Unknown name|INVALID_ARGUMENT/i.test(msg);
-          if (!rejectSpeechConfig && !rejectSpeechMeta) {
-            throw err;
-          }
-          try {
-            return await tryGenerateTts({
-              model,
-              useSpeechConfig: !rejectSpeechConfig,
-              useSpeechMetadata: !rejectSpeechMeta,
-            });
-          } catch (err2: unknown) {
-            const msg2 = err2 instanceof Error ? err2.message : String(err2);
-            if (/Unknown name/i.test(msg2)) {
-              return tryGenerateTts({
-                model,
-                useSpeechConfig: false,
-                useSpeechMetadata: false,
-              });
+        const rawInteraction = interaction as {
+          output_audio?: { data?: string; mime_type?: string };
+          outputs?: Array<{ type?: string; data?: string; mime_type?: string }>;
+          usage?: {
+            total_input_tokens?: number;
+            total_output_tokens?: number;
+            total_tokens?: number;
+          };
+        };
+        const directAudio = rawInteraction.output_audio;
+        const outputsAudio = Array.isArray(rawInteraction.outputs)
+          ? rawInteraction.outputs.find(
+              (o) => o && (o.type === 'audio' || (o.mime_type || '').startsWith('audio/')) && o.data
+            )
+          : undefined;
+        const audioOut = directAudio?.data ? directAudio : outputsAudio;
+        if (!audioOut?.data) {
+          throw new Error(`Model ${model} tidak mengembalikan output audio.`);
+        }
+        const usageMeta = rawInteraction.usage
+          ? {
+              promptTokenCount: Number(rawInteraction.usage.total_input_tokens) || 0,
+              candidatesTokenCount: Number(rawInteraction.usage.total_output_tokens) || 0,
+              totalTokenCount: Number(rawInteraction.usage.total_tokens) || 0,
             }
-            throw err2;
-          }
-        }
+          : undefined;
+        return {
+          data: audioOut.data,
+          mimeType: audioOut.mime_type || 'audio/wav',
+          usage: usageMeta,
+        };
       };
 
-      let response;
-      let modelUsed = 'gemini-3.8-flash-lite-tts';
-      if (customProfile) {
+      const primaryModel: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts' = customProfile
+        ? 'gemini-3.8-flash-tts'
+        : 'gemini-3.8-flash-lite-tts';
+      const secondaryModel: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts' =
+        primaryModel === 'gemini-3.8-flash-tts'
+          ? 'gemini-3.8-flash-lite-tts'
+          : 'gemini-3.8-flash-tts';
+
+      let ttsOut: { data: string; mimeType: string; usage: unknown };
+      let modelUsed = primaryModel;
+      try {
+        ttsOut = await invokeModernGeminiTts(primaryModel);
+      } catch (primaryErr: unknown) {
         try {
-          response = await callTtsModel('gemini-3.8-flash-tts');
-          modelUsed = 'gemini-3.8-flash-tts';
-        } catch (primaryErr: unknown) {
-          try {
-            response = await callTtsModel('gemini-3.8-flash-lite-tts');
-            modelUsed = 'gemini-3.8-flash-lite-tts';
-          } catch (fallbackErr: unknown) {
-            const m1 = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-            const m2 = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-            throw new Error(m2 === m1 ? m2 : `${m1} | fallback: ${m2}`);
-          }
-        }
-      } else {
-        try {
-          response = await callTtsModel('gemini-3.8-flash-lite-tts');
-        } catch {
-          response = await callTtsModel('gemini-3.8-flash-tts');
-          modelUsed = 'gemini-3.8-flash-tts';
+          ttsOut = await invokeModernGeminiTts(secondaryModel);
+          modelUsed = secondaryModel;
+        } catch (fallbackErr: unknown) {
+          const m1 = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+          const m2 = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+          throw new Error(m2 === m1 ? m2 : `${m1} | fallback: ${m2}`);
         }
       }
 
-      const inlinePart = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      const base64Audio = inlinePart?.data;
-      if (!base64Audio) {
-        throw new Error('Model TTS tidak mengembalikan data audio.');
-      }
-
-      const audioDataUrl = ensurePlayableAudioDataUrl(
-        base64Audio,
-        inlinePart?.mimeType || 'audio/wav'
-      );
+      const audioDataUrl = ensurePlayableAudioDataUrl(ttsOut.data, ttsOut.mimeType);
       const tokenUsage = recordCloudTokenUsage({
         feature: 'voice',
         model: modelUsed,
-        usageMetadata: (response as { usageMetadata?: unknown }).usageMetadata,
+        usageMetadata: ttsOut.usage,
       });
 
-      const result = {
+      const result: CachedTtsPayload = {
         audioDataUrl,
         engineUsed: customProfile ? `voice-studio:${modelUsed}` : modelUsed,
+        engineQuality: 'studio_neural',
+        isFallbackTone: false,
         ...(tokenUsage ? { tokenUsage } : {}),
       };
       setCachedTts(cacheKey, result);
+      setCachedTts(providerCacheKey, result);
       res.json(result);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

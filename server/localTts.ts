@@ -19,6 +19,19 @@ export type LocalVoiceProvider =
   | 'local_cadence'
   | 'gemini';
 
+export type TtsEngineQuality =
+  | 'studio_neural'
+  | 'local_neural'
+  | 'os_speech'
+  | 'fallback_tone';
+
+export interface LocalSpeechResult {
+  audioDataUrl: string;
+  engineUsed: string;
+  engineQuality: TtsEngineQuality;
+  isFallbackTone?: boolean;
+}
+
 export interface LocalTtsCapability {
   osSpeechAvailable: boolean;
   osEngineName: string;
@@ -51,7 +64,7 @@ export async function probeLocalTtsCapability(): Promise<LocalTtsCapability> {
   if (process.platform === 'win32') {
     return {
       osSpeechAvailable: true,
-      osEngineName: 'Windows Built-in SAPI Voice',
+      osEngineName: 'Windows OneCore / SAPI Voice',
       cadenceAvailable: true,
       voiceStudioAvailable: voiceStudio.available,
       voiceStudioEndpoint: voiceStudio.endpoint,
@@ -89,12 +102,96 @@ export async function probeLocalTtsCapability(): Promise<LocalTtsCapability> {
   };
 }
 
-function sanitizeNarrationForSpeech(rawText: string): string {
-  return String(rawText || '')
-    .replace(/[*_`~#<>]/g, ' ')
+export function normalizeTextForNaturalSpeech(rawText: string, language = 'id'): string {
+  const isId = !String(language || 'id').toLowerCase().startsWith('en');
+  let text = String(rawText || '')
+    // Remove markdown / stage directions / HTML tags / emojis noise
+    .replace(/<[^>]+>/g, ' ')
     .replace(/\[[^\]]+\]/g, ' ')
+    .replace(/[*_`~#]+/g, ' ')
+    .replace(/[\u2014\u2013]/g, ', ')
+    .replace(/\u2026/g, '...')
+    .replace(/\s*\|\s*/g, ', ')
+    .replace(/\s*•\s*/g, '. ')
+    .replace(/https?:\/\/\S+/gi, '')
+    .trim();
+
+  if (isId) {
+    // Expand Indonesian currency cleanly: Rp 1.500.000 -> 1500000 rupiah (TTS reads naturally)
+    text = text.replace(/\bRp\.?\s*(\d{1,3}(?:\.\d{3})+)(?:\s*(?:rb|ribu))?\b/gi, (_, num: string) => {
+      const n = Number(num.replace(/\./g, ''));
+      if (Number.isFinite(n) && n >= 1_000_000_000) {
+        return `${(n / 1_000_000_000).toString().replace(/\.0$/, '').replace('.', ' koma ')} miliar rupiah`;
+      }
+      if (Number.isFinite(n) && n >= 1_000_000) {
+        return `${(n / 1_000_000).toString().replace(/\.0$/, '').replace('.', ' koma ')} juta rupiah`;
+      }
+      if (Number.isFinite(n) && n >= 1_000) {
+        return `${(n / 1_000).toString().replace(/\.0$/, '').replace('.', ' koma ')} ribu rupiah`;
+      }
+      return `${num.replace(/\./g, '')} rupiah`;
+    });
+    text = text
+      .replace(/\bRp\.?\s*(\d+(?:[.,]\d+)?)\s*(jt|juta)\b/gi, '$1 juta rupiah')
+      .replace(/\bRp\.?\s*(\d+(?:[.,]\d+)?)\s*(rb|ribu)\b/gi, '$1 ribu rupiah')
+      .replace(/\bRp\.?\s*(\d+(?:[.,]\d+)?)\s*(m|miliar|milyar)\b/gi, '$1 miliar rupiah')
+      .replace(/\bRp\.?\s*(\d+)\b/gi, '$1 rupiah')
+      .replace(/(\d+)\s*%/g, '$1 persen')
+      .replace(/(\d+)\s*-\s*(\d+)/g, '$1 sampai $2')
+      .replace(/\bs\/d\b/gi, 'sampai dengan')
+      .replace(/\byang\b/gi, 'yang')
+      .replace(/\byg\b/gi, 'yang')
+      .replace(/\bdgn\b/gi, 'dengan')
+      .replace(/\butk\b/gi, 'untuk')
+      .replace(/\bkrn\b/gi, 'karena')
+      .replace(/\btdk\b/gi, 'tidak')
+      .replace(/\bgak\b|\bnggak\b/gi, 'tidak')
+      .replace(/\bjd\b/gi, 'jadi')
+      .replace(/\bdll\.?/gi, 'dan lain-lain')
+      .replace(/\bdst\.?/gi, 'dan seterusnya')
+      .replace(/\bdsb\.?/gi, 'dan sebagainya')
+      .replace(/\bdkk\.?/gi, 'dan kawan-kawan')
+      .replace(/\bmis\.?/gi, 'misalnya')
+      .replace(/\bcth\.?/gi, 'contohnya')
+      .replace(/\bthn\.?/gi, 'tahun')
+      .replace(/\bbln\.?/gi, 'bulan')
+      .replace(/\bmnt\.?/gi, 'menit')
+      .replace(/\bdtk\.?/gi, 'detik')
+      .replace(/\b&\b/g, 'dan')
+      .replace(/\s&\s/g, ' dan ')
+      .replace(/\s\/\s/g, ' atau ')
+      .replace(/\bNo\.?\s*(\d+)/gi, 'nomor $1')
+      .replace(/\bDr\.?\s+/g, 'Dokter ')
+      .replace(/\bProf\.?\s+/g, 'Profesor ');
+  } else {
+    text = text
+      .replace(/\$(\d[\d,]*)/g, '$1 dollars')
+      .replace(/(\d+)\s*%/g, '$1 percent')
+      .replace(/\be\.g\.,?/gi, 'for example,')
+      .replace(/\bi\.e\.,?/gi, 'that is,')
+      .replace(/\betc\.?/gi, 'etcetera')
+      .replace(/\bvs\.?\b/gi, 'versus')
+      .replace(/\s&\s/g, ' and ')
+      .replace(/(\d+)\s*-\s*(\d+)/g, '$1 to $2');
+  }
+
+  // Smooth punctuation spacing for natural breathing pauses
+  text = text
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/([,;:])([^\s\d])/g, '$1 $2')
+    .replace(/([.!?])([A-Za-zÀ-ÿ])/g, '$1 $2')
+    .replace(/\.{4,}/g, '...')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (text && !/[.!?]$/.test(text)) {
+    text += '.';
+  }
+  return text;
+}
+
+function sanitizeNarrationForSpeech(rawText: string, language = 'id'): string {
+  return normalizeTextForNaturalSpeech(rawText, language);
 }
 
 function escapeXml(raw: string): string {
@@ -132,10 +229,7 @@ function encodePcm16MonoWav(samples: Int16Array, sampleRate: number): Buffer {
  * Pure-Node offline audio fallback: synthesizes a soft, warm ambient narrative bed
  * with gentle syllable cadence pulses timed accurately to the scene's spoken reading length.
  */
-export function generateLocalCadenceWav(text: string, voiceName = 'ricky'): {
-  audioDataUrl: string;
-  engineUsed: string;
-} {
+export function generateLocalCadenceWav(text: string, voiceName = 'ricky'): LocalSpeechResult {
   const asset = resolveVoiceStudioAsset(voiceName);
   const words = Math.max(4, text.trim().split(/\s+/).filter(Boolean).length);
   const durationSec = Math.max(4.5, Math.min(35, words / 2.65));
@@ -145,8 +239,20 @@ export function generateLocalCadenceWav(text: string, voiceName = 'ricky'): {
 
   const isFemale =
     asset?.gender === 'Female' ||
-    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe']).has(voiceName);
-  const baseFreq = isFemale ? 220 : 146.83;
+    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe', 'Sulafat']).has(voiceName);
+  const voiceKey = String(voiceName || 'ricky').toLowerCase();
+  const baseFreq =
+    voiceKey === 'ricky'
+      ? 120
+      : voiceKey === 'sikedewo'
+        ? 202
+        : voiceKey === 'todd'
+          ? 151
+          : voiceKey === 'nichalia'
+            ? 232
+            : isFemale
+              ? 220
+              : 146.83;
   const fifthFreq = baseFreq * 1.5;
 
   const syllablePeriod = 0.24;
@@ -173,7 +279,75 @@ export function generateLocalCadenceWav(text: string, voiceName = 'ricky'): {
   return {
     audioDataUrl: `data:audio/wav;base64,${wav.toString('base64')}`,
     engineUsed: 'builtin-cadence-offline',
+    engineQuality: 'fallback_tone',
+    isFallbackTone: true,
   };
+}
+
+async function synthesizeWindowsOneCoreWav(params: {
+  text: string;
+  voiceName: string;
+  style: string;
+  language?: string;
+}): Promise<Buffer> {
+  const tmpFile = path.join(os.tmpdir(), `paijo-onecore-${crypto.randomUUID()}.wav`);
+  const asset = resolveVoiceStudioAsset(params.voiceName);
+  const wantFemale =
+    asset?.gender === 'Female' ||
+    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe', 'Sulafat']).has(params.voiceName);
+  const langPrefix = String(params.language || (asset?.language.startsWith('en') ? 'en' : 'id'))
+    .toLowerCase()
+    .slice(0, 2);
+  const cleanText = sanitizeNarrationForSpeech(params.text, langPrefix);
+  const rateVal = /energetic|fast/i.test(params.style)
+    ? 1.08
+    : /calm|warm|tender|soft/i.test(params.style)
+      ? 0.94
+      : 1.0;
+
+  const psScript = [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
+    '[Windows.Media.SpeechSynthesis.SpeechSynthesizer, Windows.Media.SpeechSynthesis, ContentType = WindowsRuntime] | Out-Null',
+    '$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+    'Function AwaitWinRT($Op, $ResultType) { $m = $asTaskGeneric.MakeGenericMethod($ResultType); $t = $m.Invoke($null, @($Op)); $t.Wait(); return $t.Result }',
+    '$synth = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer',
+    `$wantGender = '${wantFemale ? 'Female' : 'Male'}'`,
+    `$wantLang = '${langPrefix}*'`,
+    '$voices = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices',
+    '$pick = $voices | Where-Object { $_.Language -like $wantLang -and $_.Gender.ToString() -eq $wantGender } | Select-Object -First 1',
+    'if (-not $pick) { $pick = $voices | Where-Object { $_.Language -like $wantLang } | Select-Object -First 1 }',
+    'if (-not $pick) { throw "No matching OneCore voice for language" }',
+    '$synth.Voice = $pick',
+    `$synth.Options.SpeakingRate = ${rateVal}`,
+    '$stream = AwaitWinRT ($synth.SynthesizeTextToStreamAsync($env:PAIJO_TTS_TEXT)) ([Windows.Media.SpeechSynthesis.SpeechSynthesisStream])',
+    '$netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)',
+    '$fs = [System.IO.File]::Create($env:PAIJO_TTS_OUT)',
+    '$netStream.CopyTo($fs)',
+    '$fs.Dispose(); $netStream.Dispose(); $stream.Dispose(); $synth.Dispose()',
+  ].join('; ');
+
+  try {
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      {
+        timeout: 25_000,
+        env: {
+          ...process.env,
+          PAIJO_TTS_OUT: tmpFile,
+          PAIJO_TTS_TEXT: cleanText,
+        },
+      }
+    );
+    const wavBuf = await fs.promises.readFile(tmpFile);
+    if (wavBuf.length < 128) {
+      throw new Error('Output OneCore kosong.');
+    }
+    return wavBuf;
+  } finally {
+    fs.promises.unlink(tmpFile).catch(() => {});
+  }
 }
 
 async function synthesizeWindowsSapiWav(params: {
@@ -186,7 +360,7 @@ async function synthesizeWindowsSapiWav(params: {
   const asset = resolveVoiceStudioAsset(params.voiceName);
   const wantFemale =
     asset?.gender === 'Female' ||
-    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe']).has(params.voiceName);
+    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe', 'Sulafat']).has(params.voiceName);
   const baseRateOffset = asset?.sapiRateOffset ?? 0;
   const styleRate = /energetic|fast/i.test(params.style)
     ? 1
@@ -198,7 +372,7 @@ async function synthesizeWindowsSapiWav(params: {
     .toLowerCase()
     .slice(0, 2);
 
-  const cleanText = sanitizeNarrationForSpeech(params.text);
+  const cleanText = sanitizeNarrationForSpeech(params.text, langPrefix);
   const prosodyRate = rate > 0 ? '+8%' : rate < 0 ? '-6%' : '0%';
   const prosodyPitch = asset?.sapiPitch || '0%';
   const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${
@@ -269,7 +443,7 @@ async function synthesizeLinuxEspeakWav(
   const asset = resolveVoiceStudioAsset(voiceName);
   const isFemale =
     asset?.gender === 'Female' ||
-    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe']).has(voiceName);
+    new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe', 'Sulafat']).has(voiceName);
   const lang = String(language || (asset?.language.startsWith('en') ? 'en' : 'id')).slice(0, 2);
   const voiceCode = `${lang === 'en' ? 'en' : 'id'}+${isFemale ? 'f3' : 'm3'}`;
   try {
@@ -290,8 +464,8 @@ export async function synthesizeLocalSpeechWav(params: {
   style: string;
   language?: string;
   provider?: LocalVoiceProvider;
-}): Promise<{ audioDataUrl: string; engineUsed: string }> {
-  const cleanText = sanitizeNarrationForSpeech(params.text);
+}): Promise<LocalSpeechResult> {
+  const cleanText = sanitizeNarrationForSpeech(params.text, params.language || 'id');
   if (!cleanText) {
     throw new Error('Teks narasi kosong.');
   }
@@ -301,12 +475,17 @@ export async function synthesizeLocalSpeechWav(params: {
   }
 
   if (params.provider === 'local_voicestudio') {
-    return synthesizeWithVoiceStudio({
+    const vs = await synthesizeWithVoiceStudio({
       text: cleanText,
       voiceName: params.voiceName,
       style: params.style,
       language: params.language,
     });
+    return {
+      ...vs,
+      engineQuality: 'local_neural',
+      isFallbackTone: false,
+    };
   }
 
   // In local_auto, prefer running VoiceStudio (127.0.0.1:3900) if active on the desktop machine
@@ -314,19 +493,40 @@ export async function synthesizeLocalSpeechWav(params: {
     try {
       const vsStatus = await probeVoiceStudioLocal();
       if (vsStatus.available) {
-        return await synthesizeWithVoiceStudio({
+        const vs = await synthesizeWithVoiceStudio({
           text: cleanText,
           voiceName: params.voiceName,
           style: params.style,
           language: params.language,
         });
+        return {
+          ...vs,
+          engineQuality: 'local_neural',
+          isFallbackTone: false,
+        };
       }
     } catch {
-      // Fall through cleanly to Windows SAPI / OS Speech
+      // Fall through cleanly to Windows OneCore / SAPI / OS Speech
     }
   }
 
   if (process.platform === 'win32') {
+    try {
+      const oneCoreBuf = await synthesizeWindowsOneCoreWav({
+        text: cleanText,
+        voiceName: params.voiceName,
+        style: params.style,
+        language: params.language,
+      });
+      return {
+        audioDataUrl: `data:audio/wav;base64,${oneCoreBuf.toString('base64')}`,
+        engineUsed: 'windows-onecore-neural',
+        engineQuality: 'os_speech',
+        isFallbackTone: false,
+      };
+    } catch {
+      // Fallback to classic SAPI5
+    }
     try {
       const buf = await synthesizeWindowsSapiWav({
         text: cleanText,
@@ -337,6 +537,8 @@ export async function synthesizeLocalSpeechWav(params: {
       return {
         audioDataUrl: `data:audio/wav;base64,${buf.toString('base64')}`,
         engineUsed: 'windows-sapi',
+        engineQuality: 'os_speech',
+        isFallbackTone: false,
       };
     } catch {
       return generateLocalCadenceWav(cleanText, params.voiceName);
@@ -349,6 +551,8 @@ export async function synthesizeLocalSpeechWav(params: {
       return {
         audioDataUrl: `data:audio/wav;base64,${buf.toString('base64')}`,
         engineUsed: 'macos-say',
+        engineQuality: 'os_speech',
+        isFallbackTone: false,
       };
     } catch {
       return generateLocalCadenceWav(cleanText, params.voiceName);
@@ -367,6 +571,8 @@ export async function synthesizeLocalSpeechWav(params: {
       return {
         audioDataUrl: `data:audio/wav;base64,${buf.toString('base64')}`,
         engineUsed: linuxBin,
+        engineQuality: 'os_speech',
+        isFallbackTone: false,
       };
     } catch {
       return generateLocalCadenceWav(cleanText, params.voiceName);

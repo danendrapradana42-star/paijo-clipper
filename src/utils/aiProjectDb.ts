@@ -6,6 +6,7 @@ import type {
   AiTransitionStyle,
   AiVisualEffect,
   ExportFormat,
+  ExportResolution,
 } from '../types/clipper';
 import type { AppLocale } from '../i18n/translations';
 
@@ -34,6 +35,7 @@ export interface PersistedAiProjectDraft {
   enhanceAudio: boolean;
   includeCaptions: boolean;
   exportFormat: ExportFormat;
+  exportResolution?: ExportResolution;
   scenes: AiScene[];
 }
 

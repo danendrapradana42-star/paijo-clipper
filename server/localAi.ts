@@ -956,34 +956,34 @@ function expandBlueprintsToTargetCount(
     (t: string, n: number) => ({
       title: `Pendalaman #${n}: Detail Praktis`,
       narration: `Mari perjelas bagian teknis dari ${t} agar mudah langsung dipraktikkan. Perhatikan urutan pengerjaannya dari langkah ringan terlebih dahulu sebelum meningkatkan intensitas ke level berikutnya.`,
-      visualCue: `Sorotan langkah teknis bernomor urut dengan kontras aksen tema ${theme}`,
+      visualCue: `Ilustrasi editorial 3 langkah berurutan untuk "${t}" dengan kartu checklist bernomor 1-2-3, fokus objek nyata sesuai narasi, pencahayaan ${theme}`,
     }),
     (t: string, n: number) => ({
       title: `Contoh Penerapan #${n}`,
       narration: `Dalam situasi nyata saat mengerjakan ${t}, kendala paling sering muncul ketika waktu terbatas. Kuncinya adalah menyiapkan daftar periksa singkat supaya keputusan penting tidak diambil secara terburu-buru.`,
-      visualCue: `Simulasi skenario lapangan dengan poin keputusan utama`,
+      visualCue: `Skenario perbandingan sebelum vs sesudah saat menerapkan "${t}" dengan indikator waktu dan poin keputusan utama, gaya ${theme}`,
     }),
     (t: string, n: number) => ({
       title: `Tips Percepatan #${n}`,
       narration: `Satu trik sederhana untuk mempercepat progres ${t} adalah mengevaluasi hambatan kecil setiap tiga hari. Perbaikan lima persen di titik krusial akan terasa jauh lebih ringan dan berdampak jangka panjang.`,
-      visualCue: `Grafik peningkatan bertahap dengan penanda optimasi 5%`,
+      visualCue: `Infografik grafik tren naik bertahap untuk "${t}" dengan sorotan angka 5% dan penanda evaluasi 3 hari, gaya ${theme}`,
     }),
   ];
   const phaseNotesEn = [
     (t: string, n: number) => ({
       title: `Deep Dive #${n}: Practical Breakdown`,
       narration: `Let us zoom in on the practical mechanics behind ${t}. Focus on sequencing the smallest high-leverage step first so momentum stays steady even when schedules get busy.`,
-      visualCue: `Close-up numbered step layout styled in ${theme} theme`,
+      visualCue: `Editorial 3-step numbered checklist breakdown directly illustrating "${t}", crisp focal object matching narration, ${theme} lighting`,
     }),
     (t: string, n: number) => ({
       title: `Real Scenario Check #${n}`,
       narration: `In real-world conditions around ${t}, unexpected friction usually hits when energy runs low. Keeping a concise two-minute checklist keeps execution accurate without second-guessing.`,
-      visualCue: `Practical scenario card with concise decision cues`,
+      visualCue: `Before vs after scenario comparison illustrating "${t}" with a two-minute focus indicator, ${theme} style`,
     }),
     (t: string, n: number) => ({
       title: `Momentum Tip #${n}`,
       narration: `One underrated shortcut in ${t} is fixing minor bottlenecks every few days instead of waiting for a major overhaul. Tiny course corrections save hours and protect long-term consistency.`,
-      visualCue: `Incremental trend chart highlighting small compounding adjustments`,
+      visualCue: `Rising compounding progress chart depicting "${t}" with highlighted checkpoint markers, ${theme} aesthetic`,
     }),
   ];
 
@@ -1389,12 +1389,17 @@ function buildCompactLocalScriptPrompts(params: {
   const perSceneTarget = Math.max(12, Math.round(params.targetTotalSec / params.targetScenes));
 
   const systemPrompt =
-    `You are a ${framingDesc} video scriptwriter. Reply with ONE valid JSON object ONLY (no markdown, no explanation): {"title":string,"summary":string,"scenes":[{"visualTitle":string,"narration":string,"imagePrompt":string,"durationSec":number}]}. Avoid em dashes.`;
+    `You are a ${framingDesc} video director & scriptwriter. Reply with ONE valid JSON object ONLY (no markdown, no explanation): {"title":string,"summary":string,"scenes":[{"visualTitle":string,"narration":string,"imagePrompt":string,"durationSec":number}]}. Avoid em dashes. Every scene's imagePrompt must literally illustrate the exact action, object, comparison, or number spoken in that scene's narration (never vague filler).`;
   const userPrompt = `Topic: "${params.prompt}"
 Language: ${params.langLabel}
 Style: ${params.videoType}, visual mood: ${params.visualTheme}, frame: ${ratioLabel}
 Write ${llmSceneGoal} cohesive scenes from Hook to Deep Insights to Strong Conclusion.
-Each scene: concise visualTitle (3-5 words), spoken narration (25-40 natural words), visual imagePrompt (${ratioLabel}), durationSec ~${perSceneTarget}. Output valid JSON only.`;
+Each scene:
+- visualTitle: 3-5 crisp words summarizing the scene
+- narration: 25-40 natural spoken words (no brackets, no stage directions)
+- imagePrompt: concrete visual scene for ${ratioLabel} showing the literal object/metric/comparison from THAT scene's narration
+- durationSec: ~${perSceneTarget}
+Output strictly valid JSON only.`;
 
   return { systemPrompt, userPrompt };
 }
@@ -1451,10 +1456,11 @@ export async function generateOllamaScript(params: {
   const requestedGpuLayers =
     limit?.numGpu !== undefined && limit.numGpu > 0 ? Math.round(limit.numGpu) : 0;
 
-  const callOllamaChat = (numGpuOverride?: number) => {
+  const callOllamaChat = (numGpuOverride?: number, tempOverride?: number, extraReminder?: string) => {
     const ollamaOptions: Record<string, number> = {
       num_predict: Math.max(1800, Math.min(3400, Math.round(limit?.maxTokens || 2400))),
-      temperature: 0.65,
+      temperature: tempOverride ?? 0.48,
+      repeat_penalty: 1.12,
     };
     if (limit?.numCtx && limit.numCtx > 0) ollamaOptions.num_ctx = Math.round(limit.numCtx);
     if (limit?.numThread && limit.numThread > 0) ollamaOptions.num_thread = Math.round(limit.numThread);
@@ -1472,11 +1478,11 @@ export async function generateOllamaScript(params: {
           model,
           stream: false,
           format: 'json',
-          ...(limit?.keepAlive ? { keep_alive: limit.keepAlive } : { keep_alive: '90s' }),
+          ...(limit?.keepAlive ? { keep_alive: limit.keepAlive } : { keep_alive: '3m' }),
           options: ollamaOptions,
           messages: [
             { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
+            { role: 'user', content: extraReminder ? `${userPrompt}\n${extraReminder}` : userPrompt },
           ],
         }),
       },
@@ -1507,8 +1513,23 @@ export async function generateOllamaScript(params: {
     }
   }
 
-  const rawText = data.message?.content || data.response || '{}';
-  const parsed = parseJsonFromLlmText(rawText);
+  let rawText = data.message?.content || data.response || '{}';
+  let parsed: ParsedLlmScriptPayload;
+  try {
+    parsed = parseJsonFromLlmText(rawText);
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+      throw new Error('empty scenes');
+    }
+  } catch {
+    // One fast low-temperature retry when compact local models emit truncated/malformed JSON
+    const retryData = await callOllamaChat(
+      usedGpu ? undefined : 0,
+      0.22,
+      'IMPORTANT: Return strictly complete, valid JSON object with non-empty scenes array. No extra text.'
+    );
+    rawText = retryData.message?.content || retryData.response || '{}';
+    parsed = parseJsonFromLlmText(rawText);
+  }
   const finalized = finalizeLocalLlmScenes(
     parsed,
     params.prompt,
@@ -1586,15 +1607,18 @@ export async function generateOpenAiCompatScript(params: {
     numCtx: params.resourceLimit?.numCtx,
   });
 
-  const payloadBody = JSON.stringify({
-    model,
-    temperature: 0.65,
-    max_tokens: Math.max(1800, Math.min(3400, Math.round(params.resourceLimit?.maxTokens || 2400))),
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-  });
+  const buildPayload = (tempVal: number, extraReminder?: string) =>
+    JSON.stringify({
+      model,
+      temperature: tempVal,
+      repeat_penalty: 1.12,
+      max_tokens: Math.max(1800, Math.min(3400, Math.round(params.resourceLimit?.maxTokens || 2400))),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: extraReminder ? `${userPrompt}\n${extraReminder}` : userPrompt },
+      ],
+    });
+  const payloadBody = buildPayload(0.48);
 
   let data: { choices?: Array<{ message?: { content?: string } }> };
   try {
@@ -1627,8 +1651,30 @@ export async function generateOpenAiCompatScript(params: {
     }
   }
 
-  const rawText = data.choices?.[0]?.message?.content || '{}';
-  const parsed = parseJsonFromLlmText(rawText);
+  let rawText = data.choices?.[0]?.message?.content || '{}';
+  let parsed: ParsedLlmScriptPayload;
+  try {
+    parsed = parseJsonFromLlmText(rawText);
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+      throw new Error('empty scenes');
+    }
+  } catch {
+    const retryData = await fetchJsonWithTimeout<{ choices?: Array<{ message?: { content?: string } }> }>(
+      `${ep}/chat/completions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: buildPayload(
+          0.22,
+          'IMPORTANT: Return strictly complete, valid JSON object with non-empty scenes array. No extra text.'
+        ),
+      },
+      150_000,
+      params.signal
+    );
+    rawText = retryData.choices?.[0]?.message?.content || '{}';
+    parsed = parseJsonFromLlmText(rawText);
+  }
   const finalized = finalizeLocalLlmScenes(
     parsed,
     params.prompt,

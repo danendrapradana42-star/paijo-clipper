@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clapperboard,
   Download,
+  FileText,
   Film,
   ImagePlus,
   Maximize2,
@@ -25,7 +26,9 @@ import {
   Trash2,
   Type,
   Undo2,
+  Upload,
   Volume2,
+  VolumeX,
   Wand2,
   Zap,
 } from 'lucide-react';
@@ -40,6 +43,7 @@ import type {
   AiVoiceTrack,
   CaptionSettings,
   ExportFormat,
+  ExportResolution,
   ExportedClipRecord,
   HookOverlaySettings,
   SubtitleCue,
@@ -50,6 +54,7 @@ import { localizeServerMessage } from '../i18n/serverMessageLocalizer';
 import { APP_LANGUAGES, translate, type AppLocale } from '../i18n/translations';
 import {
   AI_ASPECT_RATIOS,
+  EXPORT_RESOLUTIONS,
   buildTimeline,
   getAiAspectRatioSpec,
   measureAudioDuration,
@@ -91,6 +96,7 @@ import {
   VoiceSampleSpinner,
 } from './EffectPreviewCards';
 import { generateAutoSceneVisual } from '../utils/sceneArtGenerator';
+import { parseCustomScriptToScenes } from '../utils/customScriptParser';
 import { clearAiProjectDraft, loadAiProjectDraft, saveAiProjectDraft } from '../utils/aiProjectDb';
 import {
   generateAndroidLocalScript,
@@ -100,7 +106,11 @@ import {
   saveAndroidLocalPrefs,
   synthesizeAndroidLocalSpeechWav,
 } from '../utils/androidLocalAi';
-import { canNativeShareFiles, shareBlobWithNativeSheet } from '../utils/mobilePlatform';
+import {
+  canNativeShareFiles,
+  getMobileSafeExportDimensions,
+  shareBlobWithNativeSheet,
+} from '../utils/mobilePlatform';
 import { isWebCodecsRenderSupported } from '../utils/webcodecsRenderer';
 
 interface AiVideoViewProps {
@@ -158,7 +168,7 @@ const VOICE_PRESETS: Array<{
     id: 'sikedewo',
     shortName: 'Sikedewo',
     roleKey: 'ai.voiceRole.sikedewo',
-    roleFallback: 'Calm & Clear (ID)',
+    roleFallback: 'Tender, Calm & Clear (ID)',
     previewUrl: '/assets/aistudio/voice_preview_sikedewo_-_tender__calm_and_clear_67f5636e.mp3',
   },
   {
@@ -207,7 +217,7 @@ const VOICE_PRESETS: Array<{
     id: 'todd',
     shortName: 'Todd',
     roleKey: 'ai.voiceRole.todd',
-    roleFallback: 'Clear & Educational',
+    roleFallback: 'Clear, Engaging & Educational',
     previewUrl: '/assets/aistudio/voice_preview_todd_-_clear__engaging_and_educational_1be6d861.mp3',
   },
   {
@@ -222,42 +232,36 @@ const VOICE_PRESETS: Array<{
     shortName: 'Kore',
     roleKey: 'ai.voiceRole.kore',
     roleFallback: 'Natural & Clear',
-    previewUrl: '/assets/aistudio/voice_preview_kore.mp3',
   },
   {
     id: 'Puck',
     shortName: 'Puck',
     roleKey: 'ai.voiceRole.puck',
     roleFallback: 'Bright & Energetic',
-    previewUrl: '/assets/aistudio/voice_preview_puck.mp3',
   },
   {
     id: 'Charon',
     shortName: 'Charon',
     roleKey: 'ai.voiceRole.charon',
     roleFallback: 'Deep & Authoritative',
-    previewUrl: '/assets/aistudio/voice_preview_charon.mp3',
   },
   {
     id: 'Fenrir',
     shortName: 'Fenrir',
     roleKey: 'ai.voiceRole.fenrir',
     roleFallback: 'Assertive & Crisp',
-    previewUrl: '/assets/aistudio/voice_preview_fenrir.mp3',
   },
   {
     id: 'Zephyr',
     shortName: 'Zephyr',
     roleKey: 'ai.voiceRole.zephyr',
     roleFallback: 'Calm & Warm',
-    previewUrl: '/assets/aistudio/voice_preview_zephyr.mp3',
   },
   {
     id: 'Aoede',
     shortName: 'Aoede',
     roleKey: 'ai.voiceRole.aoede',
     roleFallback: 'Expressive & Lyrical',
-    previewUrl: '/assets/aistudio/voice_preview_aoede.mp3',
   },
   {
     id: 'Orus',
@@ -267,6 +271,19 @@ const VOICE_PRESETS: Array<{
     previewUrl: '/assets/aistudio/voice_preview_orus.mp3',
   },
 ];
+
+const VOICE_DEFAULT_STYLES: Record<string, string> = {
+  ricky: 'Calm, warm documentary storyteller',
+  sikedewo: 'Calm, warm documentary storyteller',
+  todd: 'Clear, engaging short-form video narrator',
+  nichalia: 'Bright, friendly and engaging host',
+  bima: 'Confident professional presenter',
+  sari: 'Bright, friendly and engaging host',
+  dimas: 'Energetic, fast-paced YouTube creator',
+  maya: 'Calm, warm documentary storyteller',
+  arjun: 'Calm, warm documentary storyteller',
+  nadia: 'Clear, engaging short-form video narrator',
+};
 
 const DURATION_OPTIONS = [
   { minutes: 5, sceneCount: 22, labelKey: 'ai.dur5' as const },
@@ -413,7 +430,7 @@ export function AiVideoView({
   const initialAndroidPrefs = isRunningAndroid ? loadAndroidLocalPrefs() : null;
 
   const [voiceName, setVoiceName] = useState('ricky');
-  const [voiceStyle, setVoiceStyle] = useState('Clear, engaging short-form video narrator');
+  const [voiceStyle, setVoiceStyle] = useState('Calm, warm documentary storyteller');
   const [playingSampleId, setPlayingSampleId] = useState<string | null>(null);
   const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
   const voiceSampleCacheRef = useRef<Map<string, string>>(new Map());
@@ -557,6 +574,11 @@ export function AiVideoView({
   const [enhanceAudio, setEnhanceAudio] = useState(true);
   const [includeCaptions, setIncludeCaptions] = useState(true);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('webm');
+  const [exportResolution, setExportResolution] = useState<ExportResolution>('1080p');
+  const exportDims = useMemo(
+    () => getMobileSafeExportDimensions(aspectRatio, exportResolution),
+    [aspectRatio, exportResolution]
+  );
 
   const [title, setTitle] = useState('');
   const [introTitle, setIntroTitle] = useState('');
@@ -577,6 +599,13 @@ export function AiVideoView({
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewSec, setPreviewSec] = useState(0);
+  const [previewMuted, setPreviewMuted] = useState(false);
+
+  const [scriptInputMode, setScriptInputMode] = useState<'idea' | 'custom'>('idea');
+  const [customScriptText, setCustomScriptText] = useState('');
+  const [customScriptTitle, setCustomScriptTitle] = useState('');
+  const [showParsedPreview, setShowParsedPreview] = useState(false);
+  const customScriptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [finalVideo, setFinalVideo] = useState<{
     blob: Blob;
@@ -616,6 +645,21 @@ export function AiVideoView({
     });
   }, [timeline, scenes, voices]);
   const totalSec = timeline[timeline.length - 1]?.endSec || 0;
+  const hasAnyVoice = useMemo(() => voices.some((v) => Boolean(v?.url)), [voices]);
+  const activePreviewTotalSec =
+    totalSec > 0 ? totalSec : displayTimeline[displayTimeline.length - 1]?.endSec || 0;
+  const canPreviewPlay =
+    timeline.length > 0 || (displayTimeline.length > 0 && hasAnyVoice);
+  const parsedCustomScript = useMemo(
+    () =>
+      parseCustomScriptToScenes(customScriptText, {
+        title: customScriptTitle,
+        theme,
+        aspectRatio,
+        language,
+      }),
+    [customScriptText, customScriptTitle, theme, aspectRatio, language]
+  );
   const resolvedHookOverlay = useMemo(
     () => resolveEffectiveHookOverlay(hookOverlay),
     [hookOverlay]
@@ -655,6 +699,198 @@ export function AiVideoView({
   const pendingScrubSecRef = useRef<number>(0);
   const draftNarrationsRef = useRef<Record<number, string>>({});
   const pipelineCancelledRef = useRef(false);
+
+  // Synchronized WebAudio timeline preview engine refs
+  const previewAudioCtxRef = useRef<AudioContext | null>(null);
+  const previewMasterGainRef = useRef<GainNode | null>(null);
+  const previewAudioBufferCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const previewFailedDecodeUrlsRef = useRef<Set<string>>(new Set());
+  const previewActiveSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const previewFallbackAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewFallbackSegIdxRef = useRef<number>(-1);
+  const previewAudioGainRef = useRef(audioGainPct);
+  previewAudioGainRef.current = audioGainPct;
+  const previewMutedRef = useRef(previewMuted);
+  previewMutedRef.current = previewMuted;
+
+  const stopPreviewAudio = useCallback(() => {
+    for (const src of previewActiveSourcesRef.current) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {}
+    }
+    previewActiveSourcesRef.current = [];
+    if (previewFallbackAudioRef.current) {
+      try {
+        previewFallbackAudioRef.current.pause();
+      } catch {}
+      previewFallbackAudioRef.current = null;
+    }
+    previewFallbackSegIdxRef.current = -1;
+  }, []);
+
+  const ensurePreviewAudioCtx = useCallback((): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!previewAudioCtxRef.current || previewAudioCtxRef.current.state === 'closed') {
+      previewAudioCtxRef.current = new AudioCtx();
+    }
+    const ctx = previewAudioCtxRef.current;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    return ctx;
+  }, []);
+
+  // Pre-decode voice clips into AudioBuffers so pressing Play starts with instant, sample-accurate audio
+  useEffect(() => {
+    const activeUrls = new Set(voices.map((v) => v?.url).filter((u): u is string => Boolean(u)));
+    for (const cachedUrl of Array.from(previewAudioBufferCacheRef.current.keys())) {
+      if (!activeUrls.has(cachedUrl)) {
+        previewAudioBufferCacheRef.current.delete(cachedUrl);
+      }
+    }
+    for (const failedUrl of Array.from(previewFailedDecodeUrlsRef.current.values())) {
+      if (!activeUrls.has(failedUrl)) {
+        previewFailedDecodeUrlsRef.current.delete(failedUrl);
+      }
+    }
+    if (!activeUrls.size) return;
+
+    let cancelled = false;
+    const decodeMissing = async () => {
+      const ctx = ensurePreviewAudioCtx();
+      if (!ctx) return;
+      for (const url of activeUrls) {
+        if (cancelled) return;
+        if (
+          previewAudioBufferCacheRef.current.has(url) ||
+          previewFailedDecodeUrlsRef.current.has(url)
+        ) {
+          continue;
+        }
+        try {
+          const res = await fetch(url);
+          const raw = await res.arrayBuffer();
+          if (cancelled) return;
+          const decoded = await ctx.decodeAudioData(raw.slice(0));
+          if (!cancelled) {
+            previewAudioBufferCacheRef.current.set(url, decoded);
+          }
+        } catch {
+          previewFailedDecodeUrlsRef.current.add(url);
+        }
+      }
+    };
+    void decodeMissing();
+    return () => {
+      cancelled = true;
+    };
+  }, [voices, ensurePreviewAudioCtx]);
+
+  // Smooth live volume & mute control during timeline preview playback
+  useEffect(() => {
+    const gainNode = previewMasterGainRef.current;
+    const ctx = previewAudioCtxRef.current;
+    if (!gainNode || !ctx || ctx.state === 'closed') return;
+    const target = previewMuted ? 0 : Math.max(0.1, Math.min(2, audioGainPct / 100));
+    try {
+      gainNode.gain.setTargetAtTime(target, ctx.currentTime, 0.025);
+    } catch {
+      gainNode.gain.value = target;
+    }
+  }, [audioGainPct, previewMuted]);
+
+  const drawVoiceOnlySceneFrame = useCallback(
+    (
+      ctx: CanvasRenderingContext2D,
+      W: number,
+      H: number,
+      segs: typeof displayTimeline,
+      sec: number
+    ) => {
+      const seg =
+        segs.find((s) => sec >= s.startSec && sec < s.endSec) ||
+        segs[segs.length - 1];
+      ctx.fillStyle = '#070e20';
+      ctx.fillRect(0, 0, W, H);
+      if (!seg) return;
+
+      const grad = ctx.createRadialGradient(
+        W * 0.5,
+        H * 0.42,
+        Math.min(W, H) * 0.08,
+        W * 0.5,
+        H * 0.5,
+        Math.max(W, H) * 0.72
+      );
+      grad.addColorStop(0, '#13254f');
+      grad.addColorStop(1, '#050a18');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      const pad = Math.round(Math.min(W, H) * 0.06);
+      ctx.strokeStyle = '#1e3159';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
+
+      const badgePx = Math.max(13, Math.round(Math.min(W, H) * 0.022));
+      ctx.fillStyle = '#c7ff55';
+      ctx.font = `700 ${badgePx}px "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      const tsText = seg.scene.timestampLabel || `${formatClock(seg.startSec)} - ${formatClock(seg.endSec)}`;
+      ctx.fillText(
+        `${locale === 'id' ? 'ADEGAN' : 'SCENE'} ${seg.index + 1} · ${tsText}`,
+        W / 2,
+        Math.round(H * 0.34)
+      );
+
+      const titlePx = Math.max(20, Math.round(Math.min(W, H) * 0.04));
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${titlePx}px "Plus Jakarta Sans", sans-serif`;
+      const maxTextW = W - pad * 3;
+      const wrapDraw = (text: string, startY: number, lineH: number, maxLines: number) => {
+        const words = text.split(/\s+/).filter(Boolean);
+        const lines: string[] = [];
+        let cur = '';
+        for (const w of words) {
+          const test = cur ? `${cur} ${w}` : w;
+          if (ctx.measureText(test).width > maxTextW && cur) {
+            lines.push(cur);
+            cur = w;
+            if (lines.length >= maxLines - 1) break;
+          } else {
+            cur = test;
+          }
+        }
+        if (cur && lines.length < maxLines) lines.push(cur);
+        lines.forEach((ln, idx) => ctx.fillText(ln, W / 2, startY + idx * lineH));
+      };
+      wrapDraw(seg.scene.visualTitle || `Adegan ${seg.index + 1}`, Math.round(H * 0.42), Math.round(titlePx * 1.28), 3);
+
+      const narPx = Math.max(14, Math.round(Math.min(W, H) * 0.025));
+      ctx.fillStyle = '#b8c7e3';
+      ctx.font = `500 ${narPx}px "Plus Jakarta Sans", sans-serif`;
+      wrapDraw(seg.scene.narration || '', Math.round(H * 0.6), Math.round(narPx * 1.45), 4);
+
+      if (hookOverlay.enabled) {
+        drawHookOverlay(
+          ctx,
+          W,
+          H,
+          effectiveIntroTitle || t('introTypo.samplePreviewTitle'),
+          sec,
+          hookOverlay
+        );
+      }
+    },
+    [effectiveIntroTitle, hookOverlay, locale, t]
+  );
 
   const captureSnapshot = useCallback(
     (): AiHistorySnapshot => ({
@@ -792,15 +1028,19 @@ export function AiVideoView({
     return nextScenes;
   }, []);
 
-  const schedulePreviewScrub = useCallback((nextSec: number) => {
-    pendingScrubSecRef.current = nextSec;
-    setPreviewPlaying(false);
-    if (scrubRafRef.current) return;
-    scrubRafRef.current = window.requestAnimationFrame(() => {
-      scrubRafRef.current = 0;
-      setPreviewSec(pendingScrubSecRef.current);
-    });
-  }, []);
+  const schedulePreviewScrub = useCallback(
+    (nextSec: number) => {
+      pendingScrubSecRef.current = nextSec;
+      stopPreviewAudio();
+      setPreviewPlaying(false);
+      if (scrubRafRef.current) return;
+      scrubRafRef.current = window.requestAnimationFrame(() => {
+        scrubRafRef.current = 0;
+        setPreviewSec(pendingScrubSecRef.current);
+      });
+    },
+    [stopPreviewAudio]
+  );
 
   useEffect(() => {
     if (previewPlaying) return;
@@ -814,6 +1054,10 @@ export function AiVideoView({
     const H = ratioSpec.height;
 
     if (!timeline.length) {
+      if (displayTimeline.length > 0 && hasAnyVoice) {
+        drawVoiceOnlySceneFrame(ctx, W, H, displayTimeline, Math.min(activePreviewTotalSec, previewSec));
+        return;
+      }
       const pad = Math.round(Math.min(W, H) * 0.05);
       const titlePx = Math.max(18, Math.round(Math.min(W, H) * 0.034));
       const subPx = Math.max(14, Math.round(Math.min(W, H) * 0.025));
@@ -853,6 +1097,9 @@ export function AiVideoView({
   }, [
     previewPlaying,
     timeline,
+    displayTimeline,
+    hasAnyVoice,
+    activePreviewTotalSec,
     totalSec,
     previewSec,
     visualEffect,
@@ -864,12 +1111,18 @@ export function AiVideoView({
     fontTick,
     ratioSpec.width,
     ratioSpec.height,
+    drawVoiceOnlySceneFrame,
     trRatio,
     t,
   ]);
 
   useEffect(() => {
-    if (!previewPlaying || totalSec <= 0) return;
+    const activeSegs = timeline.length > 0 ? timeline : displayTimeline;
+    const playTotal = activePreviewTotalSec;
+    if (!previewPlaying || playTotal <= 0 || !canPreviewPlay) {
+      stopPreviewAudio();
+      return;
+    }
     const cvs = canvasRef.current;
     if (!cvs) return;
     const ctx = cvs.getContext('2d', { alpha: false });
@@ -880,28 +1133,214 @@ export function AiVideoView({
     const H = ratioSpec.height;
     let rafId = 0;
     let active = true;
-    const startAt = performance.now() - previewSecRef.current * 1000;
+    const initialSec = Math.max(0, Math.min(playTotal, previewSecRef.current));
+    const startAt = performance.now() - initialSec * 1000;
     let lastDrawAt = 0;
     let lastUiSyncAt = 0;
+
+    // --- Synchronized WebAudio Voice Playback (matches export EQ/compression chain) ---
+    stopPreviewAudio();
+    const audioCtx = ensurePreviewAudioCtx();
+    let masterGain: GainNode | null = null;
+    if (audioCtx) {
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = previewMutedRef.current
+        ? 0
+        : Math.max(0.1, Math.min(2, previewAudioGainRef.current / 100));
+      previewMasterGainRef.current = masterGain;
+
+      if (enhanceAudio) {
+        const highpass = audioCtx.createBiquadFilter();
+        highpass.type = 'highpass';
+        highpass.frequency.value = 80;
+        highpass.Q.value = 0.7;
+
+        const warmth = audioCtx.createBiquadFilter();
+        warmth.type = 'lowshelf';
+        warmth.frequency.value = 180;
+        warmth.gain.value = 1.1;
+
+        const presence = audioCtx.createBiquadFilter();
+        presence.type = 'peaking';
+        presence.frequency.value = 3000;
+        presence.Q.value = 1.1;
+        presence.gain.value = 2.4;
+
+        const comp = audioCtx.createDynamicsCompressor();
+        comp.threshold.value = -20;
+        comp.knee.value = 12;
+        comp.ratio.value = 3.2;
+        comp.attack.value = 0.008;
+        comp.release.value = 0.16;
+
+        const makeup = audioCtx.createGain();
+        makeup.gain.value = 1.14;
+
+        const limiter = audioCtx.createDynamicsCompressor();
+        limiter.threshold.value = -1.5;
+        limiter.knee.value = 0;
+        limiter.ratio.value = 20;
+        limiter.attack.value = 0.002;
+        limiter.release.value = 0.06;
+
+        masterGain.connect(highpass);
+        highpass.connect(warmth);
+        warmth.connect(presence);
+        presence.connect(comp);
+        comp.connect(makeup);
+        makeup.connect(limiter);
+        limiter.connect(audioCtx.destination);
+      } else {
+        masterGain.connect(audioCtx.destination);
+      }
+    }
+
+    const scheduleSegmentBuffer = (
+      seg: (typeof activeSegs)[number],
+      buffer: AudioBuffer,
+      anchorAudioTime: number,
+      anchorPlaySec: number
+    ) => {
+      if (!active || !audioCtx || !masterGain || audioCtx.state === 'closed') return;
+      const offsetInClip = Math.max(0, anchorPlaySec - seg.startSec);
+      const remainingBuf = buffer.duration - offsetInClip;
+      if (remainingBuf <= 0.04) return;
+      const delaySec = Math.max(0, seg.startSec - anchorPlaySec);
+      const playDuration = Math.min(remainingBuf, Math.max(0.05, seg.durationSec - offsetInClip));
+      const when = anchorAudioTime + delaySec;
+
+      const src = audioCtx.createBufferSource();
+      src.buffer = buffer;
+
+      const clipGain = audioCtx.createGain();
+      const fadeSec = Math.min(0.015, playDuration * 0.25);
+      clipGain.gain.setValueAtTime(0.001, when);
+      clipGain.gain.linearRampToValueAtTime(1, when + fadeSec);
+      if (playDuration > fadeSec * 2.2) {
+        clipGain.gain.setValueAtTime(1, when + playDuration - fadeSec);
+        clipGain.gain.linearRampToValueAtTime(0.001, when + playDuration);
+      }
+
+      src.connect(clipGain);
+      clipGain.connect(masterGain);
+      src.onended = () => {
+        previewActiveSourcesRef.current = previewActiveSourcesRef.current.filter((n) => n !== src);
+        try {
+          src.disconnect();
+          clipGain.disconnect();
+        } catch {}
+      };
+      previewActiveSourcesRef.current.push(src);
+      try {
+        src.start(when, offsetInClip, playDuration);
+      } catch {
+        previewActiveSourcesRef.current = previewActiveSourcesRef.current.filter((n) => n !== src);
+      }
+    };
+
+    const scheduleAllAudio = async () => {
+      if (!audioCtx || !masterGain) return;
+      if (audioCtx.state === 'suspended') {
+        try {
+          await audioCtx.resume();
+        } catch {}
+      }
+      if (!active) return;
+
+      const anchorPlaySec = Math.max(0, (performance.now() - startAt) / 1000);
+      const anchorAudioTime = audioCtx.currentTime;
+
+      for (const seg of activeSegs) {
+        if (!active) return;
+        const url = seg.voice?.url;
+        if (!url || seg.endSec <= anchorPlaySec) continue;
+        const cached = previewAudioBufferCacheRef.current.get(url);
+        if (cached) {
+          scheduleSegmentBuffer(seg, cached, anchorAudioTime, anchorPlaySec);
+          continue;
+        }
+        if (previewFailedDecodeUrlsRef.current.has(url)) continue;
+        try {
+          const res = await fetch(url);
+          const raw = await res.arrayBuffer();
+          if (!active) return;
+          const decoded = await audioCtx.decodeAudioData(raw.slice(0));
+          previewAudioBufferCacheRef.current.set(url, decoded);
+          if (!active) return;
+          const nowPlaySec = Math.max(0, (performance.now() - startAt) / 1000);
+          scheduleSegmentBuffer(seg, decoded, audioCtx.currentTime, nowPlaySec);
+        } catch {
+          previewFailedDecodeUrlsRef.current.add(url);
+        }
+      }
+    };
+
+    void scheduleAllAudio();
+
+    // HTMLAudioElement fallback exclusively for voice URLs where WebAudio decodeAudioData failed
+    const syncFallbackAudio = (elapsed: number) => {
+      const seg = activeSegs.find((s) => elapsed >= s.startSec && elapsed < s.endSec);
+      const url = seg?.voice?.url;
+      if (!seg || !url || !previewFailedDecodeUrlsRef.current.has(url)) {
+        if (previewFallbackAudioRef.current) {
+          try {
+            previewFallbackAudioRef.current.pause();
+          } catch {}
+          previewFallbackAudioRef.current = null;
+          previewFallbackSegIdxRef.current = -1;
+        }
+        return;
+      }
+      const targetTime = Math.max(0, elapsed - seg.startSec);
+      if (previewFallbackSegIdxRef.current !== seg.index || !previewFallbackAudioRef.current) {
+        if (previewFallbackAudioRef.current) {
+          try {
+            previewFallbackAudioRef.current.pause();
+          } catch {}
+        }
+        const el = new Audio(url);
+        el.muted = previewMutedRef.current;
+        el.volume = Math.max(0, Math.min(1, previewAudioGainRef.current / 100));
+        el.currentTime = targetTime;
+        el.play().catch(() => {});
+        previewFallbackAudioRef.current = el;
+        previewFallbackSegIdxRef.current = seg.index;
+      } else {
+        const el = previewFallbackAudioRef.current;
+        el.muted = previewMutedRef.current;
+        el.volume = Math.max(0, Math.min(1, previewAudioGainRef.current / 100));
+        if (Math.abs(el.currentTime - targetTime) > 0.35) {
+          try {
+            el.currentTime = targetTime;
+          } catch {}
+        }
+      }
+    };
 
     const tick = (now: number) => {
       if (!active) return;
       const elapsed = (now - startAt) / 1000;
-      if (elapsed >= totalSec) {
+      if (elapsed >= playTotal) {
+        stopPreviewAudio();
         setPreviewSec(0);
         setPreviewPlaying(false);
         return;
       }
+      syncFallbackAudio(elapsed);
       if (now - lastDrawAt >= 32) {
         lastDrawAt = now;
-        renderTimelineFrame(ctx, W, H, timeline, elapsed, {
-          visualEffect,
-          transitionStyle,
-          includeCaptions,
-          captionSettings,
-          hookOverlay,
-          introTitle: effectiveIntroTitle,
-        });
+        if (timeline.length > 0) {
+          renderTimelineFrame(ctx, W, H, timeline, elapsed, {
+            visualEffect,
+            transitionStyle,
+            includeCaptions,
+            captionSettings,
+            hookOverlay,
+            introTitle: effectiveIntroTitle,
+          });
+        } else {
+          drawVoiceOnlySceneFrame(ctx, W, H, displayTimeline, elapsed);
+        }
       }
       if (now - lastUiSyncAt >= 33) {
         lastUiSyncAt = now;
@@ -914,11 +1353,16 @@ export function AiVideoView({
     return () => {
       active = false;
       cancelAnimationFrame(rafId);
+      stopPreviewAudio();
+      previewMasterGainRef.current = null;
     };
   }, [
     previewPlaying,
-    totalSec,
+    canPreviewPlay,
+    activePreviewTotalSec,
     timeline,
+    displayTimeline,
+    enhanceAudio,
     visualEffect,
     transitionStyle,
     includeCaptions,
@@ -927,6 +1371,9 @@ export function AiVideoView({
     effectiveIntroTitle,
     ratioSpec.width,
     ratioSpec.height,
+    ensurePreviewAudioCtx,
+    stopPreviewAudio,
+    drawVoiceOnlySceneFrame,
   ]);
 
   useEffect(() => {
@@ -951,6 +1398,7 @@ export function AiVideoView({
         if (typeof draft.enhanceAudio === 'boolean') setEnhanceAudio(draft.enhanceAudio);
         if (typeof draft.includeCaptions === 'boolean') setIncludeCaptions(draft.includeCaptions);
         if (draft.exportFormat) setExportFormat(draft.exportFormat);
+        if (draft.exportResolution) setExportResolution(draft.exportResolution);
         if (Array.isArray(draft.scenes) && draft.scenes.length > 0) {
           setScenes(draft.scenes);
           setVoices(new Array(draft.scenes.length).fill(null));
@@ -1006,6 +1454,7 @@ export function AiVideoView({
         enhanceAudio,
         includeCaptions,
         exportFormat,
+        exportResolution,
         scenes,
       }).then(() => setIsSaved(true));
     }, 650);
@@ -1028,6 +1477,7 @@ export function AiVideoView({
     enhanceAudio,
     includeCaptions,
     exportFormat,
+    exportResolution,
     scenes,
   ]);
 
@@ -1051,6 +1501,7 @@ export function AiVideoView({
       enhanceAudio,
       includeCaptions,
       exportFormat,
+      exportResolution,
       scenes: syncedScenes,
     });
     setIsSaved(true);
@@ -1094,8 +1545,13 @@ export function AiVideoView({
           URL.revokeObjectURL(finalVideoRef.current.url);
         } catch {}
       }
+      stopPreviewAudio();
+      if (previewAudioCtxRef.current && previewAudioCtxRef.current.state !== 'closed') {
+        previewAudioCtxRef.current.close().catch(() => {});
+        previewAudioCtxRef.current = null;
+      }
     };
-  }, []);
+  }, [stopPreviewAudio]);
 
   const stopVoiceSample = () => {
     if (voiceSampleAudioRef.current) {
@@ -1488,9 +1944,15 @@ export function AiVideoView({
     );
 
     const effectiveMode = resolveEffectiveImageEngineMode();
+    const prevSc = idx > 0 ? targetScenes[idx - 1] : undefined;
+    const nextSc = idx < targetScenes.length - 1 ? targetScenes[idx + 1] : undefined;
     const visual = await generateAutoSceneVisual({
       scene: sc,
       index: idx,
+      totalScenes: targetScenes.length,
+      videoTitle: title || prompt.slice(0, 80) || undefined,
+      prevVisualTitle: prevSc?.visualTitle,
+      nextVisualTitle: nextSc?.visualTitle,
       theme,
       aspectRatio: targetRatio,
       videoType,
@@ -1721,12 +2183,14 @@ export function AiVideoView({
       cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
     });
     let audioDataUrl = '';
+    let isFallbackTone = false;
     if (route.clientMode === 'android' && route.voiceProvider !== 'gemini') {
       const wav = synthesizeAndroidLocalSpeechWav({
         text: sc.narration || sc.visualTitle,
         voiceName,
       });
       audioDataUrl = wav.audioDataUrl;
+      isFallbackTone = Boolean(wav.isFallbackTone);
     } else {
       const res = await fetch('/api/ai-video/voice', {
         method: 'POST',
@@ -1743,6 +2207,8 @@ export function AiVideoView({
       });
       const data = await readApiJson<{
         audioDataUrl?: string;
+        isFallbackTone?: boolean;
+        engineQuality?: string;
         tokenUsage?: { totalTokens?: number };
       }>(res, t('ai.ttsFail'));
       if (!data.audioDataUrl) {
@@ -1752,12 +2218,18 @@ export function AiVideoView({
         fetchDesktopCloudConfig().then(setDesktopCloudConfig).catch(() => {});
       }
       audioDataUrl = data.audioDataUrl;
+      isFallbackTone = Boolean(data.isFallbackTone || data.engineQuality === 'fallback_tone');
     }
     const resp = await fetch(audioDataUrl, { signal });
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const durationSec = await measureAudioDuration(url, sc.durationSec);
-    return { url, durationSec, source: 'tts' };
+    return {
+      url,
+      durationSec,
+      source: 'tts',
+      ...(isFallbackTone ? { isFallbackTone: true } : {}),
+    } as AiVoiceTrack & { isFallbackTone?: boolean };
   };
 
   const handleImportSampleToVoiceStudio = async () => {
@@ -1793,7 +2265,7 @@ export function AiVideoView({
 
   const generateAllVoices = async (
     targetScenes = scenes
-  ): Promise<{ tracks: Array<AiVoiceTrack | null>; aborted: boolean } | null> => {
+  ): Promise<{ tracks: Array<AiVoiceTrack | null>; aborted: boolean; scenes?: AiScene[] } | null> => {
     const syncedScenes = flushPendingNarrations(targetScenes);
     if (!syncedScenes.length) return null;
     pipelineCancelledRef.current = false;
@@ -1807,6 +2279,7 @@ export function AiVideoView({
     setProgressLabel(t('ai.stage3Label', { voice: activePreset }));
     setStatusText(t('ai.stage3Detail', { voice: activePreset, count: syncedScenes.length }));
     let failedCount = 0;
+    let fallbackToneCount = 0;
     let completedCount = 0;
     let lastErrorMsg = '';
     try {
@@ -1839,7 +2312,11 @@ export function AiVideoView({
             } catch {}
           }
           try {
-            nextVoices[i] = await synthesizeOneVoice(syncedScenes[i], ctrl.signal);
+            const voiceTrack = await synthesizeOneVoice(syncedScenes[i], ctrl.signal);
+            if ((voiceTrack as { isFallbackTone?: boolean }).isFallbackTone) {
+              fallbackToneCount++;
+            }
+            nextVoices[i] = voiceTrack;
             setVoices([...nextVoices]);
           } catch (err) {
             if ((err as { name?: string })?.name === 'AbortError' || ctrl.signal.aborted) {
@@ -1867,14 +2344,37 @@ export function AiVideoView({
         return { tracks: nextVoices, aborted: true };
       }
 
+      // Lock every scene's durationSec and timestampLabel to the actual synthesized audio durations
+      const fmtClock = (sec: number) => {
+        const s = Math.max(0, Math.round(sec));
+        return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+      };
+      let tsCursor = 0;
+      const reSyncedScenes = syncedScenes.map((sc, idx) => {
+        const actualDur = Math.max(2, Math.round(((nextVoices[idx]?.durationSec || sc.durationSec) + 0.12) * 10) / 10);
+        const start = tsCursor;
+        const end = start + actualDur;
+        tsCursor = end;
+        return {
+          ...sc,
+          durationSec: actualDur,
+          timestampLabel: `${fmtClock(start)} – ${fmtClock(end)}`,
+        };
+      });
+      setScenes(reSyncedScenes);
+
       setProgressPct(78);
       setProgressLabel(t('ai.stage3DoneLabel'));
       setStatusText(
         failedCount > 0
           ? t('ai.stage3DoneWarn', { failed: failedCount, err: lastErrorMsg || '-' })
-          : t('ai.stage3DoneOk')
+          : fallbackToneCount > 0
+            ? locale === 'id'
+              ? `Peringatan: ${fallbackToneCount} adegan memakai nada cadangan offline (bukan suara bicara). Aktifkan API Key Gemini/OpenAI atau VoiceStudio agar suara narasi jernih & natural.`
+              : `Warning: ${fallbackToneCount} scene(s) used offline fallback cadence tones instead of real speech. Enable a Gemini/OpenAI API key or VoiceStudio for natural voice narration.`
+            : t('ai.stage3DoneOk')
       );
-      return { tracks: nextVoices, aborted: false };
+      return { tracks: nextVoices, aborted: false, scenes: reSyncedScenes };
     } finally {
       if (abortControllerRef.current === ctrl) {
         abortControllerRef.current = null;
@@ -1927,6 +2427,7 @@ export function AiVideoView({
         audioGain: audioGainPct / 100,
         enhanceAudio,
         exportFormat,
+        exportResolution,
         renderEngineMode,
         isDesktop: isRunningDesktop,
         ffmpegAvailable,
@@ -1960,7 +2461,7 @@ export function AiVideoView({
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '')
           .slice(0, 48) || 'ai-video';
-      const filename = `${slug}-${ratioSpec.fileTag}.${result.ext}`;
+      const filename = `${slug}-${ratioSpec.fileTag}-${exportResolution}.${result.ext}`;
       const projectTitle = title || t('ai.autoVideoProject');
 
       onRegisterExport({
@@ -2000,14 +2501,105 @@ export function AiVideoView({
 
   const handleRunAll = async () => {
     pipelineCancelledRef.current = false;
-    const sc = await generateScript();
+    const sc =
+      scriptInputMode === 'custom' && parsedCustomScript.scenes.length > 0
+        ? applyCustomScriptState(parsedCustomScript)
+        : await generateScript();
     if (!sc || pipelineCancelledRef.current) return;
-    const imgRes = await generateAllSceneImages(sc);
-    if (!imgRes || pipelineCancelledRef.current) return;
-    const voiceRes = await generateAllVoices(imgRes.scenes);
+    // Generate voice tracks first so every scene's timestampLabel & durationSec lock to real audio before visuals are generated
+    const voiceRes = await generateAllVoices(sc);
     if (voiceRes?.aborted || pipelineCancelledRef.current) return;
-    const vc = voiceRes?.tracks || new Array(imgRes.scenes.length).fill(null);
+    const syncedScenes = voiceRes?.scenes || sc;
+    const vc = voiceRes?.tracks || new Array(syncedScenes.length).fill(null);
+    const imgRes = await generateAllSceneImages(syncedScenes);
+    if (!imgRes || pipelineCancelledRef.current) return;
     await renderFinalVideo(imgRes.scenes, imgRes.frames, vc);
+  };
+
+  const applyCustomScriptState = (parsed: typeof parsedCustomScript): AiScene[] => {
+    stopPreviewAudio();
+    voices.forEach((v) => {
+      if (v?.url) {
+        try {
+          URL.revokeObjectURL(v.url);
+        } catch {}
+      }
+    });
+    pushHistory();
+    const nextScenes = parsed.scenes;
+    draftNarrationsRef.current = {};
+    setTitle(parsed.title);
+    setIntroTitle((prev) => (prev.trim() ? prev : parsed.title));
+    setScenes(nextScenes);
+    setFrames([]);
+    setVoices(new Array(nextScenes.length).fill(null));
+    setSelectedSceneIdx(0);
+    setSelectedBlockId(nextScenes.length > 0 ? 'sc-0' : null);
+    setPreviewSec(0);
+    setPreviewPlaying(false);
+    setIsSaved(false);
+    return nextScenes;
+  };
+
+  const handleApplyCustomScript = async (autoRunPipeline: boolean) => {
+    if (!parsedCustomScript.scenes.length) {
+      setStatusText(
+        locale === 'id'
+          ? 'Tempel naskah atau impor file .txt / .srt / .md terlebih dahulu.'
+          : 'Paste your script or import a .txt / .srt / .md file first.'
+      );
+      return;
+    }
+    const nextScenes = applyCustomScriptState(parsedCustomScript);
+    const fmtLabel =
+      parsedCustomScript.detectedFormat === 'timestamped'
+        ? 'Timestamp/SRT'
+        : parsedCustomScript.detectedFormat === 'sectioned'
+          ? locale === 'id'
+            ? 'Bagian/Adegan'
+            : 'Sectioned'
+          : locale === 'id'
+            ? 'Paragraf Otomatis'
+            : 'Auto Paragraphs';
+    setProgressPct(30);
+    setProgressLabel(
+      locale === 'id'
+        ? `Naskah kustom siap (${nextScenes.length} adegan)`
+        : `Custom script ready (${nextScenes.length} scenes)`
+    );
+    setStatusText(
+      locale === 'id'
+        ? `Berhasil memuat ${nextScenes.length} adegan (${parsedCustomScript.wordCount} kata · format ${fmtLabel}) tanpa menunggu AI naskah.`
+        : `Loaded ${nextScenes.length} scenes (${parsedCustomScript.wordCount} words · ${fmtLabel}) instantly without LLM script delay.`
+    );
+    if (!autoRunPipeline) return;
+    pipelineCancelledRef.current = false;
+    const voiceRes = await generateAllVoices(nextScenes);
+    if (voiceRes?.aborted || pipelineCancelledRef.current) return;
+    const syncedScenes = voiceRes?.scenes || nextScenes;
+    const vc = voiceRes?.tracks || new Array(syncedScenes.length).fill(null);
+    const imgRes = await generateAllSceneImages(syncedScenes);
+    if (!imgRes || pipelineCancelledRef.current) return;
+    await renderFinalVideo(imgRes.scenes, imgRes.frames, vc);
+  };
+
+  const handleImportCustomScriptFile = async (file: File) => {
+    try {
+      const content = await file.text();
+      setCustomScriptText(content);
+      setScriptInputMode('custom');
+      const baseTitle = file.name.replace(/\.(txt|md|srt)$/i, '').replace(/[_-]+/g, ' ').trim();
+      if (!customScriptTitle.trim() && baseTitle) {
+        setCustomScriptTitle(baseTitle.slice(0, 64));
+      }
+      setStatusText(
+        locale === 'id'
+          ? `File naskah "${file.name}" berhasil dimuat.`
+          : `Script file "${file.name}" loaded.`
+      );
+    } catch (err) {
+      setStatusText(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSceneImageUpload = async (idx: number, file: File) => {
@@ -2474,7 +3066,7 @@ export function AiVideoView({
         {/* Right Top Actions */}
         <div className="flex items-center gap-2 shrink-0">
           <span className="hidden xl:inline text-[11px] font-mono tabular-nums text-[#93a7cc] whitespace-nowrap">
-            {ratioSpec.width}×{ratioSpec.height} · 30fps
+            {exportDims.width}×{exportDims.height} · 30fps
           </span>
 
           {(prompt.trim() || scenes.length > 0) && !busy && (
@@ -2887,7 +3479,7 @@ export function AiVideoView({
           <div className="mt-1.5 px-3 py-1 rounded-full bg-[#0a1329] border border-[#1e3159] flex flex-wrap items-center justify-center gap-2 shadow-lg shrink-0">
             <button
               type="button"
-              disabled={!frames.length}
+              disabled={!canPreviewPlay}
               onClick={() => schedulePreviewScrub(Math.max(0, previewSec - 1))}
               title={t('nle.stepBackTip')}
               className="px-2 py-1 rounded-md hover:bg-[#16264d] text-[11px] font-mono text-[#dce6f7] cursor-pointer disabled:opacity-40"
@@ -2897,9 +3489,11 @@ export function AiVideoView({
 
             <button
               type="button"
-              disabled={!frames.length}
+              disabled={!canPreviewPlay}
               onClick={() => {
-                if (!previewPlaying && previewSec >= totalSec - 0.1) {
+                // Unlock AudioContext synchronously inside user gesture so preview voice plays reliably
+                ensurePreviewAudioCtx();
+                if (!previewPlaying && previewSec >= activePreviewTotalSec - 0.1) {
                   previewSecRef.current = 0;
                   setPreviewSec(0);
                 }
@@ -2913,8 +3507,8 @@ export function AiVideoView({
 
             <button
               type="button"
-              disabled={!frames.length}
-              onClick={() => schedulePreviewScrub(Math.min(totalSec, previewSec + 1))}
+              disabled={!canPreviewPlay}
+              onClick={() => schedulePreviewScrub(Math.min(activePreviewTotalSec, previewSec + 1))}
               title={t('nle.stepFwdTip')}
               className="px-2 py-1 rounded-md hover:bg-[#16264d] text-[11px] font-mono text-[#dce6f7] cursor-pointer disabled:opacity-40"
             >
@@ -2922,8 +3516,32 @@ export function AiVideoView({
             </button>
 
             <span className="font-mono tabular-nums text-[11px] text-[#dce6f7] px-1 whitespace-nowrap">
-              {formatClock(previewSec)} / {formatClock(totalSec)}
+              {formatClock(previewSec)} / {formatClock(activePreviewTotalSec)}
             </span>
+
+            <button
+              type="button"
+              onClick={() => setPreviewMuted((m) => !m)}
+              title={
+                previewMuted
+                  ? locale === 'id'
+                    ? 'Aktifkan suara preview'
+                    : 'Unmute preview audio'
+                  : locale === 'id'
+                    ? 'Bisukan suara preview'
+                    : 'Mute preview audio'
+              }
+              aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
+              className={`p-1 rounded cursor-pointer transition ${
+                previewMuted
+                  ? 'bg-red-500/20 text-red-300 hover:bg-red-500/30'
+                  : hasAnyVoice
+                    ? 'text-[#c7ff55] hover:bg-[#16264d]'
+                    : 'text-[#8ca3cf] hover:bg-[#16264d]'
+              }`}
+            >
+              {previewMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
 
             <div className="h-4 w-px bg-[#1e3159]" />
 
@@ -3272,8 +3890,12 @@ export function AiVideoView({
                     <select
                       value={voiceName}
                       onChange={(e) => {
+                        const nextId = e.target.value;
                         stopVoiceSample();
-                        setVoiceName(e.target.value);
+                        setVoiceName(nextId);
+                        if (VOICE_DEFAULT_STYLES[nextId]) {
+                          setVoiceStyle(VOICE_DEFAULT_STYLES[nextId]);
+                        }
                       }}
                       className="flex-1 min-w-0 bg-[#070c17] text-white border border-[#24396b] rounded-lg px-2 py-1.5 text-xs"
                     >
@@ -3544,92 +4166,300 @@ export function AiVideoView({
                     />
                   )}
 
-                  <textarea
-                    ref={promptInputRef}
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    rows={3}
-                    placeholder={t('ai.promptPlaceholder')}
-                    className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded-lg p-2.5 text-xs"
-                  />
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10.5px] text-[#93a7cc] mb-1">
-                        {t('ai.durationLabel')}
-                      </label>
-                      <select
-                        disabled={busy}
-                        value={durationMinutes}
-                        onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                        className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
-                      >
-                        {DURATION_OPTIONS.map((opt) => (
-                          <option key={opt.minutes} value={opt.minutes}>
-                            {t(opt.labelKey)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10.5px] text-[#93a7cc] mb-1">
-                        {t('ai.contentStyle')}
-                      </label>
-                      <select
-                        disabled={busy}
-                        value={videoType}
-                        onChange={(e) => setVideoType(e.target.value)}
-                        className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
-                      >
-                        <option value="general">{t('ai.typeGeneral')}</option>
-                        <option value="finance">{t('ai.typeFinance')}</option>
-                        <option value="prehistoric">{t('ai.typeHistory')}</option>
-                        <option value="pov">{t('ai.typePov')}</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10.5px] text-[#93a7cc] mb-1">
-                        {t('ai.visualTheme')}
-                      </label>
-                      <select
-                        disabled={busy}
-                        value={theme}
-                        onChange={(e) => setTheme(e.target.value as AiTheme)}
-                        className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
-                      >
-                        <option value="cinematic">{t('ai.themeCinematic')}</option>
-                        <option value="editorial">{t('ai.themeEditorial')}</option>
-                        <option value="tech">{t('ai.themeTech')}</option>
-                        <option value="minimal">{t('ai.themeMinimal')}</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10.5px] text-[#93a7cc] mb-1">
-                        {t('ai.scriptLanguage')}
-                      </label>
-                      <select
-                        disabled={busy}
-                        value={language}
-                        onChange={(e) => setLanguage(e.target.value as AppLocale)}
-                        className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
-                      >
-                        {APP_LANGUAGES.map((lang) => (
-                          <option key={lang.code} value={lang.code}>
-                            {lang.nativeName}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                  {/* Mode switcher: Generate from Idea vs Use Existing Custom Script */}
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0a1329] border border-[#1e3159]">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setScriptInputMode('idea')}
+                      className={`py-1.5 px-2 rounded-md text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                        scriptInputMode === 'idea'
+                          ? 'bg-[#16264d] text-white border border-[#2a4173]'
+                          : 'text-[#93a7cc] hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <Wand2 className="w-3 h-3" />
+                      {locale === 'id' ? 'Buat dari Ide' : 'From Idea'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setScriptInputMode('custom')}
+                      className={`py-1.5 px-2 rounded-md text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                        scriptInputMode === 'custom'
+                          ? 'bg-[#ff6b00] text-[#070e20] border border-[#ff6b00]'
+                          : 'text-[#93a7cc] hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <FileText className="w-3 h-3" />
+                      {locale === 'id' ? 'Sudah Punya Naskah' : 'Use Own Script'}
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void generateScript()}
-                    className="w-full py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
-                  >
-                    {activePipelineStage === 'script' ? t('ai.generatingScriptBtn') : t('ai.genScriptBtn')}
-                  </button>
+                  {scriptInputMode === 'idea' ? (
+                    <>
+                      <textarea
+                        ref={promptInputRef}
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                        rows={3}
+                        placeholder={t('ai.promptPlaceholder')}
+                        className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded-lg p-2.5 text-xs"
+                      />
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10.5px] text-[#93a7cc] mb-1">
+                            {t('ai.durationLabel')}
+                          </label>
+                          <select
+                            disabled={busy}
+                            value={durationMinutes}
+                            onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                            className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
+                          >
+                            {DURATION_OPTIONS.map((opt) => (
+                              <option key={opt.minutes} value={opt.minutes}>
+                                {t(opt.labelKey)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-[#93a7cc] mb-1">
+                            {t('ai.contentStyle')}
+                          </label>
+                          <select
+                            disabled={busy}
+                            value={videoType}
+                            onChange={(e) => setVideoType(e.target.value)}
+                            className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
+                          >
+                            <option value="general">{t('ai.typeGeneral')}</option>
+                            <option value="finance">{t('ai.typeFinance')}</option>
+                            <option value="prehistoric">{t('ai.typeHistory')}</option>
+                            <option value="pov">{t('ai.typePov')}</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-[#93a7cc] mb-1">
+                            {t('ai.visualTheme')}
+                          </label>
+                          <select
+                            disabled={busy}
+                            value={theme}
+                            onChange={(e) => setTheme(e.target.value as AiTheme)}
+                            className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
+                          >
+                            <option value="cinematic">{t('ai.themeCinematic')}</option>
+                            <option value="editorial">{t('ai.themeEditorial')}</option>
+                            <option value="tech">{t('ai.themeTech')}</option>
+                            <option value="minimal">{t('ai.themeMinimal')}</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-[#93a7cc] mb-1">
+                            {t('ai.scriptLanguage')}
+                          </label>
+                          <select
+                            disabled={busy}
+                            value={language}
+                            onChange={(e) => setLanguage(e.target.value as AppLocale)}
+                            className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
+                          >
+                            {APP_LANGUAGES.map((lang) => (
+                              <option key={lang.code} value={lang.code}>
+                                {lang.nativeName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void generateScript()}
+                        className="w-full py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                      >
+                        {activePipelineStage === 'script' ? t('ai.generatingScriptBtn') : t('ai.genScriptBtn')}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          disabled={busy}
+                          value={customScriptTitle}
+                          onChange={(e) => setCustomScriptTitle(e.target.value)}
+                          placeholder={
+                            locale === 'id'
+                              ? 'Judul video (opsional, otomatis terdeteksi)'
+                              : 'Video title (optional, auto-detected)'
+                          }
+                          className="flex-1 bg-[#0a1329] text-white border border-[#2a4173] rounded-lg px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          ref={customScriptFileInputRef}
+                          type="file"
+                          accept=".txt,.md,.srt,text/plain"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleImportCustomScriptFile(f);
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => customScriptFileInputRef.current?.click()}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-[11px] font-semibold text-[#dce6f7] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Upload className="w-3 h-3" />
+                          .txt/.srt
+                        </button>
+                      </div>
+
+                      <textarea
+                        disabled={busy}
+                        value={customScriptText}
+                        onChange={(e) => setCustomScriptText(e.target.value)}
+                        rows={6}
+                        placeholder={
+                          locale === 'id'
+                            ? 'Tempel naskah kamu di sini...\n\nFormat yang didukung otomatis:\n• Paragraf biasa (dipisah otomatis per adegan)\n• Judul adegan ("Adegan 1: ...", "Scene 2: ...", "1. ...")\n• Timestamp / SRT ("[00:00] ...", "00:00 - 00:14 ...")'
+                            : 'Paste your script here...\n\nSupported formats (auto-detected):\n• Plain paragraphs (auto-split into scenes)\n• Headings ("Scene 1: ...", "1. ...")\n• Timestamps / SRT ("[00:00] ...", "00:00 - 00:14 ...")'
+                        }
+                        className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded-lg p-2.5 text-xs leading-relaxed"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[#93a7cc]">
+                        <span>
+                          {parsedCustomScript.scenes.length > 0 ? (
+                            <>
+                              <strong className="text-[#c7ff55]">{parsedCustomScript.scenes.length}</strong>{' '}
+                              {locale === 'id' ? 'adegan' : 'scenes'} ·{' '}
+                              <strong className="text-white">{parsedCustomScript.wordCount}</strong>{' '}
+                              {locale === 'id' ? 'kata' : 'words'} · ~
+                              <span className="font-mono text-white">
+                                {formatClock(parsedCustomScript.totalDurationSec)}
+                              </span>{' '}
+                              ·{' '}
+                              {parsedCustomScript.detectedFormat === 'timestamped'
+                                ? 'Timestamp/SRT'
+                                : parsedCustomScript.detectedFormat === 'sectioned'
+                                  ? locale === 'id'
+                                    ? 'Bagian'
+                                    : 'Sectioned'
+                                  : locale === 'id'
+                                    ? 'Paragraf'
+                                    : 'Paragraphs'}
+                            </>
+                          ) : locale === 'id' ? (
+                            'Siap memotong naskah otomatis (tanpa menunggu AI).'
+                          ) : (
+                            'Splits scenes instantly with zero LLM wait.'
+                          )}
+                        </span>
+                        {parsedCustomScript.scenes.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowParsedPreview((v) => !v)}
+                            className="text-[#c7ff55] hover:underline cursor-pointer"
+                          >
+                            {showParsedPreview
+                              ? locale === 'id'
+                                ? 'Tutup pratinjau'
+                                : 'Hide preview'
+                              : locale === 'id'
+                                ? 'Lihat 3 adegan awal'
+                                : 'Preview first 3'}
+                          </button>
+                        )}
+                      </div>
+
+                      {showParsedPreview && parsedCustomScript.scenes.length > 0 && (
+                        <div className="space-y-1.5 rounded-lg bg-[#0a1329] border border-[#1e3159] p-2">
+                          {parsedCustomScript.scenes.slice(0, 3).map((sc) => (
+                            <div
+                              key={sc.index}
+                              className="text-[10.5px] border-b border-[#1e3159] last:border-b-0 pb-1.5 last:pb-0"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-white truncate">
+                                  #{sc.index + 1} {sc.visualTitle}
+                                </span>
+                                <span className="font-mono text-[#c7ff55] shrink-0">
+                                  {sc.timestampLabel}
+                                </span>
+                              </div>
+                              <p className="text-[#93a7cc] line-clamp-2 mt-0.5">{sc.narration}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10.5px] text-[#93a7cc] mb-1">
+                            {t('ai.visualTheme')}
+                          </label>
+                          <select
+                            disabled={busy}
+                            value={theme}
+                            onChange={(e) => setTheme(e.target.value as AiTheme)}
+                            className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
+                          >
+                            <option value="cinematic">{t('ai.themeCinematic')}</option>
+                            <option value="editorial">{t('ai.themeEditorial')}</option>
+                            <option value="tech">{t('ai.themeTech')}</option>
+                            <option value="minimal">{t('ai.themeMinimal')}</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-[#93a7cc] mb-1">
+                            {t('ai.scriptLanguage')}
+                          </label>
+                          <select
+                            disabled={busy}
+                            value={language}
+                            onChange={(e) => setLanguage(e.target.value as AppLocale)}
+                            className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
+                          >
+                            {APP_LANGUAGES.map((lang) => (
+                              <option key={lang.code} value={lang.code}>
+                                {lang.nativeName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy || parsedCustomScript.scenes.length === 0}
+                          onClick={() => void handleApplyCustomScript(false)}
+                          className="w-full py-2 px-3 rounded-lg bg-[#16264d] hover:bg-[#1e3363] border border-[#2a4173] text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                        >
+                          {locale === 'id' ? 'Pakai Naskah Ini (Cepat)' : 'Apply Script (Instant)'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || parsedCustomScript.scenes.length === 0}
+                          onClick={() => void handleApplyCustomScript(true)}
+                          className="w-full py-2 px-3 rounded-lg bg-[#ff6b00] hover:bg-[#ff8224] text-[#070e20] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                        >
+                          <Clapperboard className="w-3.5 h-3.5" />
+                          {locale === 'id'
+                            ? 'Langsung Suara → Gambar → Video'
+                            : 'Run Voice → Images → Video'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </section>
 
                 {/* Stage 2 & 3: Image Engine, Voice & Scene Editor */}
@@ -3698,8 +4528,12 @@ export function AiVideoView({
                         <select
                           value={voiceName}
                           onChange={(e) => {
+                            const nextId = e.target.value;
                             stopVoiceSample();
-                            setVoiceName(e.target.value);
+                            setVoiceName(nextId);
+                            if (VOICE_DEFAULT_STYLES[nextId]) {
+                              setVoiceStyle(VOICE_DEFAULT_STYLES[nextId]);
+                            }
                           }}
                           className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
                         >
@@ -3719,9 +4553,12 @@ export function AiVideoView({
                           onChange={(e) => setVoiceStyle(e.target.value)}
                           className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
                         >
-                          <option value="Clear, engaging short-form video narrator">{t('ai.styleShorts')}</option>
-                          <option value="Energetic, fast-paced YouTube creator">{t('ai.styleEnergetic')}</option>
                           <option value="Calm, warm documentary storyteller">{t('ai.styleCalm')}</option>
+                          <option value="Clear, engaging short-form video narrator">{t('ai.styleShorts')}</option>
+                          <option value="Bright, friendly and engaging host">
+                            {locale === 'id' ? 'Cerah, Ramah & Energik' : 'Bright, Friendly & Engaging'}
+                          </option>
+                          <option value="Energetic, fast-paced YouTube creator">{t('ai.styleEnergetic')}</option>
                           <option value="Confident professional presenter">{t('ai.stylePro')}</option>
                         </select>
                       </div>
@@ -3771,6 +4608,9 @@ export function AiVideoView({
                               onClick={() => {
                                 stopVoiceSample();
                                 setVoiceName(vp.id);
+                                if (VOICE_DEFAULT_STYLES[vp.id]) {
+                                  setVoiceStyle(VOICE_DEFAULT_STYLES[vp.id]);
+                                }
                               }}
                               className="min-w-0 flex-1 text-left cursor-pointer"
                             >
@@ -3781,6 +4621,9 @@ export function AiVideoView({
                               type="button"
                               onClick={() => {
                                 setVoiceName(vp.id);
+                                if (VOICE_DEFAULT_STYLES[vp.id]) {
+                                  setVoiceStyle(VOICE_DEFAULT_STYLES[vp.id]);
+                                }
                                 void handleToggleVoiceSample(vp.id);
                               }}
                               className="px-2 py-1 rounded bg-[#16264d] border border-[#2a4173] text-[10px] text-[#dce6f7] cursor-pointer"
@@ -3990,6 +4833,43 @@ export function AiVideoView({
                       aspectRatio={aspectRatio}
                       customFrames={frames}
                     />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] text-[#93a7cc]">
+                      <span>{locale === 'id' ? 'Resolusi Ekspor' : 'Export Resolution'}</span>
+                      <span className="font-mono text-white">
+                        {exportDims.width}×{exportDims.height}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {EXPORT_RESOLUTIONS.map((resOpt) => {
+                        const active = exportResolution === resOpt.id;
+                        return (
+                          <button
+                            key={resOpt.id}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setExportResolution(resOpt.id)}
+                            className={`rounded-lg border px-1.5 py-1.5 text-center cursor-pointer disabled:opacity-40 ${
+                              active
+                                ? 'bg-[#142347] border-[#ff6b00] text-[#ff8224]'
+                                : 'bg-[#0a1329] border-[#1e3159] text-white hover:border-[#2a4173]'
+                            }`}
+                          >
+                            <div className="text-[11px] font-mono font-bold">{resOpt.label}</div>
+                            <div className="text-[9.5px] text-[#93a7cc] truncate">
+                              {t(`ai.resTag.${resOpt.id}` as Parameters<typeof t>[0])}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {exportDims.clampedForMobile && (
+                      <div className="text-[10.5px] text-amber-300 bg-amber-950/35 border border-amber-500/35 rounded-lg px-2.5 py-1.5">
+                        {t('nle.resMobileSafeNote', { label: exportDims.label })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">

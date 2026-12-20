@@ -483,6 +483,9 @@ export interface PaijoDesktopBridge {
   ) => () => void;
   openDownloadedUpdate?: (filePath: string) => Promise<string>;
   launchInstallerAndQuit?: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  installUpdateSilently?: (
+    filePath: string
+  ) => Promise<{ ok: boolean; mode?: 'silent_nsis' | 'portable_swap'; error?: string }>;
   showItemInFolder?: (filePath: string) => Promise<boolean>;
   getInstallVariant?: () => Promise<DesktopInstallVariant>;
   getOtaState?: () => Promise<PaijoOtaState>;
@@ -495,6 +498,7 @@ export interface PaijoDesktopBridge {
   onOtaUpdateProgress?: (cb: (progress: PaijoOtaProgress) => void) => () => void;
   rollbackDirectAppUpdate?: () => Promise<{ ok: boolean; error?: string }>;
   reloadApp?: () => Promise<void>;
+  relaunchApp?: () => Promise<{ ok: boolean }>;
 }
 
 declare global {

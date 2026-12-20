@@ -14,7 +14,11 @@ import type {
   HookOverlaySettings,
 } from '../types/clipper';
 import { drawCaption, drawHookOverlay } from './canvasRenderer';
-import { acquireMobileWakeLock, isAndroidDevice } from './mobilePlatform';
+import {
+  acquireMobileWakeLock,
+  getMobileSafeExportDimensions,
+  isAndroidDevice,
+} from './mobilePlatform';
 import { supportedExportMime } from './videoExporter';
 import type { LocalAiTierId } from './localAiEngine';
 import {
@@ -668,6 +672,7 @@ export async function renderAiVideoDesktopFfmpeg(params: {
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
+  exportResolution?: ExportResolution;
   localTierId?: LocalAiTierId;
   signal: AbortSignal;
   onProgress: (pct: number, sec: number, totalSec: number, speedFactor?: number) => void;
@@ -684,6 +689,7 @@ export async function renderAiVideoDesktopFfmpeg(params: {
     audioGain,
     enhanceAudio,
     exportFormat,
+    exportResolution = '1080p',
     localTierId,
     signal,
     onProgress,
@@ -706,9 +712,9 @@ export async function renderAiVideoDesktopFfmpeg(params: {
   }
 
   const fps = 30;
-  const spec = getAiAspectRatioSpec(aspectRatio);
-  const W = spec.width;
-  const H = spec.height;
+  const dims = getMobileSafeExportDimensions(aspectRatio, exportResolution);
+  const W = dims.width;
+  const H = dims.height;
   const targetFormat = exportFormat === 'webm' ? 'webm' : 'mp4';
 
   const startedAt = performance.now();
@@ -731,6 +737,7 @@ export async function renderAiVideoDesktopFfmpeg(params: {
       width: W,
       height: H,
       fps,
+      bitrate: dims.bitrate,
       format: targetFormat,
       ...(localTierId ? { tierId: localTierId } : {}),
     }),
@@ -873,6 +880,7 @@ async function renderAiVideoMediaRecorder(params: {
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
+  exportResolution?: ExportResolution;
   signal: AbortSignal;
   onProgress: (pct: number, sec: number, totalSec: number, speedFactor?: number) => void;
 }): Promise<RenderAiVideoResult> {
@@ -888,6 +896,7 @@ async function renderAiVideoMediaRecorder(params: {
     audioGain,
     enhanceAudio,
     exportFormat,
+    exportResolution = '1080p',
     signal,
     onProgress,
   } = params;
@@ -899,10 +908,10 @@ async function renderAiVideoMediaRecorder(params: {
   const mime = supportedExportMime(exportFormat);
   if (!mime) throw new Error(tActive('utils.pipeRecorderUnsupported'));
 
-  const spec = getAiAspectRatioSpec(aspectRatio);
+  const dims = getMobileSafeExportDimensions(aspectRatio, exportResolution);
   const canvas = document.createElement('canvas');
-  canvas.width = spec.width;
-  canvas.height = spec.height;
+  canvas.width = dims.width;
+  canvas.height = dims.height;
   const ctx = canvas.getContext('2d', { alpha: false })!;
 
   const AC =
@@ -917,11 +926,46 @@ async function renderAiVideoMediaRecorder(params: {
     masterGain.gain.value = Math.max(0.3, Math.min(2, audioGain));
 
     if (enhanceAudio) {
+      const highpass = actx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 80;
+      highpass.Q.value = 0.7;
+
+      const warmth = actx.createBiquadFilter();
+      warmth.type = 'lowshelf';
+      warmth.frequency.value = 180;
+      warmth.gain.value = 1.1;
+
+      const presence = actx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 3000;
+      presence.Q.value = 1.1;
+      presence.gain.value = 2.4;
+
       const comp = actx.createDynamicsCompressor();
-      comp.threshold.value = -18;
-      comp.ratio.value = 4;
-      masterGain.connect(comp);
-      comp.connect(dest);
+      comp.threshold.value = -20;
+      comp.knee.value = 12;
+      comp.ratio.value = 3.2;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.16;
+
+      const makeup = actx.createGain();
+      makeup.gain.value = 1.14;
+
+      const limiter = actx.createDynamicsCompressor();
+      limiter.threshold.value = -1.5;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.06;
+
+      masterGain.connect(highpass);
+      highpass.connect(warmth);
+      warmth.connect(presence);
+      presence.connect(comp);
+      comp.connect(makeup);
+      makeup.connect(limiter);
+      limiter.connect(dest);
     } else {
       masterGain.connect(dest);
     }
@@ -935,8 +979,19 @@ async function renderAiVideoMediaRecorder(params: {
         const decoded = await actx.decodeAudioData(raw);
         const src = actx.createBufferSource();
         src.buffer = decoded;
-        src.connect(masterGain);
-        src.start(baseTime + seg.startSec);
+
+        const clipGain = actx.createGain();
+        const t0 = baseTime + seg.startSec;
+        const dur = Math.max(0.05, decoded.duration);
+        const fade = Math.min(0.018, dur * 0.2);
+        clipGain.gain.setValueAtTime(0.0001, t0);
+        clipGain.gain.linearRampToValueAtTime(1, t0 + fade);
+        clipGain.gain.setValueAtTime(1, Math.max(t0 + fade, t0 + dur - fade));
+        clipGain.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+
+        src.connect(clipGain);
+        clipGain.connect(masterGain);
+        src.start(t0);
       } catch {
         // Skip broken voice track cleanly
       }
@@ -949,7 +1004,7 @@ async function renderAiVideoMediaRecorder(params: {
   }
 
   let recorder: MediaRecorder;
-  const targetBps = isAndroidDevice() ? 3_800_000 : 5_000_000;
+  const targetBps = isAndroidDevice() ? Math.min(dims.bitrate, 5_500_000) : dims.bitrate;
   try {
     recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: targetBps });
   } catch {
@@ -1037,7 +1092,7 @@ async function renderAiVideoMediaRecorder(params: {
       const now = performance.now();
       const elapsed = (now - t0) / 1000;
       const sec = Math.min(totalSec, elapsed);
-      renderTimelineFrame(ctx, spec.width, spec.height, timeline, sec, {
+      renderTimelineFrame(ctx, dims.width, dims.height, timeline, sec, {
         visualEffect,
         transitionStyle,
         includeCaptions,
@@ -1076,6 +1131,7 @@ export async function renderAiVideo(params: {
   audioGain: number;
   enhanceAudio: boolean;
   exportFormat: ExportFormat;
+  exportResolution?: ExportResolution;
   renderEngineMode?: AiRenderEngineMode;
   isDesktop?: boolean;
   ffmpegAvailable?: boolean;
@@ -1085,10 +1141,11 @@ export async function renderAiVideo(params: {
 }): Promise<RenderAiVideoResult> {
   const mode = params.renderEngineMode || 'auto';
   const aspectRatio = params.aspectRatio || '9:16';
+  const exportResolution = params.exportResolution || '1080p';
 
   if (mode === 'desktop_ffmpeg' || (mode === 'auto' && params.isDesktop && params.ffmpegAvailable)) {
     try {
-      return await renderAiVideoDesktopFfmpeg({ ...params, aspectRatio });
+      return await renderAiVideoDesktopFfmpeg({ ...params, aspectRatio, exportResolution });
     } catch (err) {
       if (params.signal.aborted || mode === 'desktop_ffmpeg') throw err;
     }
@@ -1096,11 +1153,11 @@ export async function renderAiVideo(params: {
 
   if (mode === 'webcodecs_turbo' || (mode === 'auto' && isWebCodecsRenderSupported())) {
     try {
-      return await renderAiVideoWebCodecs({ ...params, aspectRatio });
+      return await renderAiVideoWebCodecs({ ...params, aspectRatio, exportResolution });
     } catch (err) {
       if (params.signal.aborted || mode === 'webcodecs_turbo') throw err;
     }
   }
 
-  return renderAiVideoMediaRecorder({ ...params, aspectRatio });
+  return renderAiVideoMediaRecorder({ ...params, aspectRatio, exportResolution });
 }

@@ -11,6 +11,7 @@ import {
 } from 'electron';
 import dotenv from 'dotenv';
 import express from 'express';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -559,21 +560,159 @@ ipcMain.handle('paijo:open-downloaded-update', async (_event, filePath: string) 
   return shell.openPath(safePath);
 });
 
+function escapePsSingleQuote(value: string): string {
+  return String(value || '').replace(/'/g, "''");
+}
+
+function isDirWritableByCurrentUser(dirPath: string): boolean {
+  try {
+    const probe = path.join(dirPath, `.paijo-write-test-${process.pid}-${Date.now()}.tmp`);
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cleanupStaleUpdaterScripts(): void {
+  try {
+    const tmp = os.tmpdir();
+    for (const entry of fs.readdirSync(tmp)) {
+      if (/^paijo-clip-auto-update-\d+-\d+\.ps1$/i.test(entry)) {
+        fs.unlink(path.join(tmp, entry), () => {});
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+async function startSilentUpdateAndAutoRelaunch(
+  installerPath: string
+): Promise<{ ok: boolean; mode?: 'silent_nsis' | 'portable_swap'; error?: string }> {
+  const safePath = resolveSafeDownloadedUpdatePath(installerPath);
+  if (!safePath || !/\.exe$/i.test(safePath) || !fs.existsSync(safePath)) {
+    return { ok: false, error: 'File update tidak ditemukan.' };
+  }
+
+  // Non-Windows fallback: launch package directly and quit
+  if (process.platform !== 'win32') {
+    const openErr = await shell.openPath(safePath);
+    if (openErr) return { ok: false, error: openErr };
+    setTimeout(() => app.quit(), 500);
+    return { ok: true, mode: 'silent_nsis' };
+  }
+
+  const exePath = app.getPath('exe');
+  const installDir = path.dirname(exePath);
+  const variant = detectDesktopInstallVariant();
+  const isPortableTarget = variant === 'portable' || /portable/i.test(path.basename(safePath));
+  const portableEnvPath = process.env.PORTABLE_EXECUTABLE_FILE || '';
+  const targetExePath = isPortableTarget && portableEnvPath ? portableEnvPath : exePath;
+  const needsElevation = !isPortableTarget && !isDirWritableByCurrentUser(installDir);
+
+  const scriptPath = path.join(os.tmpdir(), `paijo-clip-auto-update-${process.pid}-${Date.now()}.ps1`);
+  const mode: 'silent_nsis' | 'portable_swap' = isPortableTarget ? 'portable_swap' : 'silent_nsis';
+
+  const psLines: string[] = [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    `$oldPid = ${process.pid}`,
+    `$installer = '${escapePsSingleQuote(safePath)}'`,
+    `$installDir = '${escapePsSingleQuote(installDir)}'`,
+    `$targetExe = '${escapePsSingleQuote(targetExePath)}'`,
+    `$scriptSelf = '${escapePsSingleQuote(scriptPath)}'`,
+    // Wait until the running app fully exits and releases file locks & single-instance lock
+    'for ($i = 0; $i -lt 120; $i++) {',
+    '  $p = Get-Process -Id $oldPid -ErrorAction SilentlyContinue',
+    '  if (-not $p) { break }',
+    '  Start-Sleep -Milliseconds 250',
+    '}',
+    'Start-Sleep -Milliseconds 400',
+  ];
+
+  if (mode === 'portable_swap') {
+    psLines.push(
+      '$copied = $false',
+      'for ($retry = 0; $retry -lt 20; $retry++) {',
+      '  try {',
+      '    Copy-Item -LiteralPath $installer -Destination $targetExe -Force -ErrorAction Stop',
+      '    $copied = $true',
+      '    break',
+      '  } catch {',
+      '    Start-Sleep -Milliseconds 350',
+      '  }',
+      '}',
+      'if ($copied) {',
+      '  Start-Process -FilePath $targetExe -ArgumentList "--updated-relaunch" | Out-Null',
+      '} else {',
+      '  Start-Process -FilePath $installer -ArgumentList "--updated-relaunch" | Out-Null',
+      '}'
+    );
+  } else {
+    // NSIS requires /D=<path> to be the LAST unquoted argument so silent install targets the exact existing folder
+    psLines.push(
+      `$silentArgs = "/S /D=" + $installDir`,
+      needsElevation
+        ? 'Start-Process -FilePath $installer -ArgumentList $silentArgs -Verb RunAs -Wait | Out-Null'
+        : 'Start-Process -FilePath $installer -ArgumentList $silentArgs -Wait | Out-Null',
+      'Start-Sleep -Milliseconds 500',
+      '$relaunchExe = $targetExe',
+      'if (-not (Test-Path -LiteralPath $relaunchExe)) {',
+      '  $cand = Join-Path $installDir "Paijo Clip.exe"',
+      '  if (Test-Path -LiteralPath $cand) { $relaunchExe = $cand }',
+      '}',
+      'if (Test-Path -LiteralPath $relaunchExe) {',
+      '  Start-Process -FilePath $relaunchExe -ArgumentList "--updated-relaunch" | Out-Null',
+      '}'
+    );
+  }
+
+  psLines.push(
+    'Remove-Item -LiteralPath $scriptSelf -Force -ErrorAction SilentlyContinue'
+  );
+
+  try {
+    await fs.promises.writeFile(scriptPath, psLines.join('\r\n'), 'utf8');
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }
+    );
+    child.unref();
+
+    setTimeout(() => {
+      app.exit(0);
+    }, 350);
+
+    return { ok: true, mode };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+ipcMain.handle('paijo:install-update-silently', async (_event, filePath: string) => {
+  return startSilentUpdateAndAutoRelaunch(filePath);
+});
+
 ipcMain.handle(
   'paijo:launch-installer-and-quit',
   async (_event, filePath: string): Promise<{ ok: boolean; error?: string }> => {
-    const safePath = resolveSafeDownloadedUpdatePath(filePath);
-    if (!safePath || !/\.exe$/i.test(safePath) || !fs.existsSync(safePath)) {
-      return { ok: false, error: 'File update tidak ditemukan.' };
-    }
-    const openErr = await shell.openPath(safePath);
-    if (openErr) {
-      return { ok: false, error: openErr };
-    }
-    setTimeout(() => {
-      app.quit();
-    }, 700);
-    return { ok: true };
+    const res = await startSilentUpdateAndAutoRelaunch(filePath);
+    return { ok: res.ok, error: res.error };
   }
 );
 
@@ -1208,6 +1347,19 @@ ipcMain.handle('paijo:reload-app', async () => {
   }
 });
 
+ipcMain.handle('paijo:relaunch-app', async () => {
+  await session.defaultSession.clearCache().catch(() => {});
+  const nextArgs = process.argv
+    .slice(1)
+    .filter((arg) => arg !== '--updated-relaunch')
+    .concat(['--updated-relaunch']);
+  app.relaunch({ args: nextArgs });
+  setTimeout(() => {
+    app.exit(0);
+  }, 150);
+  return { ok: true };
+});
+
 process.on('uncaughtException', (err) => {
   console.error('Paijo Clip uncaught exception:', err);
 });
@@ -1224,6 +1376,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    cleanupStaleUpdaterScripts();
     try {
       await createMainWindow();
     } catch (err) {

@@ -19,6 +19,7 @@ import { ApiKeysView } from './components/ApiKeysView';
 import { AutoPostView } from './components/AutoPostView';
 import { DesktopDownloadView } from './components/DesktopDownloadView';
 import { DesktopUpdatePopupModal } from './components/DesktopUpdatePopupModal';
+import { UpdateRestartPopup } from './components/UpdateRestartPopup';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExportsView } from './components/ExportsView';
 import { HomeView } from './components/HomeView';
@@ -210,6 +211,9 @@ export default function App() {
   const [otaUpdateAvailable, setOtaUpdateAvailable] = useState(false);
   const [otaLatestVer, setOtaLatestVer] = useState('');
   const [updatePopupOpen, setUpdatePopupOpen] = useState(false);
+  const [otaRestartPopup, setOtaRestartPopup] = useState<{ open: boolean; version?: string }>({
+    open: false,
+  });
   const dismissedSessionVerRef = useRef<string | null>(null);
   const pendingUpdatePopupRef = useRef(false);
   const lastAutoCheckAtRef = useRef(0);
@@ -3773,7 +3777,10 @@ export default function App() {
                     const res = await window.paijoDesktop?.applyDirectAppUpdate?.();
                     if (res?.ok) {
                       setUpdatePopupOpen(false);
-                      window.paijoDesktop?.reloadApp?.();
+                      setOtaRestartPopup({
+                        open: true,
+                        version: res.newVersion || otaLatestVer || availableUpdateVer || undefined,
+                      });
                     } else {
                       setUpdatePopupOpen(false);
                       setView('updates');
@@ -3781,6 +3788,21 @@ export default function App() {
                   }
                 : undefined
             }
+          />
+        )}
+        {isRunningDesktop && (
+          <UpdateRestartPopup
+            open={otaRestartPopup.open}
+            mode="ota"
+            version={otaRestartPopup.version}
+            onDismiss={() => setOtaRestartPopup({ open: false })}
+            onConfirmRestart={async () => {
+              if (window.paijoDesktop?.relaunchApp) {
+                return await window.paijoDesktop.relaunchApp();
+              }
+              window.paijoDesktop?.reloadApp?.();
+              return { ok: true };
+            }}
           />
         )}
       </div>
