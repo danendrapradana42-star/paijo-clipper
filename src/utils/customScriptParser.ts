@@ -1,4 +1,9 @@
 import type { AiAspectRatio, AiScene, AiTheme } from '../types/clipper';
+import {
+  buildStructuredStickmanScenePrompt,
+  deriveCharacterSheetFromScript,
+  type StickmanCharacterSheet,
+} from './stickmanPromptKnowledge';
 
 export type CustomScriptFormat = 'timestamped' | 'sectioned' | 'paragraphs';
 
@@ -135,48 +140,22 @@ function detectMotifDescription(text: string, isId: boolean): string {
 function buildGroundedImagePrompt(
   visualTitle: string,
   narration: string,
-  theme: AiTheme,
+  _theme: AiTheme,
   aspectRatio: AiAspectRatio,
-  timestampLabel: string,
-  isId: boolean
+  _timestampLabel: string,
+  isId: boolean,
+  sceneIndex = 0,
+  characterSheet?: StickmanCharacterSheet
 ): string {
-  const metrics = extractConcreteMetrics(narration);
-  const kw = extractVisualKeywords(`${visualTitle} ${narration}`, 4);
   const motif = detectMotifDescription(`${visualTitle} ${narration}`, isId);
-  const moodMap: Record<AiTheme, string> = isId
-    ? {
-        cinematic: 'pencahayaan sinematik kontras tinggi, latar gelap elegan',
-        editorial: 'gaya editorial modern tegas, tipografi rapi',
-        tech: 'estetika antarmuka modern biru gelap dengan aksen garis presisi',
-        minimal: 'tata letak minimalis bersih dengan ruang kosong lega',
-      }
-    : {
-        cinematic: 'dramatic high-contrast cinematic lighting on deep dark canvas',
-        editorial: 'crisp modern editorial framing with sharp contrast',
-        tech: 'clean dark-navy technical visual with crisp data lines',
-        minimal: 'minimalist balanced layout with generous negative space',
-      };
-  const metricText = metrics.length
-    ? isId
-      ? `menampilkan angka kunci ${metrics.join(' dan ')}`
-      : `featuring key metrics ${metrics.join(' and ')}`
-    : '';
-  const focusText = kw.length
-    ? isId
-      ? `fokus objek: ${kw.join(', ')}`
-      : `visual focus: ${kw.join(', ')}`
-    : '';
-  const snippet = narration.split(/[.!?]/)[0]?.trim().slice(0, 90) || visualTitle;
-
-  return [
-    motif,
-    metricText,
-    focusText,
-    isId ? `relevan dengan narasi "${snippet}"` : `aligned to narration "${snippet}"`,
-    `${moodMap[theme]}, rasio ${aspectRatio} (${timestampLabel})`,
-  ]
-    .filter(Boolean)
-    .join(', ');
+  return buildStructuredStickmanScenePrompt({
+    sceneIndex,
+    visualTitle,
+    narration,
+    rawCue: motif,
+    aspectRatio,
+    characterSheet,
+  });
 }
 
 function deriveTitleFromNarration(narration: string, idx: number, isId: boolean): string {
@@ -484,6 +463,10 @@ export function parseCustomScriptToScenes(
   }
 
   const usable = rawChunks.filter((c) => c.narration.trim().length > 0).slice(0, 60);
+  const customScriptSheet = deriveCharacterSheetFromScript(
+    opts?.title?.trim() || '',
+    usable.map((c) => `${c.visualTitle || ''} ${c.narration}`).join(' ')
+  );
   let cursor = 0;
 
   const scenes: AiScene[] = usable.map((chunk, idx) => {
@@ -505,7 +488,9 @@ export function parseCustomScriptToScenes(
       theme,
       aspectRatio,
       timestampLabel,
-      isId
+      isId,
+      idx,
+      customScriptSheet
     );
 
     return {

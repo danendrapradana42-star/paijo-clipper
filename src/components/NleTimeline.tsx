@@ -3,6 +3,8 @@ import {
   AudioLines,
   Captions,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Film,
   Magnet,
@@ -139,10 +141,18 @@ export function NleTimeline({
   onToggleSnap,
   onChangeZoom,
 }: NleTimelineProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const trackAreaRef = useRef<HTMLDivElement>(null);
+  const scrollbarTrackRef = useRef<HTMLDivElement>(null);
+  const thumbDragRef = useRef<{ startX: number; startScrollLeft: number } | null>(null);
   const [viewportW, setViewportW] = useState(800);
+  const [scrollMetrics, setScrollMetrics] = useState({
+    scrollLeft: 0,
+    scrollWidth: 800,
+    clientWidth: 800,
+  });
+  const [isDraggingScrollbar, setIsDraggingScrollbar] = useState(false);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
   const [snapGuideSec, setSnapGuideSec] = useState<number | null>(null);
@@ -151,20 +161,129 @@ export function NleTimeline({
 
   const safeDuration = Math.max(1, duration || 1);
   const clampedTime = Math.max(0, Math.min(safeDuration, currentTime || 0));
-  const innerWidthPx = Math.max(viewportW, Math.round(viewportW * Math.max(1, Math.min(12, zoom))));
+  const minReadableWidthPx =
+    videoBlocks.length > 0 ? Math.max(viewportW, videoBlocks.length * 112) : viewportW;
+  const innerWidthPx = Math.max(
+    minReadableWidthPx,
+    Math.round(viewportW * Math.max(1, Math.min(12, zoom)))
+  );
+
+  const syncScrollMetrics = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setScrollMetrics((prev) => {
+      if (
+        prev.scrollLeft === el.scrollLeft &&
+        prev.scrollWidth === el.scrollWidth &&
+        prev.clientWidth === el.clientWidth
+      ) {
+        return prev;
+      }
+      return {
+        scrollLeft: el.scrollLeft,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    });
+  }, []);
 
   useEffect(() => {
     if (collapsed) return;
     const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el) return;
     const update = () => {
       if (el.clientWidth > 0) setViewportW(el.clientWidth);
+      syncScrollMetrics();
     };
     update();
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [collapsed]);
+  }, [collapsed, syncScrollMetrics]);
+
+  useEffect(() => {
+    syncScrollMetrics();
+  }, [innerWidthPx, collapsed, videoBlocks.length, syncScrollMetrics]);
+
+  const maxScrollPx = Math.max(0, scrollMetrics.scrollWidth - scrollMetrics.clientWidth);
+  const canScrollTimeline = maxScrollPx > 2;
+  const thumbWidthPct = canScrollTimeline
+    ? Math.max(8, Math.min(92, (scrollMetrics.clientWidth / Math.max(1, scrollMetrics.scrollWidth)) * 100))
+    : 100;
+  const thumbLeftPct = canScrollTimeline
+    ? (Math.min(maxScrollPx, Math.max(0, scrollMetrics.scrollLeft)) / maxScrollPx) *
+      (100 - thumbWidthPct)
+    : 0;
+
+  const nudgeScroll = useCallback((deltaPx: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({
+      left: Math.max(0, Math.min(el.scrollWidth - el.clientWidth, el.scrollLeft + deltaPx)),
+      behavior: 'smooth',
+    });
+  }, []);
+
+  const handleScrollbarTrackPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const sc = scrollRef.current;
+      const track = scrollbarTrackRef.current;
+      if (!sc || !track) return;
+      const maxS = Math.max(0, sc.scrollWidth - sc.clientWidth);
+      if (maxS <= 0) return;
+      e.preventDefault();
+      const rect = track.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      sc.scrollLeft = ratio * maxS;
+      syncScrollMetrics();
+    },
+    [syncScrollMetrics]
+  );
+
+  const handleScrollbarThumbPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const sc = scrollRef.current;
+      if (!sc) return;
+      const maxS = Math.max(0, sc.scrollWidth - sc.clientWidth);
+      if (maxS <= 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      thumbDragRef.current = { startX: e.clientX, startScrollLeft: sc.scrollLeft };
+      setIsDraggingScrollbar(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
+    },
+    []
+  );
+
+  const handleScrollbarThumbPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = thumbDragRef.current;
+      const sc = scrollRef.current;
+      const track = scrollbarTrackRef.current;
+      if (!drag || !sc || !track) return;
+      const maxS = Math.max(0, sc.scrollWidth - sc.clientWidth);
+      if (maxS <= 0) return;
+      const trackW = Math.max(1, track.getBoundingClientRect().width);
+      const thumbPx = (thumbWidthPct / 100) * trackW;
+      const travelPx = Math.max(1, trackW - thumbPx);
+      const deltaX = e.clientX - drag.startX;
+      sc.scrollLeft = Math.max(0, Math.min(maxS, drag.startScrollLeft + (deltaX / travelPx) * maxS));
+      syncScrollMetrics();
+    },
+    [thumbWidthPct, syncScrollMetrics]
+  );
+
+  const handleScrollbarThumbPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!thumbDragRef.current) return;
+    thumbDragRef.current = null;
+    setIsDraggingScrollbar(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {}
+  }, []);
 
   const selectedCue =
     selectedCueIndex !== null && cues[selectedCueIndex] ? cues[selectedCueIndex] : null;
@@ -755,19 +874,31 @@ export function NleTimeline({
           {/* Scrollable Synchronized Tracks */}
           <div
             ref={scrollRef}
+            onScroll={syncScrollMetrics}
             onWheel={(e) => {
               if (e.ctrlKey || e.metaKey) {
                 e.preventDefault();
                 const delta = e.deltaY < 0 ? 0.5 : -0.5;
                 onChangeZoom(Math.max(1, Math.min(8, Math.round((zoom + delta) * 10) / 10)));
+                return;
+              }
+              const el = e.currentTarget;
+              const hasHorizontalOverflow = el.scrollWidth > el.clientWidth + 1;
+              if (hasHorizontalOverflow && (e.shiftKey || Math.abs(e.deltaY) > Math.abs(e.deltaX))) {
+                const delta = e.shiftKey ? e.deltaY || e.deltaX : e.deltaY;
+                if (delta !== 0) {
+                  e.preventDefault();
+                  el.scrollLeft += delta;
+                  syncScrollMetrics();
+                }
               }
             }}
-            className="flex-1 overflow-x-auto overflow-y-hidden bg-[#070b14] relative touch-pan-x"
+            className="flex-1 overflow-x-auto overflow-y-hidden bg-[#070b14] relative touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             <div
               ref={trackAreaRef}
               style={{ width: `${innerWidthPx}px` }}
-              className={`relative min-w-full ${zoom > 1 ? 'pb-1.5' : ''}`}
+              className="relative min-w-full"
             >
               {/* Time Ruler */}
               <div
@@ -1198,6 +1329,83 @@ export function NleTimeline({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Always-Visible Horizontal Timeline Scrollbar Rail */}
+      {!collapsed && (
+        <div className="flex items-center bg-[#0b101b] border-t border-[#1e2d4a] h-6 select-none">
+          <div className="w-[100px] sm:w-[122px] shrink-0 px-2.5 border-r border-[#1e2d4a] h-full flex items-center justify-between text-[10px] text-[#7c92bd]">
+            <span className="truncate font-medium">
+              {canScrollTimeline
+                ? locale === 'id'
+                  ? 'Geser Timeline'
+                  : 'Scroll Timeline'
+                : locale === 'id'
+                  ? 'Penuh'
+                  : 'Full View'}
+            </span>
+            {canScrollTimeline && (
+              <span className="font-mono tabular-nums text-[9.5px] text-[#94a3b8]">
+                {Math.round((scrollMetrics.scrollLeft / Math.max(1, maxScrollPx)) * 100)}%
+              </span>
+            )}
+          </div>
+          <div className="flex-1 flex items-center gap-1 px-1.5 h-full min-w-0">
+            <button
+              type="button"
+              disabled={!canScrollTimeline || scrollMetrics.scrollLeft <= 1}
+              onClick={() => nudgeScroll(-Math.max(180, Math.round(scrollMetrics.clientWidth * 0.45)))}
+              aria-label={locale === 'id' ? 'Geser timeline ke kiri' : 'Scroll timeline left'}
+              className="w-5 h-4 rounded bg-[#131d33] hover:bg-[#1e3159] disabled:opacity-30 border border-[#243456] text-[#cbd5e1] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronLeft className="w-3 h-3" />
+            </button>
+            <div
+              ref={scrollbarTrackRef}
+              onPointerDown={handleScrollbarTrackPointerDown}
+              role="scrollbar"
+              aria-orientation="horizontal"
+              aria-label={locale === 'id' ? 'Scrollbar horizontal timeline' : 'Horizontal timeline scrollbar'}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={
+                canScrollTimeline
+                  ? Math.round((scrollMetrics.scrollLeft / Math.max(1, maxScrollPx)) * 100)
+                  : 0
+              }
+              className={`flex-1 h-3 rounded-full bg-[#070b14] border border-[#1e2d4a] relative overflow-hidden touch-none ${
+                canScrollTimeline ? 'cursor-pointer' : 'cursor-default opacity-60'
+              }`}
+            >
+              <div
+                onPointerDown={handleScrollbarThumbPointerDown}
+                onPointerMove={handleScrollbarThumbPointerMove}
+                onPointerUp={handleScrollbarThumbPointerUp}
+                onPointerCancel={handleScrollbarThumbPointerUp}
+                style={{
+                  left: `${thumbLeftPct}%`,
+                  width: `${thumbWidthPct}%`,
+                }}
+                className={`absolute top-0.5 bottom-0.5 rounded-full transition-colors touch-none ${
+                  !canScrollTimeline
+                    ? 'bg-[#223254]'
+                    : isDraggingScrollbar
+                      ? 'bg-[#c7ff55] cursor-grabbing'
+                      : 'bg-[#3b5791] hover:bg-[#ff6b00] cursor-grab'
+                }`}
+              />
+            </div>
+            <button
+              type="button"
+              disabled={!canScrollTimeline || scrollMetrics.scrollLeft >= maxScrollPx - 1}
+              onClick={() => nudgeScroll(Math.max(180, Math.round(scrollMetrics.clientWidth * 0.45)))}
+              aria-label={locale === 'id' ? 'Geser timeline ke kanan' : 'Scroll timeline right'}
+              className="w-5 h-4 rounded bg-[#131d33] hover:bg-[#1e3159] disabled:opacity-30 border border-[#243456] text-[#cbd5e1] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronRight className="w-3 h-3" />
+            </button>
           </div>
         </div>
       )}

@@ -35,6 +35,7 @@ import {
 import type {
   AiAspectRatio,
   AiImageEngineMode,
+  AiImageStyle,
   AiRenderEngineMode,
   AiScene,
   AiTheme,
@@ -272,18 +273,81 @@ const VOICE_PRESETS: Array<{
   },
 ];
 
-const VOICE_DEFAULT_STYLES: Record<string, string> = {
-  ricky: 'Calm, warm documentary storyteller',
-  sikedewo: 'Calm, warm documentary storyteller',
-  todd: 'Clear, engaging short-form video narrator',
-  nichalia: 'Bright, friendly and engaging host',
-  bima: 'Confident professional presenter',
-  sari: 'Bright, friendly and engaging host',
-  dimas: 'Energetic, fast-paced YouTube creator',
-  maya: 'Calm, warm documentary storyteller',
-  arjun: 'Calm, warm documentary storyteller',
-  nadia: 'Clear, engaging short-form video narrator',
-};
+const VOICE_STYLE_OPTIONS: Array<{ value: string; fallbackLabelId: string; fallbackLabelEn: string }> = [
+  {
+    value: 'original',
+    fallbackLabelId: 'Gaya Asli (Original)',
+    fallbackLabelEn: 'Original Voice Style',
+  },
+  {
+    value: 'Calm, warm documentary storyteller',
+    fallbackLabelId: 'Storytelling Hangat',
+    fallbackLabelEn: 'Warm Storytelling',
+  },
+  {
+    value: 'Clear, engaging short-form video narrator',
+    fallbackLabelId: 'Narator Shorts Jernih',
+    fallbackLabelEn: 'Clear Shorts Narrator',
+  },
+  {
+    value: 'Bright, friendly and engaging host',
+    fallbackLabelId: 'Cerah, Ramah & Energik',
+    fallbackLabelEn: 'Bright, Friendly & Engaging',
+  },
+  {
+    value: 'Energetic, fast-paced YouTube creator',
+    fallbackLabelId: 'Kreator Cepat & Energik',
+    fallbackLabelEn: 'Energetic YouTube Creator',
+  },
+  {
+    value: 'Confident professional presenter',
+    fallbackLabelId: 'Presenter Profesional',
+    fallbackLabelEn: 'Professional Presenter',
+  },
+];
+
+function getShortStyleLabel(style: string, lang: AppLocale): string {
+  const match = VOICE_STYLE_OPTIONS.find((opt) => opt.value === style);
+  if (match) {
+    return lang === 'id' ? match.fallbackLabelId : match.fallbackLabelEn;
+  }
+  return style.slice(0, 28);
+}
+
+function buildStylePreviewText(shortName: string, style: string, lang: AppLocale): string {
+  const isId = lang === 'id';
+  if (!style || style === 'original') {
+    return isId
+      ? `Halo, saya ${shortName}. Ini adalah contoh suara asli saya dengan pembawaan yang natural dan jernih.`
+      : `Hello, I'm ${shortName}. This is my original voice sample with a natural, clear delivery.`;
+  }
+  if (/energetic|fast/i.test(style)) {
+    return isId
+      ? `Halo semuanya, saya ${shortName}! Hari ini kita bahas fakta seru yang bakal bikin kamu langsung terkejut.`
+      : `Hey everyone, I'm ${shortName}! Today we're diving into a wild fact that's going to blow your mind.`;
+  }
+  if (/bright|friendly/i.test(style)) {
+    return isId
+      ? `Hai, saya ${shortName}! Senang banget bisa menemani kamu hari ini. Yuk, kita mulai ceritanya sekarang.`
+      : `Hi there, I'm ${shortName}! So happy to be here with you today. Let's jump right into the story!`;
+  }
+  if (/professional|presenter/i.test(style)) {
+    return isId
+      ? `Selamat datang, saya ${shortName}. Pada laporan kali ini, kita akan membahas poin penting secara jelas dan terstruktur.`
+      : `Welcome, I'm ${shortName}. In this briefing, we will break down the key facts clearly and concisely.`;
+  }
+  if (/short-form/i.test(style)) {
+    return isId
+      ? `Tahukah kamu? Saya ${shortName}, dan dalam satu menit ini kita kupas tuntas intinya dengan cepat.`
+      : `Did you know? I'm ${shortName}, and in under a minute, here is the exact breakdown you need.`;
+  }
+  if (/calm|warm|storyteller|documentary/i.test(style)) {
+    return isId
+      ? `Halo, saya ${shortName}. Pada malam yang tenang ini, ada sebuah kisah menarik yang jarang diketahui banyak orang.`
+      : `Hello, I'm ${shortName}. On a quiet night like this, there is a remarkable story very few people ever hear.`;
+  }
+  return translate(lang, 'ai.voiceSampleGreeting', { name: shortName });
+}
 
 const DURATION_OPTIONS = [
   { minutes: 5, sceneCount: 22, labelKey: 'ai.dur5' as const },
@@ -406,6 +470,7 @@ export function AiVideoView({
   const [videoType, setVideoType] = useState('general');
   const [aspectRatio, setAspectRatio] = useState<AiAspectRatio>('9:16');
   const [imageEngineMode, setImageEngineMode] = useState<AiImageEngineMode>('auto');
+  const [imageStyle, setImageStyle] = useState<AiImageStyle>('stickman');
   const [localImageEndpoint, setLocalImageEndpoint] = useState('http://127.0.0.1:7860');
   const [renderEngineMode, setRenderEngineMode] = useState<AiRenderEngineMode>('auto');
   const [showGuide, setShowGuide] = useState(false);
@@ -430,10 +495,19 @@ export function AiVideoView({
   const initialAndroidPrefs = isRunningAndroid ? loadAndroidLocalPrefs() : null;
 
   const [voiceName, setVoiceName] = useState('ricky');
-  const [voiceStyle, setVoiceStyle] = useState('Calm, warm documentary storyteller');
+  const [voiceStyle, setVoiceStyle] = useState('original');
   const [playingSampleId, setPlayingSampleId] = useState<string | null>(null);
   const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
-  const voiceSampleCacheRef = useRef<Map<string, string>>(new Map());
+  const [samplePreviewMeta, setSamplePreviewMeta] = useState<{
+    voiceId: string;
+    label: string;
+    engineUsed?: string;
+    isDb?: boolean;
+  } | null>(null);
+  const [previewDbMap, setPreviewDbMap] = useState<
+    Record<string, { url: string; engineUsed?: string }>
+  >({});
+  const voiceSampleCacheRef = useRef<Map<string, { url: string; engineUsed?: string }>>(new Map());
 
   const [aiProvider, setAiProvider] = useState<ScriptEngineId>(
     hasLocalAiRuntime ? initialAndroidPrefs?.aiProvider || 'local_auto' : 'gemini'
@@ -1394,6 +1468,7 @@ export function AiVideoView({
         if (draft.visualEffect) setVisualEffect(draft.visualEffect);
         if (draft.transitionStyle) setTransitionStyle(draft.transitionStyle);
         if (draft.imageEngineMode) setImageEngineMode(draft.imageEngineMode);
+        if (draft.imageStyle === 'stickman') setImageStyle('stickman');
         if (typeof draft.audioGainPct === 'number') setAudioGainPct(draft.audioGainPct);
         if (typeof draft.enhanceAudio === 'boolean') setEnhanceAudio(draft.enhanceAudio);
         if (typeof draft.includeCaptions === 'boolean') setIncludeCaptions(draft.includeCaptions);
@@ -1450,6 +1525,7 @@ export function AiVideoView({
         visualEffect,
         transitionStyle,
         imageEngineMode,
+        imageStyle,
         audioGainPct,
         enhanceAudio,
         includeCaptions,
@@ -1473,6 +1549,7 @@ export function AiVideoView({
     visualEffect,
     transitionStyle,
     imageEngineMode,
+    imageStyle,
     audioGainPct,
     enhanceAudio,
     includeCaptions,
@@ -1497,6 +1574,7 @@ export function AiVideoView({
       visualEffect,
       transitionStyle,
       imageEngineMode,
+      imageStyle,
       audioGainPct,
       enhanceAudio,
       includeCaptions,
@@ -1593,8 +1671,41 @@ export function AiVideoView({
     });
   };
 
-  const handleToggleVoiceSample = async (targetVoiceId?: string) => {
+  useEffect(() => {
+    let active = true;
+    const hydratePreviewDb = async () => {
+      const urls = ['/api/voice-studio/previews', '/assets/voice-previews/manifest.json'];
+      for (const endpoint of urls) {
+        try {
+          const res = await fetch(endpoint);
+          if (!res.ok) continue;
+          const manifest = (await res.json()) as {
+            entries?: Record<string, { url?: string; engineUsed?: string }>;
+          };
+          if (manifest?.entries && active) {
+            const next: Record<string, { url: string; engineUsed?: string }> = {};
+            for (const [k, v] of Object.entries(manifest.entries)) {
+              if (v?.url) {
+                next[k] = { url: v.url, engineUsed: v.engineUsed };
+              }
+            }
+            setPreviewDbMap((prev) => ({ ...next, ...prev }));
+            return;
+          }
+        } catch {
+          // Try static fallback next
+        }
+      }
+    };
+    void hydratePreviewDb();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleToggleVoiceSample = async (targetVoiceId?: string, styleOverride?: string) => {
     const targetId = targetVoiceId || selectedVoicePreset.id;
+    const effectiveStyle = styleOverride ?? voiceStyle;
     const targetOption =
       allVoiceOptions.find((vp) => vp.id === targetId) || selectedVoicePreset;
 
@@ -1606,79 +1717,114 @@ export function AiVideoView({
 
     stopVoiceSample();
 
-    const fetchAndPlayLiveSample = async () => {
-      const route = resolveVideoAiExecution({
-        isRunningDesktop,
-        isRunningAndroid,
-        runtime: localStatus,
-        requestedScriptEngine: aiProvider,
-        requestedVoiceEngine: voiceProvider,
-        hasActiveCloudKey: isRunningDesktop
-          ? hasActiveDesktopUserKey
-          : isRunningAndroid
-            ? hasActiveByokKey
-            : true,
-        cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
+    const styleShort = getShortStyleLabel(effectiveStyle, language);
+    const dbKey = `${targetId}|${effectiveStyle}`;
+    const dbHit = previewDbMap[dbKey];
+    if (dbHit?.url) {
+      setSamplePreviewMeta({
+        voiceId: targetId,
+        label: `${targetOption.shortName} · ${styleShort}`,
+        engineUsed: dbHit.engineUsed || 'preview-db',
+        isDb: true,
       });
-      const cacheKey = `${targetId}|${language}|${route.voiceProvider}`;
-      const cachedUrl = voiceSampleCacheRef.current.get(cacheKey);
-      if (cachedUrl) {
-        playAudioSource(targetId, cachedUrl);
-        return;
-      }
-
-      const sampleText = translate(language, 'ai.voiceSampleGreeting', {
-        name: targetOption.shortName,
-      });
-
-      if (route.clientMode === 'android' && route.voiceProvider !== 'gemini') {
-        const localWav = synthesizeAndroidLocalSpeechWav({
-          text: sampleText,
-          voiceName: targetId,
-        });
-        voiceSampleCacheRef.current.set(cacheKey, localWav.audioDataUrl);
-        playAudioSource(targetId, localWav.audioDataUrl);
-        return;
-      }
-
-      setLoadingSampleId(targetId);
-      try {
-        const res = await fetch('/api/ai-video/voice', {
-          method: 'POST',
-          headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({
-            text: sampleText,
-            voiceName: targetId,
-            style: voiceStyle,
-            language,
-            clientMode: route.clientMode,
-            voiceProvider: route.voiceProvider,
-          }),
-        });
-        const data = await readApiJson<{ audioDataUrl?: string }>(
-          res,
-          t('ai.voiceSampleFail', { name: targetOption.shortName })
-        );
-        if (!data.audioDataUrl) {
-          throw new Error(t('ai.voiceSampleEmpty', { name: targetOption.shortName }));
-        }
-        voiceSampleCacheRef.current.set(cacheKey, data.audioDataUrl);
-        playAudioSource(targetId, data.audioDataUrl);
-      } catch (err) {
-        setStatusText(err instanceof Error ? err.message : String(err));
-      } finally {
-        setLoadingSampleId((prev) => (prev === targetId ? null : prev));
-      }
-    };
-
-    if (targetOption.previewUrl) {
-      playAudioSource(targetId, targetOption.previewUrl, () => {
-        void fetchAndPlayLiveSample();
-      });
+      playAudioSource(targetId, dbHit.url);
       return;
     }
 
-    await fetchAndPlayLiveSample();
+    const route = resolveVideoAiExecution({
+      isRunningDesktop,
+      isRunningAndroid,
+      runtime: localStatus,
+      requestedScriptEngine: aiProvider,
+      requestedVoiceEngine: voiceProvider,
+      hasActiveCloudKey: isRunningDesktop
+        ? hasActiveDesktopUserKey
+        : isRunningAndroid
+          ? hasActiveByokKey
+          : true,
+      cloudProviderSupportsTts: activeCloudPreset.capabilities.tts,
+    });
+    const cacheKey = `${targetId}|${effectiveStyle}|${language}|${route.voiceProvider}|${activeCloudProviderId}|${byokConfig.prefs.ttsModel || ''}|${byokConfig.prefs.ttsVoice || ''}`;
+    const cached = voiceSampleCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSamplePreviewMeta({
+        voiceId: targetId,
+        label: `${targetOption.shortName} · ${styleShort}`,
+        engineUsed: cached.engineUsed,
+        isDb: true,
+      });
+      playAudioSource(targetId, cached.url);
+      return;
+    }
+
+    const sampleText = buildStylePreviewText(targetOption.shortName, effectiveStyle, language);
+
+    if (route.clientMode === 'android' && route.voiceProvider !== 'gemini') {
+      const localWav = synthesizeAndroidLocalSpeechWav({
+        text: sampleText,
+        voiceName: targetId,
+        style: effectiveStyle,
+      });
+      voiceSampleCacheRef.current.set(cacheKey, {
+        url: localWav.audioDataUrl,
+        engineUsed: localWav.engineUsed,
+      });
+      setPreviewDbMap((prev) => ({
+        ...prev,
+        [dbKey]: { url: localWav.audioDataUrl, engineUsed: localWav.engineUsed },
+      }));
+      setSamplePreviewMeta({
+        voiceId: targetId,
+        label: `${targetOption.shortName} · ${styleShort}`,
+        engineUsed: localWav.engineUsed,
+        isDb: false,
+      });
+      playAudioSource(targetId, localWav.audioDataUrl);
+      return;
+    }
+
+    setLoadingSampleId(targetId);
+    try {
+      const res = await fetch('/api/ai-video/voice', {
+        method: 'POST',
+        headers: getByokFetchHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          text: sampleText,
+          voiceName: targetId,
+          style: effectiveStyle,
+          language,
+          clientMode: route.clientMode,
+          voiceProvider: route.voiceProvider,
+          isPreview: true,
+        }),
+      });
+      const data = await readApiJson<{ audioDataUrl?: string; engineUsed?: string }>(
+        res,
+        t('ai.voiceSampleFail', { name: targetOption.shortName })
+      );
+      if (!data.audioDataUrl) {
+        throw new Error(t('ai.voiceSampleEmpty', { name: targetOption.shortName }));
+      }
+      voiceSampleCacheRef.current.set(cacheKey, {
+        url: data.audioDataUrl,
+        engineUsed: data.engineUsed,
+      });
+      setPreviewDbMap((prev) => ({
+        ...prev,
+        [dbKey]: { url: data.audioDataUrl!, engineUsed: data.engineUsed },
+      }));
+      setSamplePreviewMeta({
+        voiceId: targetId,
+        label: `${targetOption.shortName} · ${styleShort}`,
+        engineUsed: data.engineUsed,
+        isDb: false,
+      });
+      playAudioSource(targetId, data.audioDataUrl);
+    } catch (err) {
+      setStatusText(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingSampleId((prev) => (prev === targetId ? null : prev));
+    }
   };
 
   const generateScript = async (): Promise<AiScene[] | null> => {
@@ -1957,6 +2103,7 @@ export function AiVideoView({
       aspectRatio: targetRatio,
       videoType,
       imageEngineMode: effectiveMode,
+      imageStyle,
       localImageEndpoint:
         isRunningDesktop && effectiveMode === 'local_image' ? localImageEndpoint : undefined,
       clientMode: isRunningDesktop ? 'desktop' : 'web',
@@ -2188,6 +2335,7 @@ export function AiVideoView({
       const wav = synthesizeAndroidLocalSpeechWav({
         text: sc.narration || sc.visualTitle,
         voiceName,
+        style: voiceStyle,
       });
       audioDataUrl = wav.audioDataUrl;
       isFallbackTone = Boolean(wav.isFallbackTone);
@@ -3886,18 +4034,16 @@ export function AiVideoView({
                     />
                   </div>
 
-                  <div className="flex items-center gap-1.5 pt-1">
+                  <div className="space-y-1.5 pt-1">
                     <select
                       value={voiceName}
                       onChange={(e) => {
                         const nextId = e.target.value;
                         stopVoiceSample();
+                        setSamplePreviewMeta(null);
                         setVoiceName(nextId);
-                        if (VOICE_DEFAULT_STYLES[nextId]) {
-                          setVoiceStyle(VOICE_DEFAULT_STYLES[nextId]);
-                        }
                       }}
-                      className="flex-1 min-w-0 bg-[#070c17] text-white border border-[#24396b] rounded-lg px-2 py-1.5 text-xs"
+                      className="w-full bg-[#070c17] text-white border border-[#24396b] rounded-lg px-2 py-1.5 text-xs"
                     >
                       {allVoiceOptions.map((vp) => (
                         <option key={vp.id} value={vp.id}>
@@ -3905,18 +4051,51 @@ export function AiVideoView({
                         </option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      disabled={loadingSampleId === selectedVoicePreset.id}
-                      onClick={() => void handleToggleVoiceSample(selectedVoicePreset.id)}
-                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer shrink-0 ${
-                        playingSampleId === selectedVoicePreset.id
-                          ? 'bg-[#c7ff55] text-[#070e20] border-[#c7ff55]'
-                          : 'bg-[#16264d] border-[#2a4173] text-white'
-                      }`}
-                    >
-                      {playingSampleId === selectedVoicePreset.id ? t('ai.stopSample') : t('ai.sampleBtn')}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={voiceStyle}
+                        onChange={(e) => {
+                          stopVoiceSample();
+                          setSamplePreviewMeta(null);
+                          setVoiceStyle(e.target.value);
+                        }}
+                        className="flex-1 min-w-0 bg-[#070c17] text-white border border-[#24396b] rounded-lg px-2 py-1.5 text-xs"
+                      >
+                        <option value="original">
+                          {locale === 'id' ? 'Gaya Asli (Original)' : 'Original Voice Style'}
+                        </option>
+                        <option value="Calm, warm documentary storyteller">{t('ai.styleCalm')}</option>
+                        <option value="Clear, engaging short-form video narrator">{t('ai.styleShorts')}</option>
+                        <option value="Bright, friendly and engaging host">
+                          {locale === 'id' ? 'Cerah, Ramah & Energik' : 'Bright, Friendly & Engaging'}
+                        </option>
+                        <option value="Energetic, fast-paced YouTube creator">{t('ai.styleEnergetic')}</option>
+                        <option value="Confident professional presenter">{t('ai.stylePro')}</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={loadingSampleId === selectedVoicePreset.id}
+                        onClick={() => void handleToggleVoiceSample(selectedVoicePreset.id)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer shrink-0 inline-flex items-center gap-1 ${
+                          playingSampleId === selectedVoicePreset.id
+                            ? 'bg-[#c7ff55] text-[#070e20] border-[#c7ff55]'
+                            : 'bg-[#16264d] border-[#2a4173] text-white'
+                        }`}
+                      >
+                        {loadingSampleId === selectedVoicePreset.id ? (
+                          <VoiceSampleSpinner />
+                        ) : playingSampleId === selectedVoicePreset.id ? (
+                          <Square className="w-2.5 h-2.5 fill-current" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" />
+                        )}
+                        {playingSampleId === selectedVoicePreset.id
+                          ? t('ai.stopSample')
+                          : locale === 'id'
+                            ? 'Play'
+                            : 'Play'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </>
@@ -4496,6 +4675,34 @@ export function AiVideoView({
                   </div>
 
                   <div className="space-y-2">
+                    <div className="space-y-1.5">
+                      <label className="block text-[10.5px] text-[#93a7cc]">
+                        {locale === 'id' ? 'Gaya Gambar' : 'Image Style'}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setImageStyle('stickman')}
+                        className="w-full rounded-lg border border-[#c7ff55] bg-[#142347] p-2 flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <img
+                          src="/assets/aistudio/image_9ed11df6.png"
+                          alt="Stikman"
+                          className="w-16 h-10 rounded object-cover border border-[#2a4173] shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                            <span>{locale === 'id' ? 'Stikman' : 'Stickman'}</span>
+                            <Check className="w-3.5 h-3.5 text-[#c7ff55]" />
+                          </div>
+                          <div className="text-[10px] text-[#93a7cc] truncate">
+                            {locale === 'id'
+                              ? 'Komik 2D garis tegas, latar hangat & ekspresif'
+                              : '2D ink-line comic, warm scenes & expressive poses'}
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+
                     <label className="block text-[10.5px] text-[#93a7cc]">{t('ai.imageProviderLabel')}</label>
                     <select
                       value={imageEngineMode}
@@ -4530,10 +4737,8 @@ export function AiVideoView({
                           onChange={(e) => {
                             const nextId = e.target.value;
                             stopVoiceSample();
+                            setSamplePreviewMeta(null);
                             setVoiceName(nextId);
-                            if (VOICE_DEFAULT_STYLES[nextId]) {
-                              setVoiceStyle(VOICE_DEFAULT_STYLES[nextId]);
-                            }
                           }}
                           className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
                         >
@@ -4550,9 +4755,16 @@ export function AiVideoView({
                         </label>
                         <select
                           value={voiceStyle}
-                          onChange={(e) => setVoiceStyle(e.target.value)}
+                          onChange={(e) => {
+                            stopVoiceSample();
+                            setSamplePreviewMeta(null);
+                            setVoiceStyle(e.target.value);
+                          }}
                           className="w-full bg-[#0a1329] text-white border border-[#2a4173] rounded px-2 py-1.5 text-xs"
                         >
+                          <option value="original">
+                            {locale === 'id' ? 'Gaya Asli (Original)' : 'Original Voice Style'}
+                          </option>
                           <option value="Calm, warm documentary storyteller">{t('ai.styleCalm')}</option>
                           <option value="Clear, engaging short-form video narrator">{t('ai.styleShorts')}</option>
                           <option value="Bright, friendly and engaging host">
@@ -4564,7 +4776,7 @@ export function AiVideoView({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={() => setShowAllVoices((v) => !v)}
@@ -4579,17 +4791,52 @@ export function AiVideoView({
                         type="button"
                         disabled={loadingSampleId === selectedVoicePreset.id}
                         onClick={() => void handleToggleVoiceSample(selectedVoicePreset.id)}
-                        className="px-2 py-1 rounded bg-[#16264d] border border-[#2a4173] text-[10.5px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer"
+                        title={
+                          locale === 'id'
+                            ? 'Putar preview suara sesuai karakter & gaya bicara yang dipilih'
+                            : 'Play voice preview matching the selected voice and speaking style'
+                        }
+                        className={`px-3 py-1 rounded border text-[10.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                          playingSampleId === selectedVoicePreset.id
+                            ? 'bg-[#c7ff55] text-[#070e20] border-[#c7ff55]'
+                            : 'bg-[#16264d] border-[#2a4173] text-white hover:border-[#c7ff55]/70'
+                        }`}
                       >
                         {loadingSampleId === selectedVoicePreset.id ? (
                           <VoiceSampleSpinner />
                         ) : playingSampleId === selectedVoicePreset.id ? (
                           <Square className="w-2.5 h-2.5 fill-current" />
                         ) : (
-                          <Volume2 className="w-3 h-3" />
+                          <Play className="w-2.5 h-2.5 fill-current" />
                         )}
-                        {playingSampleId === selectedVoicePreset.id ? t('ai.stopSample') : t('ai.sampleBtn')}
+                        {playingSampleId === selectedVoicePreset.id
+                          ? t('ai.stopSample')
+                          : locale === 'id'
+                            ? 'Play Preview'
+                            : 'Play Preview'}
                       </button>
+                    </div>
+
+                    <div className="text-[10px] leading-snug text-[#8ca3cf] bg-[#0a1329] border border-[#1e3159] rounded px-2 py-1">
+                      {samplePreviewMeta && samplePreviewMeta.voiceId === selectedVoicePreset.id ? (
+                        <span className="text-[#c7ff55]">
+                          {locale === 'id'
+                            ? `${samplePreviewMeta.isDb ? 'Instan (Database)' : 'Live TTS'}: ${samplePreviewMeta.label}`
+                            : `${samplePreviewMeta.isDb ? 'Instant (Database)' : 'Live TTS'}: ${samplePreviewMeta.label}`}
+                        </span>
+                      ) : previewDbMap[`${selectedVoicePreset.id}|${voiceStyle}`] ? (
+                        <span className="text-[#c7ff55]/90">
+                          {locale === 'id'
+                            ? `Siap instan dari database: ${selectedVoicePreset.shortName} · ${getShortStyleLabel(voiceStyle, language)}`
+                            : `Instant from database: ${selectedVoicePreset.shortName} · ${getShortStyleLabel(voiceStyle, language)}`}
+                        </span>
+                      ) : (
+                        <span>
+                          {locale === 'id'
+                            ? `Sekali klik untuk memutar & menyimpan preview ${selectedVoicePreset.shortName} · ${getShortStyleLabel(voiceStyle, language)} ke database lokal.`
+                            : `Click once to play & cache ${selectedVoicePreset.shortName} · ${getShortStyleLabel(voiceStyle, language)} in the preview database.`}
+                        </span>
+                      )}
                     </div>
 
                     {showAllVoices && (
@@ -4607,10 +4854,8 @@ export function AiVideoView({
                               type="button"
                               onClick={() => {
                                 stopVoiceSample();
+                                setSamplePreviewMeta(null);
                                 setVoiceName(vp.id);
-                                if (VOICE_DEFAULT_STYLES[vp.id]) {
-                                  setVoiceStyle(VOICE_DEFAULT_STYLES[vp.id]);
-                                }
                               }}
                               className="min-w-0 flex-1 text-left cursor-pointer"
                             >
@@ -4619,16 +4864,19 @@ export function AiVideoView({
                             </button>
                             <button
                               type="button"
+                              disabled={loadingSampleId === vp.id}
                               onClick={() => {
                                 setVoiceName(vp.id);
-                                if (VOICE_DEFAULT_STYLES[vp.id]) {
-                                  setVoiceStyle(VOICE_DEFAULT_STYLES[vp.id]);
-                                }
-                                void handleToggleVoiceSample(vp.id);
+                                void handleToggleVoiceSample(vp.id, voiceStyle);
                               }}
-                              className="px-2 py-1 rounded bg-[#16264d] border border-[#2a4173] text-[10px] text-[#dce6f7] cursor-pointer"
+                              className={`px-2 py-1 rounded border text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                playingSampleId === vp.id
+                                  ? 'bg-[#c7ff55] text-[#070e20] border-[#c7ff55]'
+                                  : 'bg-[#16264d] border-[#2a4173] text-[#dce6f7]'
+                              }`}
                             >
-                              {playingSampleId === vp.id ? t('ai.stopSample') : t('ai.sampleBtn')}
+                              {loadingSampleId === vp.id ? <VoiceSampleSpinner /> : null}
+                              {playingSampleId === vp.id ? t('ai.stopSample') : 'Play'}
                             </button>
                           </div>
                         ))}

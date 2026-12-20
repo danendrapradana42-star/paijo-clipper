@@ -1,6 +1,7 @@
 import type {
   AiAspectRatio,
   AiImageEngineMode,
+  AiImageStyle,
   AiScene,
   AiTheme,
   AiTransitionStyle,
@@ -31,6 +32,7 @@ export interface PersistedAiProjectDraft {
   visualEffect: AiVisualEffect;
   transitionStyle: AiTransitionStyle;
   imageEngineMode: AiImageEngineMode;
+  imageStyle?: AiImageStyle;
   audioGainPct: number;
   enhanceAudio: boolean;
   includeCaptions: boolean;

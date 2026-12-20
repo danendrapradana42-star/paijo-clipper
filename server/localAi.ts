@@ -16,6 +16,11 @@ import {
   ensureEmbeddedLlamaServerRunning,
   getEmbeddedLlmStatus,
 } from './localLlmRuntime';
+import {
+  STICKMAN_LOCAL_LLM_RULES,
+  buildStructuredStickmanScenePrompt,
+  deriveCharacterSheetFromScript,
+} from '../src/utils/stickmanPromptKnowledge';
 
 const execFileAsync = promisify(execFile);
 
@@ -1042,6 +1047,10 @@ export function generateBuiltinLocalScript(params: {
 
   const perSceneSec = Math.max(11, Math.round((params.targetTotalSec / expanded.length) * 10) / 10);
   let cursor = 0;
+  const builtinSheet = deriveCharacterSheetFromScript(
+    shortTopic,
+    expanded.map((b) => `${b.title} ${b.narration}`).join(' ')
+  );
   const scenes: GeneratedSceneItem[] = expanded.map((bp, idx) => {
     const startSec = cursor;
     const isLast = idx === expanded.length - 1;
@@ -1055,7 +1064,14 @@ export function generateBuiltinLocalScript(params: {
       visualTitle: bp.title.slice(0, 72),
       narration: bp.narration.trim(),
       captionText: bp.narration.trim(),
-      imagePrompt: bp.visualCue,
+      imagePrompt: buildStructuredStickmanScenePrompt({
+        sceneIndex: idx,
+        visualTitle: bp.title,
+        narration: bp.narration.trim(),
+        rawCue: bp.visualCue,
+        aspectRatio: ratioLabel,
+        characterSheet: builtinSheet,
+      }),
       durationSec: dur,
       timestampLabel: `${formatClock(startSec)} – ${formatClock(endSec)}`,
     };
@@ -1251,9 +1267,17 @@ export function finalizeLocalLlmScenes(
   language: string,
   visualTheme: AiTheme,
   videoType: string,
-  engineUsed: string
+  engineUsed: string,
+  aspectRatio = '9:16'
 ) {
-  const normalized = (Array.isArray(raw.scenes) ? raw.scenes : [])
+  const rawScenes = Array.isArray(raw.scenes) ? raw.scenes : [];
+  const llmSheet = deriveCharacterSheetFromScript(
+    String(raw.title || fallbackPrompt),
+    rawScenes
+      .map((s) => `${s?.visualTitle || s?.title || ''} ${s?.narration || s?.text || ''}`)
+      .join(' ')
+  );
+  const normalized = rawScenes
     .map((s, idx) => {
       const vt = String(s?.visualTitle || s?.title || s?.heading || `Adegan ${idx + 1}`)
         .replace(/—/g, '-')
@@ -1261,9 +1285,17 @@ export function finalizeLocalLlmScenes(
       const nar = String(s?.narration || s?.text || s?.script || s?.voiceover || vt)
         .replace(/—/g, '-')
         .trim();
-      const imgP = String(s?.imagePrompt || s?.visualCue || s?.visual || s?.prompt || vt)
+      const rawImgP = String(s?.imagePrompt || s?.visualCue || s?.visual || s?.prompt || vt)
         .replace(/—/g, '-')
         .trim();
+      const imgP = buildStructuredStickmanScenePrompt({
+        sceneIndex: idx,
+        visualTitle: vt,
+        narration: nar,
+        rawCue: rawImgP,
+        aspectRatio,
+        characterSheet: llmSheet,
+      });
       const dur = Number(s?.durationSec ?? s?.duration) || Math.round(targetTotalSec / targetScenes);
       return {
         visualTitle: vt.slice(0, 76),
@@ -1389,15 +1421,16 @@ function buildCompactLocalScriptPrompts(params: {
   const perSceneTarget = Math.max(12, Math.round(params.targetTotalSec / params.targetScenes));
 
   const systemPrompt =
-    `You are a ${framingDesc} video director & scriptwriter. Reply with ONE valid JSON object ONLY (no markdown, no explanation): {"title":string,"summary":string,"scenes":[{"visualTitle":string,"narration":string,"imagePrompt":string,"durationSec":number}]}. Avoid em dashes. Every scene's imagePrompt must literally illustrate the exact action, object, comparison, or number spoken in that scene's narration (never vague filler).`;
+    `You are a ${framingDesc} video director, storyboard artist & scriptwriter. Reply with ONE valid JSON object ONLY (no markdown, no explanation): {"title":string,"summary":string,"scenes":[{"visualTitle":string,"narration":string,"imagePrompt":string,"durationSec":number}]}. Avoid em dashes. Every scene's imagePrompt must follow the Google Flow Stickman 6-part blueprint and literally depict that scene's narration.\n\n${STICKMAN_LOCAL_LLM_RULES}`;
   const userPrompt = `Topic: "${params.prompt}"
-Language: ${params.langLabel}
+Language for title/summary/visualTitle/narration: ${params.langLabel}
+Language for imagePrompt: English (strictly following the 6-part [SCENE XX] Google Flow Stickman format)
 Style: ${params.videoType}, visual mood: ${params.visualTheme}, frame: ${ratioLabel}
 Write ${llmSceneGoal} cohesive scenes from Hook to Deep Insights to Strong Conclusion.
 Each scene:
 - visualTitle: 3-5 crisp words summarizing the scene
 - narration: 25-40 natural spoken words (no brackets, no stage directions)
-- imagePrompt: concrete visual scene for ${ratioLabel} showing the literal object/metric/comparison from THAT scene's narration
+- imagePrompt: exact 6-part prompt starting with "[SCENE 01]" (matching scene number), Setting:, Composition:, Lighting and color:, Style and continuity:, Restrictions: (for ${ratioLabel}, no text/numbers/watermarks, no 3D/realism)
 - durationSec: ~${perSceneTarget}
 Output strictly valid JSON only.`;
 
@@ -1538,7 +1571,8 @@ export async function generateOllamaScript(params: {
     params.language,
     params.visualTheme,
     params.videoType,
-    `ollama:${model}`
+    `ollama:${model}`,
+    params.aspectRatio || '9:16'
   );
   const hardwareOptimization: GpuExecutionMetadata = {
     usedGpu,
@@ -1683,7 +1717,8 @@ export async function generateOpenAiCompatScript(params: {
     params.language,
     params.visualTheme,
     params.videoType,
-    `local-openai:${model}`
+    `local-openai:${model}`,
+    params.aspectRatio || '9:16'
   );
   const hardwareOptimization: GpuExecutionMetadata = {
     usedGpu: Boolean(resolved.usedGpu),

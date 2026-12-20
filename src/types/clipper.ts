@@ -514,6 +514,7 @@ export type AiSceneImageSource =
   | 'local_image'
   | 'manual_upload';
 export type AiSceneImageStatus = 'idle' | 'generating' | 'ready' | 'error';
+export type AiImageStyle = 'stickman';
 export type AiImageEngineMode = 'auto' | 'studio_art' | 'ai_vector' | 'local_image';
 export type AiRenderEngineMode = 'auto' | 'desktop_ffmpeg' | 'webcodecs_turbo' | 'realtime_recorder';
 

@@ -2,14 +2,17 @@ import { tActive } from '../i18n/translations';
 import type {
   AiAspectRatio,
   AiImageEngineMode,
+  AiImageStyle,
   AiScene,
   AiSceneImageSource,
   AiTheme,
 } from '../types/clipper';
 import { getAiAspectRatioSpec } from './aiPipeline';
 import { getByokFetchHeaders } from './byokStore';
+import { renderStickmanSceneArt } from './stickmanArtRenderer';
 
 type SceneMotif =
+  | 'busy_queue'
   | 'leak_budget'
   | 'shield_safety'
   | 'checklist_steps'
@@ -116,6 +119,9 @@ function detectSceneMotif(scene: AiScene, videoType: string, index: number, tota
 
   if (totalScenes && totalScenes >= 3 && index === totalScenes - 1 && /(kesimpulan|mulai sekarang|aksi|simpan|bagikan|subscribe|follow|cta|summary|action|start today)/.test(text)) {
     return 'summary_cta';
+  }
+  if (/(warung|kedai makan|rumah makan|restoran|warteg|food stall|eatery|antri makan|antrean makan|antri di warung|lunchtime.*queue)/.test(text)) {
+    return 'busy_queue';
   }
   if (/(bocor|kebocoran|boros|pengeluaran|jajan|langganan|hutang|utang|cicilan|boncos|rugi|leak|drain|overspend|debt|expense)/.test(text)) {
     return 'leak_budget';
@@ -315,15 +321,33 @@ export function renderStudioSceneArt(params: {
   theme: AiTheme;
   aspectRatio: AiAspectRatio;
   videoType?: string;
+  imageStyle?: AiImageStyle;
 }): string {
-  const { scene, index, totalScenes, theme, aspectRatio, videoType = 'general' } = params;
+  const {
+    scene,
+    index,
+    totalScenes,
+    theme,
+    aspectRatio,
+    videoType = 'general',
+    imageStyle = 'stickman',
+  } = params;
+  const facts = extractSceneFacts(scene, videoType, index, totalScenes);
+  if (imageStyle === 'stickman') {
+    return renderStickmanSceneArt({
+      scene,
+      index,
+      totalScenes,
+      aspectRatio,
+      facts,
+    });
+  }
   const spec = getAiAspectRatioSpec(aspectRatio);
   const W = spec.width;
   const H = spec.height;
   const isPortrait = H > W;
   const scale = Math.min(W, H) / 720;
   const pal = THEME_PALETTES[theme] || THEME_PALETTES.cinematic;
-  const facts = extractSceneFacts(scene, videoType, index, totalScenes);
   const motif = facts.motif;
   const rng = createRng(
     hashString(`${index}|${scene.timestampLabel}|${scene.visualTitle}|${scene.narration}|${theme}`)
@@ -898,6 +922,7 @@ export async function generateAutoSceneVisual(params: {
   aspectRatio: AiAspectRatio;
   videoType: string;
   imageEngineMode: AiImageEngineMode;
+  imageStyle?: AiImageStyle;
   localImageEndpoint?: string;
   clientMode: 'desktop' | 'web';
   signal?: AbortSignal;
@@ -919,6 +944,7 @@ export async function generateAutoSceneVisual(params: {
     aspectRatio,
     videoType,
     imageEngineMode,
+    imageStyle = 'stickman',
     localImageEndpoint,
     clientMode,
     signal,
@@ -934,11 +960,12 @@ export async function generateAutoSceneVisual(params: {
       theme,
       aspectRatio,
       videoType,
+      imageStyle,
     });
     return { dataUrl, source: 'studio_art' };
   }
 
-  // Try server endpoint for Script & Timestamp-Grounded AI Vector SVG, BYOK Raster, or Local SD endpoint
+  // Try server endpoint for Google Flow-grade Stickman raster AI, BYOK Raster, or Local SD endpoint
   try {
     const res = await fetch('/api/ai-video/scene-image', {
       method: 'POST',
@@ -961,6 +988,7 @@ export async function generateAutoSceneVisual(params: {
         height: spec.height,
         theme,
         engineMode: imageEngineMode,
+        imageStyle,
         localImageEndpoint: localImageEndpoint?.trim() || undefined,
         clientMode,
       }),
@@ -981,7 +1009,7 @@ export async function generateAutoSceneVisual(params: {
         );
         return {
           dataUrl: normalizedUrl,
-          source: data.source || (imageEngineMode === 'local_image' ? 'local_image' : 'ai_vector'),
+          source: data.source || (imageEngineMode === 'local_image' ? 'local_image' : 'ai_raster'),
           matchedKeywords: data.matchedKeywords,
           visualSummary: data.visualSummary,
         };
@@ -993,7 +1021,7 @@ export async function generateAutoSceneVisual(params: {
     }
   }
 
-  // Clean script-and-timestamp-grounded Studio Art fallback so batch generation always produces usable scene visuals
+  // Clean script-and-timestamp-grounded Stickman / Studio Art fallback
   const fallbackUrl = renderStudioSceneArt({
     scene,
     index,
@@ -1001,6 +1029,7 @@ export async function generateAutoSceneVisual(params: {
     theme,
     aspectRatio,
     videoType,
+    imageStyle,
   });
   return {
     dataUrl: fallbackUrl,

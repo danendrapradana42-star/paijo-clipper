@@ -5,6 +5,8 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { CloudAiProviderId } from '../src/types/clipper';
 import { getActiveDesktopCloudCreds } from './desktopVault';
 import { normalizeTextForNaturalSpeech } from './localTts';
+import { buildStickmanArtDirectionPrompt } from './imageStylePrompts';
+import { buildStickmanSvgArtPrompt } from '../src/utils/stickmanPromptKnowledge';
 
 export interface ResolvedCloudCredentials {
   provider: Exclude<CloudAiProviderId, 'server_default'>;
@@ -435,33 +437,45 @@ export async function callExternalChatText(params: {
   }
 }
 
-function sanitizeAndValidateSvg(rawText: string, width: number, height: number): {
+function sanitizeAndValidateSvg(
+  rawText: string,
+  width: number,
+  height: number,
+  options?: { isStickman?: boolean }
+): {
   svg: string | null;
   reason?: string;
 } {
+  const isStickman = Boolean(options?.isStickman);
   const svgMatch = /<svg[\s\S]*<\/svg>/i.exec(rawText);
   if (!svgMatch?.[0]) {
     return { svg: null, reason: 'missing_svg_tag' };
   }
-  const sanitized = svgMatch[0]
+  let sanitized = svgMatch[0]
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
     .replace(/https?:\/\/[^\s"'<>]+/gi, '')
     .trim();
+  if (isStickman) {
+    // Strictly enforce zero text/digits inside stickman scene artwork
+    sanitized = sanitized.replace(/<text\b[\s\S]*?<\/text>/gi, '');
+  }
 
-  if (sanitized.length < 650) {
+  if (sanitized.length < (isStickman ? 1100 : 650)) {
     return { svg: null, reason: 'svg_too_simple' };
   }
   const primitiveCount = (
-    sanitized.match(/<(path|rect|circle|ellipse|polygon|polyline|line|g|text)\b/gi) || []
+    sanitized.match(/<(path|rect|circle|ellipse|polygon|polyline|line|g)\b/gi) || []
   ).length;
-  if (primitiveCount < 8) {
+  if (primitiveCount < (isStickman ? 18 : 8)) {
     return { svg: null, reason: 'too_few_elements' };
   }
-  const hasDefs = /<(linearGradient|radialGradient)\b/i.test(sanitized);
-  if (!hasDefs) {
-    return { svg: null, reason: 'missing_gradients' };
+  if (!isStickman) {
+    const hasDefs = /<(linearGradient|radialGradient)\b/i.test(sanitized);
+    if (!hasDefs) {
+      return { svg: null, reason: 'missing_gradients' };
+    }
   }
 
   // Ensure exact viewBox matches requested dimensions
@@ -488,6 +502,7 @@ export async function generateExternalSceneVisual(params: {
   height: number;
   aspectRatio: string;
   theme: string;
+  imageStyle?: string;
   preferRaster?: boolean;
   allowLocalDesktop?: boolean;
 }): Promise<{ imageDataUrl: string; source: 'ai_raster' | 'ai_vector'; model: string }> {
@@ -507,6 +522,7 @@ export async function generateExternalSceneVisual(params: {
     height,
     aspectRatio,
     theme,
+    imageStyle = 'stickman',
   } = params;
   const allowLocalDesktop = Boolean(params.allowLocalDesktop) && !process.env.VERCEL;
 
@@ -516,17 +532,30 @@ export async function generateExternalSceneVisual(params: {
       : '';
   const tsHint = timestampLabel ? `at timestamp ${timestampLabel}` : '';
   const durHint = durationSec ? `(~${Math.round(durationSec)}s)` : '';
-  const groundedRasterPrompt = [
-    videoTitle ? `Video topic: "${videoTitle.slice(0, 120)}".` : '',
-    scenePositionHint || tsHint ? `${scenePositionHint} ${tsHint} ${durHint}.`.trim() : '',
-    visualTitle ? `Scene headline: "${visualTitle.slice(0, 100)}".` : '',
-    narration ? `Exact spoken narration for this moment: "${narration.slice(0, 380)}".` : '',
-    `Concrete visual direction: ${imagePrompt.slice(0, 420)}.`,
-    prevVisualTitle ? `Visual continuity after: "${prevVisualTitle.slice(0, 60)}".` : '',
-    `Style: ${theme}, framing ${aspectRatio}, crisp editorial documentary composition directly illustrating every key subject in the narration, dramatic lighting, no random filler, no watermarks, no garbled text overlays.`,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const groundedRasterPrompt =
+    imageStyle === 'stickman'
+      ? buildStickmanArtDirectionPrompt({
+          videoTitle,
+          sceneIndex,
+          totalScenes,
+          timestampLabel,
+          visualTitle,
+          narration,
+          imagePrompt,
+          prevVisualTitle,
+          aspectRatio,
+        })
+      : [
+          videoTitle ? `Video topic: "${videoTitle.slice(0, 120)}".` : '',
+          scenePositionHint || tsHint ? `${scenePositionHint} ${tsHint} ${durHint}.`.trim() : '',
+          visualTitle ? `Scene headline: "${visualTitle.slice(0, 100)}".` : '',
+          narration ? `Exact spoken narration for this moment: "${narration.slice(0, 380)}".` : '',
+          `Concrete visual direction: ${imagePrompt.slice(0, 420)}.`,
+          prevVisualTitle ? `Visual continuity after: "${prevVisualTitle.slice(0, 60)}".` : '',
+          `Style: ${theme}, framing ${aspectRatio}, crisp editorial documentary composition directly illustrating every key subject in the narration, dramatic lighting, no random filler, no watermarks, no garbled text overlays.`,
+        ]
+          .filter(Boolean)
+          .join(' ');
 
   // Raster Image API path for OpenAI / xAI (or Custom if explicit imageModel set)
   const supportsRasterImage =
@@ -620,8 +649,23 @@ export async function generateExternalSceneVisual(params: {
     }
   }
 
-  // Fallback or direct Vector SVG generation via active LLM provider (script + timestamp grounded)
-  const buildSvgPrompt = (retryHint?: string) => `You are an elite documentary art director & vector illustrator.
+  const isStickmanSvg = imageStyle === 'stickman';
+  const buildSvgPrompt = (retryHint?: string) =>
+    isStickmanSvg
+      ? buildStickmanSvgArtPrompt({
+          videoTitle,
+          sceneIndex,
+          totalScenes,
+          timestampLabel,
+          visualTitle,
+          narration,
+          imagePrompt,
+          aspectRatio,
+          width,
+          height,
+          retryHint,
+        })
+      : `You are an elite documentary art director & vector illustrator.
 Create a rich, story-accurate, layered SVG illustration that EXACTLY visualizes the narration spoken at this timestamp — NO generic backgrounds, NO random abstract circles.
 
 Video Title: "${videoTitle.slice(0, 120) || visualTitle.slice(0, 80)}"
@@ -632,37 +676,35 @@ Concrete Art Direction: "${imagePrompt.slice(0, 360)}"
 ${prevVisualTitle ? `Previous Scene: "${prevVisualTitle.slice(0, 60)}"` : ''}
 ${nextVisualTitle ? `Next Scene: "${nextVisualTitle.slice(0, 60)}"` : ''}
 Aspect Ratio: ${aspectRatio}, exact viewBox="0 0 ${width} ${height}".
-Theme Mood: ${theme} (cohesive cinematic palette anchored on #070e20, #101d3d, #ff6b00 warm highlight, #38bdf8 cool accent, #c7ff55 data/success accents — adjust tones naturally to fit the subject mood).
-${retryHint ? `\nFix previous issue: ${retryHint}. Make the illustration far richer with 18+ layered shapes, concrete focal objects, gradients, depth shadows, and visual storytelling.` : ''}
+Theme Mood: ${theme}.
+${retryHint ? `\nFix previous issue: ${retryHint}. Make the illustration far richer with 22+ layered shapes, concrete focal objects, gradients, depth shadows, and visual storytelling.` : ''}
 
 Strict rules:
 - Output ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">...</svg>.
-- Include <defs> with at least 3 linearGradient/radialGradient definitions (sky/backdrop, focal glow, material shading).
-- Draw recognizable concrete silhouettes & objects directly tied to the narration (e.g., coins/wallet/receipts/leak pipes for money leaks; shield/umbrella/vault for emergency fund; checklist board/cards/steps for action items; charts/bars/arrows for metrics; people/workspace/clock/location for daily habits).
-- Keep any SVG text minimal and crisp (only key short numbers/data labels explicitly present in the narration, never long paragraphs or titles — UI overlays handle captions).
-- Keep visual composition balanced inside the ${aspectRatio} safe area (leave bottom 24% cleaner for subtitles).
+- Include <defs> with at least 3 linearGradient/radialGradient definitions.
+- Keep visual composition balanced inside the ${aspectRatio} safe area (leave bottom 20% cleaner for subtitles).
 - Do NOT include <script>, <foreignObject>, inline event handlers, or external URLs.`;
 
   let svgRes = await callExternalChatText({
     creds,
     allowLocalDesktop,
     systemInstruction:
-      'You are an expert editorial vector illustrator. Output ONLY valid standalone <svg>...</svg> markup with zero markdown fences and zero commentary.',
+      'You are an expert 2D cartoon & vector illustrator. Output ONLY valid standalone <svg>...</svg> markup with zero markdown fences and zero commentary.',
     userPrompt: buildSvgPrompt(),
-    maxTokens: 3200,
+    maxTokens: 4200,
   });
 
-  let check = sanitizeAndValidateSvg(svgRes.rawText, width, height);
+  let check = sanitizeAndValidateSvg(svgRes.rawText, width, height, { isStickman: isStickmanSvg });
   if (!check.svg) {
     svgRes = await callExternalChatText({
       creds,
       allowLocalDesktop,
       systemInstruction:
-        'You are an expert editorial vector illustrator. Output ONLY valid standalone <svg>...</svg> markup with zero markdown fences and zero commentary.',
+        'You are an expert 2D cartoon & vector illustrator. Output ONLY valid standalone <svg>...</svg> markup with zero markdown fences and zero commentary.',
       userPrompt: buildSvgPrompt(check.reason || 'incomplete_svg'),
-      maxTokens: 3500,
+      maxTokens: 4800,
     });
-    check = sanitizeAndValidateSvg(svgRes.rawText, width, height);
+    check = sanitizeAndValidateSvg(svgRes.rawText, width, height, { isStickman: isStickmanSvg });
   }
   if (!check.svg) {
     throw new Error('Model tidak menghasilkan ilustrasi SVG yang cukup detail dan valid.');
@@ -708,6 +750,7 @@ export async function generateExternalSpeech(params: {
   creds: ResolvedCloudCredentials;
   text: string;
   voiceName: string;
+  style?: string;
   language?: string;
   allowLocalDesktop?: boolean;
 }): Promise<{
@@ -716,7 +759,7 @@ export async function generateExternalSpeech(params: {
   engineQuality: 'studio_neural';
   isFallbackTone: false;
 }> {
-  const { creds, text, voiceName, language = 'id' } = params;
+  const { creds, text, voiceName, style = '', language = 'id' } = params;
   const allowLocalDesktop = Boolean(params.allowLocalDesktop) && !process.env.VERCEL;
   if (creds.provider !== 'openai' && creds.provider !== 'custom') {
     throw new Error(
@@ -727,6 +770,25 @@ export async function generateExternalSpeech(params: {
   const model = creds.ttsModel || 'tts-1';
   const voice = mapVoiceToOpenAi(voiceName, creds.ttsVoice);
   const normalizedInput = normalizeTextForNaturalSpeech(text, language).slice(0, 4000);
+  const cleanStyle = String(style || '').trim();
+  const speed = /energetic|fast/i.test(cleanStyle)
+    ? 1.07
+    : /bright|friendly/i.test(cleanStyle)
+      ? 1.02
+      : /calm|warm|storyteller|documentary|tender|soft/i.test(cleanStyle)
+        ? 0.94
+        : 1.0;
+
+  const payloadBody: Record<string, unknown> = {
+    model,
+    voice,
+    input: normalizedInput,
+    speed,
+    response_format: 'wav',
+  };
+  if (cleanStyle && /gpt-4o/i.test(model)) {
+    payloadBody.instructions = cleanStyle;
+  }
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 45_000);
@@ -737,12 +799,7 @@ export async function generateExternalSpeech(params: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${creds.apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        voice,
-        input: normalizedInput,
-        response_format: 'wav',
-      }),
+      body: JSON.stringify(payloadBody),
       signal: ctrl.signal,
     });
     if (!res.ok) {

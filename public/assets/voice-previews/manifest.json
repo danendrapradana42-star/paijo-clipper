@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-20T09:26:00.000Z",
+  "styles": [
+    "original",
+    "Calm, warm documentary storyteller",
+    "Clear, engaging short-form video narrator",
+    "Bright, friendly and engaging host",
+    "Energetic, fast-paced YouTube creator",
+    "Confident professional presenter"
+  ],
+  "entries": {
+    "ricky|original": {
+      "voiceId": "ricky",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_ricky_-_soft___authentic_indonesian_e1eddf78.mp3",
+      "language": "id",
+      "durationSec": 4.68,
+      "bytes": 188124,
+      "engineUsed": "original-sample"
+    },
+    "sikedewo|original": {
+      "voiceId": "sikedewo",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_sikedewo_-_tender__calm_and_clear_67f5636e.mp3",
+      "language": "id",
+      "durationSec": 8.39,
+      "bytes": 134164,
+      "engineUsed": "original-sample"
+    },
+    "todd|original": {
+      "voiceId": "todd",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_todd_-_clear__engaging_and_educational_1be6d861.mp3",
+      "language": "en",
+      "durationSec": 8.2,
+      "bytes": 131284,
+      "engineUsed": "original-sample"
+    },
+    "nichalia|original": {
+      "voiceId": "nichalia",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_nichalia_schwartz_-_bright_and_friendly_0cd738b6.mp3",
+      "language": "en",
+      "durationSec": 8.25,
+      "bytes": 132075,
+      "engineUsed": "original-sample"
+    },
+    "bima|original": {
+      "voiceId": "bima",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_bima_dokumenter.mp3",
+      "language": "id",
+      "durationSec": 9.89,
+      "bytes": 118989,
+      "engineUsed": "original-sample"
+    },
+    "sari|original": {
+      "voiceId": "sari",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_sari_ceria.mp3",
+      "language": "id",
+      "durationSec": 7.49,
+      "bytes": 90189,
+      "engineUsed": "original-sample"
+    },
+    "dimas|original": {
+      "voiceId": "dimas",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_dimas_berita.mp3",
+      "language": "id",
+      "durationSec": 6.94,
+      "bytes": 83565,
+      "engineUsed": "original-sample"
+    },
+    "maya|original": {
+      "voiceId": "maya",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_maya_sinematik.mp3",
+      "language": "id",
+      "durationSec": 8.21,
+      "bytes": 98829,
+      "engineUsed": "original-sample"
+    },
+    "arjun|original": {
+      "voiceId": "arjun",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_arjun_podcast.mp3",
+      "language": "id",
+      "durationSec": 6.89,
+      "bytes": 82989,
+      "engineUsed": "original-sample"
+    },
+    "nadia|original": {
+      "voiceId": "nadia",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_nadia_edukasi.mp3",
+      "language": "id",
+      "durationSec": 7.34,
+      "bytes": 88461,
+      "engineUsed": "original-sample"
+    },
+    "Orus|original": {
+      "voiceId": "Orus",
+      "style": "original",
+      "url": "/assets/aistudio/voice_preview_orus.mp3",
+      "language": "id",
+      "durationSec": 7.46,
+      "bytes": 89901,
+      "engineUsed": "original-sample"
+    }
+  }
+}

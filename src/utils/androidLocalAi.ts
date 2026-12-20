@@ -21,6 +21,11 @@ import type {
   ScriptEngineId,
 } from './localAiEngine';
 import type { GeneratedCaptionPerPlatform } from './socialApi';
+import {
+  STICKMAN_LOCAL_LLM_RULES,
+  buildStructuredStickmanScenePrompt,
+  deriveCharacterSheetFromScript,
+} from './stickmanPromptKnowledge';
 
 export const ANDROID_LOCAL_PREFS_KEY = 'paijo.android.localPrefs.v1';
 
@@ -837,9 +842,10 @@ export async function generateAndroidLocalScript(params: {
       if (availModels.length > 0) {
         const llmPrompt = `Buat naskah video ${params.aspectRatio} durasi ${params.targetDurationMin} menit (${targetScenes} adegan) dalam bahasa ${params.language} bergaya ${params.videoType} & visual ${params.visualTheme}.
 Topik: "${cleanPrompt}"
-Aturan wajib: imagePrompt setiap adegan harus menggambarkan objek/grafik/perbandingan literal sesuai isi narasi adegan tersebut (tanpa teks umum).
+Aturan wajib imagePrompt (tulis dalam bahasa Inggris dengan format 6 bagian Google Flow Stickman):
+${STICKMAN_LOCAL_LLM_RULES}
 Jawab HANYA JSON valid:
-{"title":"judul singkat","scenes":[{"visualTitle":"judul adegan 3-5 kata","narration":"2-3 kalimat padat natural","imagePrompt":"deskripsi visual konkret sesuai narasi"}]}`;
+{"title":"judul singkat","scenes":[{"visualTitle":"judul adegan 3-5 kata","narration":"2-3 kalimat padat natural","imagePrompt":"[SCENE 01] ... Setting: ... Composition: ... Lighting and color: ... Style and continuity: ... Restrictions: ..."}]}`;
 
         const data = await fetchJsonFast<{ message?: { content?: string }; response?: string }>(
           `${ep}/api/chat`,
@@ -859,7 +865,11 @@ Jawab HANYA JSON valid:
                 repeat_penalty: 1.12,
               },
               messages: [
-                { role: 'system', content: 'Output strictly valid JSON matching the scenes schema. Ground every imagePrompt literally in its narration.' },
+                {
+                  role: 'system',
+                  content:
+                    'Output strictly valid JSON matching the scenes schema. Every imagePrompt MUST follow the 6-part Google Flow Stickman blueprint in English ([SCENE XX], Setting:, Composition:, Lighting and color:, Style and continuity:, Restrictions:).',
+                },
                 { role: 'user', content: llmPrompt },
               ],
             }),
@@ -882,11 +892,22 @@ Jawab HANYA JSON valid:
             params.language,
             params.visualTheme
           );
+          const androidLlmSheet = deriveCharacterSheetFromScript(
+            parsed!.title || cleanPrompt,
+            expanded.map((e) => `${e.title} ${e.narration}`).join(' ')
+          );
           return normalizeScenes(
-            expanded.map((e) => ({
+            expanded.map((e, idx) => ({
               visualTitle: e.title,
               narration: e.narration,
-              imagePrompt: e.visualCue,
+              imagePrompt: buildStructuredStickmanScenePrompt({
+                sceneIndex: idx,
+                visualTitle: e.title,
+                narration: e.narration,
+                rawCue: e.visualCue,
+                aspectRatio: params.aspectRatio,
+                characterSheet: androidLlmSheet,
+              }),
             })),
             parsed!.title || cleanPrompt.slice(0, 64),
             `Android Ollama (${pickedModel})`,
@@ -919,11 +940,22 @@ Jawab HANYA JSON valid:
     params.visualTheme
   );
 
+  const offlineSheet = deriveCharacterSheetFromScript(
+    shortTopic,
+    expanded.map((bp) => `${bp.title} ${bp.narration}`).join(' ')
+  );
   return normalizeScenes(
-    expanded.map((bp) => ({
+    expanded.map((bp, idx) => ({
       visualTitle: bp.title,
       narration: bp.narration,
-      imagePrompt: `${bp.visualCue}, format ${params.aspectRatio}, resolusi bersih tanpa teks bertumpuk`,
+      imagePrompt: buildStructuredStickmanScenePrompt({
+        sceneIndex: idx,
+        visualTitle: bp.title,
+        narration: bp.narration,
+        rawCue: bp.visualCue,
+        aspectRatio: params.aspectRatio,
+        characterSheet: offlineSheet,
+      }),
     })),
     capFirst(shortTopic),
     'Android Built-in AI (Offline)',
@@ -987,6 +1019,7 @@ function encodeInt16MonoWavToDataUrl(samples: Int16Array, sampleRate: number): s
 export function synthesizeAndroidLocalSpeechWav(params: {
   text: string;
   voiceName?: string;
+  style?: string;
 }): {
   audioDataUrl: string;
   engineUsed: string;
@@ -997,7 +1030,15 @@ export function synthesizeAndroidLocalSpeechWav(params: {
   const cleanText = String(params.text || '').trim();
   const words = cleanText.split(/\s+/).filter(Boolean);
   const wordCount = Math.max(4, words.length);
-  const durationSec = Math.max(4.5, Math.min(35, wordCount / 2.65));
+  const styleText = String(params.style || '');
+  const wordsPerSec = /energetic|fast/i.test(styleText)
+    ? 3.1
+    : /bright|friendly/i.test(styleText)
+      ? 2.85
+      : /calm|warm|storyteller|documentary|tender|soft/i.test(styleText)
+        ? 2.35
+        : 2.65;
+  const durationSec = Math.max(4.5, Math.min(35, wordCount / wordsPerSec));
   const sampleRate = 16000;
   const totalSamples = Math.floor(durationSec * sampleRate);
   const pcm = new Int16Array(totalSamples);

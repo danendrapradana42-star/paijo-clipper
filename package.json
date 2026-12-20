@@ -24,6 +24,7 @@
     "github:push": "node scripts/push-github.mjs",
     "clean": "rm -rf dist dist-electron release server.js",
     "test:local-ai": "tsx scripts/test-local-ai-video.ts",
+    "voices:pregen": "node scripts/pregenerate-voice-previews.mjs",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

@@ -85,6 +85,14 @@ import {
   probeVoiceStudioLocal,
   resolveVoiceStudioAsset,
 } from './voiceStudio';
+import { buildStickmanArtDirectionPrompt } from './imageStylePrompts';
+import {
+  STICKMAN_LOCAL_LLM_RULES,
+  STICKMAN_NEGATIVE_PROMPT,
+  buildStickmanSvgArtPrompt,
+  buildStructuredStickmanScenePrompt,
+  deriveCharacterSheetFromScript,
+} from '../src/utils/stickmanPromptKnowledge';
 import {
   FFMPEG_WINDOWS_ESSENTIALS_URL,
   attachFfmpegSessionAudio,
@@ -2192,16 +2200,17 @@ export function createApiApp(): express.Express {
       }
 
       const scriptSystemInstruction =
-        'You are an experienced documentary and short/long-form video director, art director, and scriptwriter. Write substantive, concrete, natural spoken scenes that meet the exact target duration (minimum 5 minutes). Every scene imagePrompt MUST specifically describe the concrete objects, setting, action, mood, and any numeric data mentioned in that scene narration and timestamp — never vague placeholders. Never use em dashes or empty AI clichés like "unlock", "seamless", "elevate", "testament", or "in today\'s fast-paced world". Output strictly valid JSON matching the requested schema.';
+        `You are an experienced documentary and short/long-form video director, storyboard artist, and scriptwriter. Write substantive, concrete, natural spoken scenes that meet the exact target duration (minimum 5 minutes). Never use em dashes or empty AI clichés like "unlock", "seamless", "elevate", "testament", or "in today's fast-paced world". Output strictly valid JSON matching the requested schema.\n\n${STICKMAN_LOCAL_LLM_RULES}`;
       const scriptUserPrompt = `Create a ${framingLabel} long-form explainer/storytelling video script about: "${cleanPrompt}".
 Language for title, summary, visualTitle, and narration: ${langLabel}.
+Language for imagePrompt: English (strictly follow the 6-part Google Flow Stickman format).
 Style/type: ${videoType}, visual mood: ${visualTheme}, aspect ratio: ${safeRatio}.
 Minimum total duration: ${safeMinutes} minutes (${targetTotalSec} seconds).
 Generate exactly ${targetScenes} sequential scenes structured clearly from Hook -> Context -> Deep Dive Sections -> Real Examples -> Conclusion & Call-to-Action.
 Each scene must be around ${perSceneTarget} seconds long (12-18 seconds), with:
 - rich, natural, non-repetitive spoken narration (~30-46 words per scene, properly punctuated for crisp voice-over pacing),
 - a concise visualTitle (3-6 words),
-- a concrete, literal imagePrompt (20-38 words in English or ${langLabel}) describing EXACTLY what must appear on screen for that narration & timestamp: foreground focal subject/object, specific setting/environment, visible action/metaphor, lighting/color mood, and any exact numbers/metrics mentioned in the narration (e.g. "Rp 500 ribu", "20%", "3 langkah").
+- a complete 6-part English imagePrompt strictly following the Google Flow Stickman standard: "[SCENE XX] <action + role-coded stickman characters & emotions>. Setting: <concrete location & props>. Composition: <camera angle + left/right staging>. Lighting and color: <time of day + flat 3-color palette>. Style and continuity: hand-drawn 2D cartoon doodle with clean black outlines and flat colors; every stickman has a round white face with only eyes, eyebrows and a mouth (no nose), no hair, thin line arms and legs. Restrictions: ONE single image, not a collage or multi-panel; ${safeRatio}; no text, letters, numbers, labels, logos or watermarks; no realistic or 3D rendering."
 Return valid JSON object with fields:
 {
   "title": string,
@@ -2287,6 +2296,14 @@ Return valid JSON object with fields:
       const requiredMinSec = Math.max(300, targetTotalSec);
       const scale = rawSum < requiredMinSec ? requiredMinSec / Math.max(1, rawSum) : 1;
 
+      const fullNarrationForSheet = rawScenes
+        .map((s) => `${s.visualTitle || ''} ${s.narration || ''}`)
+        .join(' ');
+      const lockedCharacterSheet = deriveCharacterSheetFromScript(
+        String(raw.title || cleanPrompt),
+        fullNarrationForSheet
+      );
+
       let cursor = 0;
       const scenes = rawScenes.map((sc, idx) => {
         const dur = Math.round(baseDurations[idx] * scale * 10) / 10;
@@ -2298,7 +2315,14 @@ Return valid JSON object with fields:
           visualTitle: String(sc.visualTitle || `Adegan ${idx + 1}`).trim(),
           narration: String(sc.narration || '').trim(),
           captionText: String(sc.narration || '').trim(),
-          imagePrompt: String(sc.imagePrompt || sc.visualTitle || '').trim(),
+          imagePrompt: buildStructuredStickmanScenePrompt({
+            sceneIndex: idx,
+            visualTitle: String(sc.visualTitle || '').trim(),
+            narration: String(sc.narration || '').trim(),
+            rawCue: String(sc.imagePrompt || sc.visualTitle || '').trim(),
+            aspectRatio: safeRatio,
+            characterSheet: lockedCharacterSheet,
+          }),
           durationSec: dur,
           timestampLabel: `${formatClock(startSec)} – ${formatClock(endSec)}`,
         };
@@ -2348,11 +2372,13 @@ Return valid JSON object with fields:
         width = 720,
         height = 1280,
         theme = 'cinematic',
+        imageStyle = 'stickman',
         engineMode = 'auto',
         localImageEndpoint = '',
         clientMode = 'web',
       } = req.body ?? {};
 
+      const cleanImageStyle = String(imageStyle || 'stickman').trim().toLowerCase() || 'stickman';
       const cleanNarration = String(narration || '').trim();
       const cleanVisualTitle = String(visualTitle || '').trim();
       const cleanPrompt = String(imagePrompt || cleanNarration || cleanVisualTitle || '').trim();
@@ -2400,17 +2426,30 @@ Return valid JSON object with fields:
       const h = Math.max(360, Math.min(1280, Math.round(Number(height) || 1280)));
       const isDesktop = !process.env.VERCEL && String(clientMode) === 'desktop';
 
-      const groundedRasterPrompt = [
-        cleanVideoTitle ? `Video topic: "${cleanVideoTitle.slice(0, 120)}".` : '',
-        cleanIdx !== undefined && cleanTotal ? `Scene ${cleanIdx + 1} of ${cleanTotal}` : '',
-        cleanTimestamp ? `timestamp ${cleanTimestamp}` : '',
-        cleanVisualTitle ? `headline "${cleanVisualTitle.slice(0, 90)}"` : '',
-        cleanNarration ? `illustrating narration: "${cleanNarration.slice(0, 320)}"` : '',
-        `visual direction: ${cleanPrompt.slice(0, 360)}`,
-        `${theme} style, crisp documentary composition, no watermarks, no garbled text.`,
-      ]
-        .filter(Boolean)
-        .join(', ');
+      const groundedRasterPrompt =
+        cleanImageStyle === 'stickman'
+          ? buildStickmanArtDirectionPrompt({
+              videoTitle: cleanVideoTitle,
+              sceneIndex: cleanIdx,
+              totalScenes: cleanTotal,
+              timestampLabel: cleanTimestamp,
+              visualTitle: cleanVisualTitle,
+              narration: cleanNarration,
+              imagePrompt: cleanPrompt,
+              prevVisualTitle: cleanPrevTitle,
+              aspectRatio: String(aspectRatio || '9:16'),
+            })
+          : [
+              cleanVideoTitle ? `Video topic: "${cleanVideoTitle.slice(0, 120)}".` : '',
+              cleanIdx !== undefined && cleanTotal ? `Scene ${cleanIdx + 1} of ${cleanTotal}` : '',
+              cleanTimestamp ? `timestamp ${cleanTimestamp}` : '',
+              cleanVisualTitle ? `headline "${cleanVisualTitle.slice(0, 90)}"` : '',
+              cleanNarration ? `illustrating narration: "${cleanNarration.slice(0, 320)}"` : '',
+              `visual direction: ${cleanPrompt.slice(0, 360)}`,
+              `${theme} style, crisp documentary composition, no watermarks, no garbled text.`,
+            ]
+              .filter(Boolean)
+              .join(', ');
 
       // Path 1: Local Stable Diffusion / OpenAI-compatible Image Generation Endpoint (Desktop)
       if (isDesktop && (engineMode === 'local_image' || (engineMode === 'auto' && localImageEndpoint))) {
@@ -2452,15 +2491,18 @@ Return valid JSON object with fields:
             const sdUrl = /\/sdapi\/v1\/txt2img$/i.test(safeLocalBase)
               ? safeLocalBase
               : `${safeLocalBase}/sdapi/v1/txt2img`;
-            const sdW = Math.min(768, Math.max(384, Math.round(w / 2 / 8) * 8));
-            const sdH = Math.min(768, Math.max(384, Math.round(h / 2 / 8) * 8));
+            const sdRatio = String(aspectRatio || '16:9');
+            const sdW = sdRatio === '16:9' ? 1024 : sdRatio === '1:1' ? 768 : sdRatio === '4:5' ? 640 : 576;
+            const sdH = sdRatio === '16:9' ? 576 : sdRatio === '1:1' ? 768 : sdRatio === '4:5' ? 800 : 1024;
             const sdRes = await fetch(sdUrl, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 prompt: groundedRasterPrompt,
-                negative_prompt: 'text, watermark, blurry, lowres, deformed, random unrelated object',
-                steps: 20,
+                negative_prompt: STICKMAN_NEGATIVE_PROMPT,
+                steps: 28,
+                cfg_scale: 7.5,
+                sampler_name: 'DPM++ 2M Karras',
                 width: sdW,
                 height: sdH,
               }),
@@ -2512,6 +2554,7 @@ Return valid JSON object with fields:
             height: h,
             aspectRatio: String(aspectRatio || '9:16'),
             theme: String(theme || 'cinematic'),
+            imageStyle: cleanImageStyle,
             preferRaster: engineMode === 'auto',
             allowLocalDesktop: isDesktop,
           });
@@ -2530,14 +2573,75 @@ Return valid JSON object with fields:
           return;
         }
 
+        // Primary Gemini raster illustration generator (matches Stickman Google Flow comic quality)
+        if (engineMode === 'auto') {
+          const rasterAi = createGeminiClient(cloudCreds.apiKey, 'v1');
+          const allowedRatios = new Set(['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']);
+          const safeAspectRatio = allowedRatios.has(String(aspectRatio || '')) ? String(aspectRatio) : '9:16';
+          const imageModel =
+            cloudCreds.imageModel && /image|nano-banana/i.test(cloudCreds.imageModel)
+              ? cloudCreds.imageModel
+              : 'gemini-3.1-flash-lite-image';
+          try {
+            const imgInteraction = await withRetry(() =>
+              rasterAi.interactions.create({
+                model: imageModel,
+                input: groundedRasterPrompt,
+                response_format: {
+                  type: 'image',
+                  aspect_ratio: safeAspectRatio,
+                },
+                store: false,
+              } as never)
+            );
+            const imgOut = (
+              imgInteraction as { output_image?: { data?: string; mime_type?: string } }
+            ).output_image;
+            if (imgOut?.data) {
+              const rawUsage = (
+                imgInteraction as {
+                  usage?: {
+                    total_input_tokens?: number;
+                    total_output_tokens?: number;
+                    total_tokens?: number;
+                  };
+                }
+              ).usage;
+              recordCloudTokenUsage({
+                feature: 'script',
+                model: imageModel,
+                usageMetadata: rawUsage
+                  ? {
+                      promptTokenCount: Number(rawUsage.total_input_tokens) || 0,
+                      candidatesTokenCount: Number(rawUsage.total_output_tokens) || 0,
+                      totalTokenCount: Number(rawUsage.total_tokens) || 0,
+                    }
+                  : { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 },
+              });
+              res.json({
+                imageDataUrl: `data:${imgOut.mime_type || 'image/png'};base64,${imgOut.data}`,
+                source: 'ai_raster',
+                modelUsed: imageModel,
+                visualSummary: groundedVisualSummary,
+                matchedKeywords,
+                timestampLabel: cleanTimestamp,
+              });
+              return;
+            }
+          } catch {
+            // Fall through cleanly to our free-tier 2D Stickman Comic SVG AI director below
+          }
+        }
+
+        const isStickmanSvg = cleanImageStyle === 'stickman';
         const ai = createGeminiClient(cloudCreds.apiKey, 'v1beta');
         const svgModelCandidates = Array.from(
           new Set(
             [
+              'gemini-3.5-flash',
+              'gemini-3-flash-preview',
               cloudCreds.model || '',
               'gemini-3.5-flash-lite',
-              'gemini-3-flash-preview',
-              'gemini-3.5-flash',
             ].filter(Boolean)
           )
         );
@@ -2545,18 +2649,29 @@ Return valid JSON object with fields:
         const validateAndSanitizeGeminiSvg = (raw: string): { svg: string | null; reason?: string } => {
           const m = /<svg[\s\S]*<\/svg>/i.exec(raw);
           if (!m?.[0]) return { svg: null, reason: 'missing <svg>...</svg> root tag' };
-          const cleaned = m[0]
+          let cleaned = m[0]
             .replace(/<script[\s\S]*?<\/script>/gi, '')
             .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
             .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
             .replace(/https?:\/\/[^\s"'<>]+/gi, '')
             .trim();
-          if (cleaned.length < 750) return { svg: null, reason: 'SVG markup is too sparse/short (<750 chars)' };
+          if (isStickmanSvg) {
+            // Strictly enforce zero text/letters/numbers inside stickman scene artwork
+            cleaned = cleaned.replace(/<text\b[\s\S]*?<\/text>/gi, '');
+          }
+          if (cleaned.length < (isStickmanSvg ? 1200 : 750)) {
+            return { svg: null, reason: 'SVG markup is too sparse/short' };
+          }
           const primCount = (
             cleaned.match(/<(path|rect|circle|ellipse|polygon|polyline|line|g)\b/gi) || []
           ).length;
-          if (primCount < 10) return { svg: null, reason: `only ${primCount} shapes found; need at least 12 layered shapes` };
-          if (!/<(linearGradient|radialGradient)\b/i.test(cleaned)) {
+          if (primCount < (isStickmanSvg ? 20 : 10)) {
+            return {
+              svg: null,
+              reason: `only ${primCount} shapes found; need at least ${isStickmanSvg ? 20 : 12} layered shapes`,
+            };
+          }
+          if (!isStickmanSvg && !/<(linearGradient|radialGradient)\b/i.test(cleaned)) {
             return { svg: null, reason: 'missing <linearGradient> or <radialGradient> inside <defs>' };
           }
           const withViewBox = /viewBox\s*=/i.test(cleaned)
@@ -2565,30 +2680,35 @@ Return valid JSON object with fields:
           return { svg: withViewBox };
         };
 
-        const buildGeminiSvgPrompt = (retryReason?: string) => `You are an elite editorial documentary art director & vector illustrator.
+        const buildGeminiSvgPrompt = (retryReason?: string) =>
+          isStickmanSvg
+            ? buildStickmanSvgArtPrompt({
+                videoTitle: cleanVideoTitle,
+                sceneIndex: cleanIdx,
+                totalScenes: cleanTotal,
+                timestampLabel: cleanTimestamp,
+                visualTitle: cleanVisualTitle,
+                narration: cleanNarration,
+                imagePrompt: cleanPrompt,
+                aspectRatio: String(aspectRatio || '16:9'),
+                width: w,
+                height: h,
+                retryHint: retryReason,
+              })
+            : `You are an elite editorial documentary art director & vector illustrator.
 Design a crisp, story-accurate, layered SVG illustration (25 to 45 clean shapes) that LITERALLY depicts the spoken narration at this exact video timestamp. NO generic abstract circles, NO unrelated filler backgrounds.
 
 Video Topic: "${cleanVideoTitle.slice(0, 120) || cleanVisualTitle.slice(0, 80)}"
-Video Category: ${String(videoType || 'general')}
-${cleanIdx !== undefined && cleanTotal ? `Scene Position: Scene ${cleanIdx + 1} of ${cleanTotal}` : ''}
-${cleanTimestamp ? `Timestamp on Timeline: ${cleanTimestamp}${cleanDur ? ` (~${Math.round(cleanDur)}s)` : ''}` : ''}
 Scene Headline: "${cleanVisualTitle.slice(0, 90)}"
-Exact Spoken Narration (ILLUSTRATE THIS LITERALLY): "${cleanNarration.slice(0, 480) || cleanPrompt.slice(0, 360)}"
+Exact Spoken Narration: "${cleanNarration.slice(0, 480) || cleanPrompt.slice(0, 360)}"
 Concrete Visual Direction: "${cleanPrompt.slice(0, 380)}"
-Key Terms/Metrics to Represent Visually: ${matchedKeywords.length ? matchedKeywords.join(', ') : 'follow narration'}
-${cleanPrevTitle ? `Previous Scene Context: "${cleanPrevTitle.slice(0, 70)}"` : ''}
-${cleanNextTitle ? `Next Scene Context: "${cleanNextTitle.slice(0, 70)}"` : ''}
 Canvas: aspect ratio ${aspectRatio}, EXACT viewBox="0 0 ${w} ${h}" width="${w}" height="${h}".
-Theme Mood: ${theme} (deep cinematic palette rooted in #070e20, #101d3d, #ff6b00 warm accent, #38bdf8 cool accent, #c7ff55 highlight — harmonize with the scene's emotional tone).
-${retryReason ? `\nCRITICAL FIX FROM PREVIOUS ATTEMPT (${retryReason}): Output a complete, valid SVG with 22-40 crisp layered shapes, proper <defs> gradients, unmistakable focal objects matching "${cleanVisualTitle}", and balanced composition.` : ''}
+${retryReason ? `\nFix previous issue (${retryReason}): output a complete, valid SVG with 25-45 layered shapes and proper <defs> gradients.` : ''}
 
 Strict rules:
 - Output ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">...</svg> with zero markdown fences and zero commentary.
-- Define 3 to 5 gradients inside <defs> (atmospheric background, focal object shading, radial spotlight/glow).
-- Target 25 to 45 crisp layered shapes (do NOT over-detail above 55 shapes so output stays fast & complete).
-- Compose 3 depth layers: (1) atmospheric environment/setting matching narration, (2) unmistakable hero focal illustration/infographic/objects tied directly to the spoken script (e.g., leaking wallet/coins/receipts for spending leaks; glowing shield/umbrella/vault/bar chart for emergency savings; numbered clipboard/checkbox steps for action plan; timeline arrows for schedules; device/screen/network for tech), (3) crisp foreground accents/rim light.
-- Keep bottom 24% visually calmer and darker so subtitle overlays remain legible.
-- You may include 1 to 3 ultra-short crisp numeric callouts (like exact percentages, Rupiah values, or day counts from the narration) — NO full sentences or paragraphs.
+- Define 3 to 5 gradients inside <defs>.
+- Keep bottom 22% visually calmer for subtitles.
 - Never include <script>, <foreignObject>, inline event handlers, or external URLs.`;
 
         const runSvgWithFallback = async (retryReason?: string) => {
@@ -2600,7 +2720,7 @@ Strict rules:
                 input: buildGeminiSvgPrompt(retryReason),
                 generation_config: {
                   thinking_level: 'low',
-                  max_output_tokens: 3800,
+                  max_output_tokens: 4800,
                 },
                 store: false,
               } as never);
@@ -2706,15 +2826,121 @@ Strict rules:
     hi: 'hi-IN',
   };
 
+  // Voice Preview Database manifest (serves pre-generated instant 0ms style previews)
+  const getVoicePreviewDir = () => {
+    const root = process.env.PAIJO_APP_ROOT || process.cwd();
+    return path.join(root, 'public', 'assets', 'voice-previews');
+  };
+  const readVoicePreviewManifest = () => {
+    const manifestFile = path.join(getVoicePreviewDir(), 'manifest.json');
+    try {
+      if (fs.existsSync(manifestFile)) {
+        return JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as {
+          version: number;
+          updatedAt: string;
+          styles: string[];
+          entries: Record<
+            string,
+            {
+              voiceId: string;
+              style: string;
+              url: string;
+              language: string;
+              durationSec: number;
+              bytes: number;
+              engineUsed: string;
+            }
+          >;
+        };
+      }
+    } catch {
+      // return empty manifest fallback
+    }
+    return { version: 1, updatedAt: new Date().toISOString(), styles: ['original'], entries: {} };
+  };
+  const persistPreviewToLocalDb = async (params: {
+    voiceId: string;
+    style: string;
+    language: string;
+    audioDataUrl: string;
+    engineUsed: string;
+  }): Promise<string | null> => {
+    if (process.env.VERCEL) return null;
+    try {
+      const m = /^data:audio\/([^;]+);base64,(.+)$/i.exec(params.audioDataUrl);
+      if (!m) return null;
+      const rawBuf = Buffer.from(m[2], 'base64');
+      if (rawBuf.length < 128) return null;
+      const dir = getVoicePreviewDir();
+      fs.mkdirSync(dir, { recursive: true });
+      const slugMap: Record<string, string> = {
+        original: 'original',
+        'Calm, warm documentary storyteller': 'storytelling',
+        'Clear, engaging short-form video narrator': 'shorts',
+        'Bright, friendly and engaging host': 'bright',
+        'Energetic, fast-paced YouTube creator': 'energetic',
+        'Confident professional presenter': 'presenter',
+      };
+      const safeVoice = params.voiceId.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
+      const styleSlug =
+        slugMap[params.style] ||
+        crypto.createHash('sha1').update(params.style).digest('hex').slice(0, 8);
+      if (!safeVoice) return null;
+      const tmpIn = path.join(os.tmpdir(), `paijo-prev-${crypto.randomUUID()}.raw`);
+      const outFile = path.join(dir, `${safeVoice}__${styleSlug}.mp3`);
+      let finalFilename = `${safeVoice}__${styleSlug}.mp3`;
+      let finalBytes = 0;
+      fs.writeFileSync(tmpIn, rawBuf);
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          ['-y', '-i', tmpIn, '-ac', '1', '-ar', '24000', '-b:a', '48k', outFile],
+          { timeout: 15_000 }
+        );
+        finalBytes = fs.statSync(outFile).size;
+      } catch {
+        const ext = /mp3|mpeg/i.test(m[1]) ? 'mp3' : 'wav';
+        finalFilename = `${safeVoice}__${styleSlug}.${ext}`;
+        const fallbackOut = path.join(dir, finalFilename);
+        fs.writeFileSync(fallbackOut, rawBuf);
+        finalBytes = rawBuf.length;
+      } finally {
+        fs.promises.unlink(tmpIn).catch(() => {});
+      }
+      const manifest = readVoicePreviewManifest();
+      const key = `${params.voiceId}|${params.style}`;
+      const publicUrl = `/assets/voice-previews/${finalFilename}`;
+      manifest.entries[key] = {
+        voiceId: params.voiceId,
+        style: params.style,
+        url: publicUrl,
+        language: params.language.slice(0, 2),
+        durationSec: 0,
+        bytes: finalBytes,
+        engineUsed: params.engineUsed,
+      };
+      manifest.updatedAt = new Date().toISOString();
+      fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      return publicUrl;
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/api/voice-studio/previews', (_req, res) => {
+    res.json(readVoicePreviewManifest());
+  });
+
   app.post('/api/ai-video/voice', async (req, res) => {
     try {
       const {
         text,
         voiceName = 'ricky',
-        style = 'Clear, warm, natural documentary narrator with crisp Indonesian pacing',
+        style = 'original',
         voiceProvider = 'local_auto',
         language = 'id',
         clientMode = 'web',
+        isPreview = false,
       } = req.body ?? {};
       const rawText = String(text || '').trim();
       if (!rawText) {
@@ -2730,7 +2956,9 @@ Strict rules:
       }
 
       const requestedVoice = String(voiceName || 'ricky');
-      const requestedStyle = String(style || 'Clear, warm, natural documentary narrator').trim();
+      const requestedStyle = String(style || 'original').trim();
+      const isOriginalStyle = /^original$/i.test(requestedStyle);
+      const effectiveStyleForEngine = isOriginalStyle ? '' : requestedStyle;
       const isWebMode = Boolean(process.env.VERCEL) || String(clientMode) !== 'desktop';
       const desktopUserCloudCreds = !isWebMode
         ? resolveRequestCloudAi(req, { allowDesktopVault: true, allowServerEnvFallback: false })
@@ -2743,7 +2971,7 @@ Strict rules:
         vProvider = 'local_auto';
       }
 
-      const cacheKey = `v3|${vProvider}|${requestedVoice}|${requestedStyle}|${langCode}|${normalizedText}`;
+      const cacheKey = `v5|${vProvider}|${requestedVoice}|${requestedStyle}|${langCode}|${normalizedText}`;
       const cached = ttsAudioCache.get(cacheKey);
       if (cached) {
         res.json(cached);
@@ -2787,9 +3015,19 @@ Strict rules:
             creds: cloudCreds,
             text: normalizedText,
             voiceName: requestedVoice,
+            style: effectiveStyleForEngine,
             language: langCode,
             allowLocalDesktop: !isWebMode,
           });
+          if (isPreview && !speechRes.isFallbackTone) {
+            void persistPreviewToLocalDb({
+              voiceId: requestedVoice,
+              style: requestedStyle,
+              language: langCode,
+              audioDataUrl: speechRes.audioDataUrl,
+              engineUsed: speechRes.engineUsed,
+            });
+          }
           setCachedTts(providerCacheKey, speechRes);
           res.json(speechRes);
           return;
@@ -2854,12 +3092,13 @@ Strict rules:
 
       const bcp47Lang = BCP47_TTS_LANG_MAP[langCode] || 'id-ID';
       const langLabel = LANGUAGE_NAME_MAP[langCode] || 'Indonesian (Bahasa Indonesia)';
-      const isGenericDefaultStyle = /^clear,\s*engaging short-form video narrator$/i.test(requestedStyle);
       const combinedStyle = customProfile
-        ? `${customProfile.personaStyle}. Natural ${langLabel} pronunciation, clear diction, authentic human breathing pauses, zero robotic cadence.${
-            requestedStyle && !isGenericDefaultStyle ? ` Direction: ${requestedStyle}` : ''
-          }`
-        : `Natural ${langLabel} pronunciation, warm human intonation, clear diction, steady breathing pauses. Direction: ${requestedStyle}`;
+        ? isOriginalStyle
+          ? `${customProfile.personaStyle}. Natural ${langLabel} pronunciation, clear diction, authentic human breathing pauses, zero robotic cadence.`
+          : `Keep the core vocal identity and timbre consistent: ${customProfile.personaStyle}. Natural ${langLabel} pronunciation, clear diction, authentic human breathing pauses, zero robotic cadence. Speaking style and pacing direction: ${requestedStyle}.`
+        : isOriginalStyle
+          ? `Natural ${langLabel} pronunciation, authentic voice timbre, clear diction, steady breathing pauses.`
+          : `Natural ${langLabel} pronunciation, warm human intonation, clear diction, steady breathing pauses. Speaking style and pacing direction: ${requestedStyle}`;
 
       const audioAi = createGeminiClient(cloudCreds.apiKey, 'v1beta');
 
@@ -2963,6 +3202,15 @@ Strict rules:
         isFallbackTone: false,
         ...(tokenUsage ? { tokenUsage } : {}),
       };
+      if (isPreview && !result.isFallbackTone) {
+        void persistPreviewToLocalDb({
+          voiceId: requestedVoice,
+          style: requestedStyle,
+          language: langCode,
+          audioDataUrl: result.audioDataUrl,
+          engineUsed: result.engineUsed,
+        });
+      }
       setCachedTts(cacheKey, result);
       setCachedTts(providerCacheKey, result);
       res.json(result);

@@ -300,10 +300,12 @@ async function synthesizeWindowsOneCoreWav(params: {
     .slice(0, 2);
   const cleanText = sanitizeNarrationForSpeech(params.text, langPrefix);
   const rateVal = /energetic|fast/i.test(params.style)
-    ? 1.08
-    : /calm|warm|tender|soft/i.test(params.style)
-      ? 0.94
-      : 1.0;
+    ? 1.09
+    : /bright|friendly/i.test(params.style)
+      ? 1.03
+      : /calm|warm|storyteller|documentary|tender|soft/i.test(params.style)
+        ? 0.93
+        : 1.0;
 
   const psScript = [
     '$ErrorActionPreference = "Stop"',
@@ -364,7 +366,7 @@ async function synthesizeWindowsSapiWav(params: {
   const baseRateOffset = asset?.sapiRateOffset ?? 0;
   const styleRate = /energetic|fast/i.test(params.style)
     ? 1
-    : /calm|warm|tender|soft/i.test(params.style)
+    : /calm|warm|storyteller|documentary|tender|soft/i.test(params.style)
       ? -1
       : 0;
   const rate = Math.max(-3, Math.min(3, baseRateOffset + styleRate));
@@ -419,12 +421,19 @@ async function synthesizeWindowsSapiWav(params: {
   }
 }
 
-async function synthesizeMacSayWav(text: string): Promise<Buffer> {
+async function synthesizeMacSayWav(text: string, style = ''): Promise<Buffer> {
   const tmpFile = path.join(os.tmpdir(), `paijo-say-${crypto.randomUUID()}.wav`);
+  const rateWpm = /energetic|fast/i.test(style)
+    ? '190'
+    : /bright|friendly/i.test(style)
+      ? '178'
+      : /calm|warm|storyteller|documentary|tender|soft/i.test(style)
+        ? '158'
+        : '170';
   try {
     await execFileAsync(
       'say',
-      ['-o', tmpFile, '--data-format=LEI16@22050', sanitizeNarrationForSpeech(text)],
+      ['-r', rateWpm, '-o', tmpFile, '--data-format=LEI16@22050', sanitizeNarrationForSpeech(text)],
       { timeout: 25_000 }
     );
     return await fs.promises.readFile(tmpFile);
@@ -437,7 +446,8 @@ async function synthesizeLinuxEspeakWav(
   bin: string,
   text: string,
   voiceName: string,
-  language?: string
+  language?: string,
+  style = ''
 ): Promise<Buffer> {
   const tmpFile = path.join(os.tmpdir(), `paijo-espeak-${crypto.randomUUID()}.wav`);
   const asset = resolveVoiceStudioAsset(voiceName);
@@ -446,10 +456,17 @@ async function synthesizeLinuxEspeakWav(
     new Set(['sikedewo', 'nichalia', 'Kore', 'Aoede', 'Leda', 'Zephyr', 'Vindemiatrix', 'Autonoe', 'Sulafat']).has(voiceName);
   const lang = String(language || (asset?.language.startsWith('en') ? 'en' : 'id')).slice(0, 2);
   const voiceCode = `${lang === 'en' ? 'en' : 'id'}+${isFemale ? 'f3' : 'm3'}`;
+  const speed = /energetic|fast/i.test(style)
+    ? '168'
+    : /bright|friendly/i.test(style)
+      ? '156'
+      : /calm|warm|storyteller|documentary|tender|soft/i.test(style)
+        ? '138'
+        : '150';
   try {
     await execFileAsync(
       bin,
-      ['-v', voiceCode, '-s', '150', '-w', tmpFile, sanitizeNarrationForSpeech(text)],
+      ['-v', voiceCode, '-s', speed, '-w', tmpFile, sanitizeNarrationForSpeech(text)],
       { timeout: 25_000 }
     );
     return await fs.promises.readFile(tmpFile);
@@ -547,7 +564,7 @@ export async function synthesizeLocalSpeechWav(params: {
 
   if (process.platform === 'darwin') {
     try {
-      const buf = await synthesizeMacSayWav(cleanText);
+      const buf = await synthesizeMacSayWav(cleanText, params.style);
       return {
         audioDataUrl: `data:audio/wav;base64,${buf.toString('base64')}`,
         engineUsed: 'macos-say',
@@ -566,7 +583,8 @@ export async function synthesizeLocalSpeechWav(params: {
         linuxBin,
         cleanText,
         params.voiceName,
-        params.language
+        params.language,
+        params.style
       );
       return {
         audioDataUrl: `data:audio/wav;base64,${buf.toString('base64')}`,
